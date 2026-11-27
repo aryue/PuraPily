@@ -36,7 +36,7 @@ export struct VideoCardComponent {
   private openAfterEntrance: boolean = false;
   @StorageProp('videoCardEdgeLight') videoCardEdgeLight: boolean = false;
   @StorageLink('cardFeedbackRevision') feedbackRevision: number = 0;
-  @StorageProp('homeNavCovered') navCovered: boolean = false;
+  @StorageProp('homeNavCovered') @Watch('onNavCoveredChanged') navCovered: boolean = false;
   @StorageProp('homeEntranceSettleRevision') @Watch('settleEntrance') settleRevision: number = 0;
 
   @StorageProp('homeMorphFlyingCard') flyingCard: string = '';
@@ -96,6 +96,35 @@ export struct VideoCardComponent {
     }, ENTRANCE_FALLBACK_MS);
   }
 
+  /**
+   * 首页一旦被 Navigation 覆盖，入场动画就属于不可见表面：立刻收尾。
+   * 否则 tween 会在底层继续跑，随后全屏进出的窗口旋转会取消它，
+   * 冻结帧就停在 0.2（与重新排版无关，是动画生命周期和表面可见性没解耦）。
+   */
+  private onNavCoveredChanged(): void {
+    if (this.navCovered) {
+      this.clearEntranceTimers();
+      if (!this.entranceRunning) return;
+      this.entranceRevision++;
+      this.revealedCardIds?.add(this.item.id);
+      this.entranceRunning = false;
+      this.openAfterEntrance = false;
+      this.entranceScale = 1.0001;
+      this.entranceSettleTimer = setTimeout(() => {
+        this.entranceSettleTimer = -1;
+        this.entranceScale = 1;
+      }, ENTRANCE_SETTLE_RESTORE_MS);
+      return;
+    }
+    // 回到首页：0.2 的卡片补发一次 reveal 机会（visible 回调可能已在覆盖期间发生）。
+    if (this.entranceScale !== 1 && this.entranceTimer < 0 && this.entranceCompletionTimer < 0) {
+      this.entranceTimer = setTimeout(() => {
+        this.entranceTimer = -1;
+        this.revealEntrance();
+      }, ENTRANCE_FALLBACK_MS);
+    }
+  }
+
   private revealEntrance(): void {
     const revealed = this.revealedCardIds;
     if (this.entranceScale === 1 || !revealed) return;
@@ -149,9 +178,15 @@ export struct VideoCardComponent {
     this.clearEntranceTimers();
     this.entranceRevision++;
     this.revealedCardIds?.add(this.item.id);
-    this.entranceScale = 1;
     this.entranceRunning = false;
     this.openAfterEntrance = false;
+    // ⚠️ 旋转/转场取消 tween 时目标值通常已是 1，直接赋 1 不会重绘。
+    //    先跳 1.0001 强制失效，再落回 1（与 completeEntrance 的 forceSettle 一致）。
+    this.entranceScale = 1.0001;
+    this.entranceSettleTimer = setTimeout(() => {
+      this.entranceSettleTimer = -1;
+      this.entranceScale = 1;
+    }, ENTRANCE_SETTLE_RESTORE_MS);
   }
 
   private openCard(): void {

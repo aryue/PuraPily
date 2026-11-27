@@ -38,6 +38,8 @@ assert.match(index, /private readonly pageStack: NavPathStack = new NavPathStack
 assert.match(index, /Navigation\(this\.pageStack\)/, 'Index must bind that stack to Navigation');
 assert.match(index, /\.navDestination\(this\.PageMap\)/, 'Index must install the destination builder');
 assert.match(index, /\.customNavContentTransition\(/, 'Index must own navigation transitions');
+assert.match(index, /\.id\('main-navigation'\)/,
+  'Navigation id is required by the official PiP restore path');
 assert.match(index, /NavRouteShell\(\{ routeName: name, routeParam:/, 'PageMap must delegate to NavRouteShell');
 assert.match(index, /pageStack\.setInterception\(\{[\s\S]{0,300}?didShow:/,
   'Index must synchronize stack state after system pops');
@@ -51,8 +53,9 @@ const homeCard = read('entry/src/main/ets/components/VideoCardComponent.ets');
 const channelCard = read('entry/src/main/ets/components/HomeChannelCardEntrance.ets');
 for (const source of [homeCard, channelCard]) {
   assert.match(source, /homeEntranceSettleRevision/, 'card entrance must listen for the settle revision');
-  assert.match(source, /private settleEntrance\(\): void \{[\s\S]{0,400}?this\.entranceScale = 1;/,
-    'settle must force the card back to full size without state-ordering guards');
+  assert.match(source,
+    /private settleEntrance\(\): void \{[\s\S]{0,800}?this\.entranceScale = 1\.0001;[\s\S]{0,400}?this\.entranceScale = 1;/,
+    'settle must invalidate a frozen tween and then land the card at full size');
 }
 
 const nav = read('entry/src/main/ets/services/AppNavigation.ets');
@@ -63,8 +66,31 @@ assert.match(nav, /this\.stack\.pop\(true\)/, 'back must pop the navigation stac
 assert.match(nav, /this\.stack\.clear\(true\)/, 'back to Index must clear the stack');
 assert.match(nav, /requestPopHold\(\)/, 'player returns must be able to hold the exiting destination');
 assert.match(nav, /finishTransition\(\)/, 'held player returns must finish the navigation transition');
-assert.match(nav, /HomeCardMorph\.peekArmed\(\) \|\| FloatingVideoTransition\.active\(\)/,
-  'cover morph and floating restore pushes must stay instant');
+assert.match(nav, /HomeCardMorph\.peekArmed\(\)/, 'cover morph must arm the player push');
+assert.match(nav, /FloatingVideoTransition\.active\(\)/, 'floating restore pushes must stay instant');
+assert.match(nav, /pushHoldArmed/, 'cover morph push must be held so the home page stays live');
+assert.match(nav, /pushIntent/, 'push intent must survive background queueing');
+assert.match(nav, /this\.pushHoldArmed = pushIntent !== 'none'/,
+  'floating window restore and card morph must hold the push instead of dropping the from page');
+assert.match(nav, /armInstantPop\(\)/, 'minimizing to the floating window must force an instant pop');
+const pip = read('entry/src/main/ets/services/FloatingPiP.ets');
+assert.match(pip, /AppNavigation\.pushUrl\(\{ url: 'pages\/VideoPlayerPage'/,
+  'PiP restore must keep a fallback push when the system restore does not arrive');
+assert.match(pip, /navigationId: 'main-navigation'/,
+  'system stack restore must use the root Navigation id');
+assert.match(pip, /setAutoStartEnabled\(true\)/,
+  'the system must be allowed to restore the cached player page');
+assert.match(pip, /armSystemRestorePush\(\)/,
+  'system-initiated restore push must be armed before the cached page lands');
+assert.match(nav, /armSystemRestorePush\(\): void/,
+  'AppNavigation must expose the restore-push interception');
+assert.match(nav, /\(this\.instantPushArmed \|\| FloatingVideoTransition\.active\(\)\)/,
+  'a system restore push must not fall back to the platform slide animation');
+assert.match(pip, /FloatingVideoSurface\.release\(\)/,
+  'closing or finishing a PiP restore must detach the overlay input wrapper');
+assert.match(nav, /finishPushHold\(\)/, 'cover morph must release the held push');
+assert.match(read('entry/src/main/ets/pages/VideoPlayerPage.ets'), /AppNavigation\.finishPushHold\(\)/,
+  'the player must release the push hold when the cover lands');
 assert.match(nav, /NavigationOperation\.POP/, 'player return hold must be scoped to POP');
 assert.match(nav, /subscribeTopChanged\(/, 'continuation must subscribe to stack changes');
 

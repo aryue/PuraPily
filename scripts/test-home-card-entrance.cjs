@@ -145,7 +145,9 @@ const settledCard = Object.assign(new Card(), {
   entranceRevision: 0, entranceTimer: -1, entranceCompletionTimer: -1, entranceSettleTimer: -1
 });
 settledCard.settleEntrance();
-assert.equal(settledCard.entranceScale, 1, 'Navigation return hard-settles a card frozen at 0.2');
+assert.equal(settledCard.entranceScale, 1.0001, 'Navigation return invalidates a frozen card tween target');
+runTimer(settledCard.entranceSettleTimer);
+assert.equal(settledCard.entranceScale, 1, 'Navigation return lands the card at full size');
 assert.ok(settledCard.revealedCardIds.has('settled'));
 const coveredCard = Object.assign(new Card(), {
   item: { id: 'covered' }, revealedCardIds: new Set(), navCovered: true, entranceScale: 0.2,
@@ -161,7 +163,9 @@ const settledChannel = Object.assign(new ChannelCard(), {
   revealedCardIds: new Set(), entranceLayer: true
 });
 settledChannel.settleEntrance();
-assert.equal(settledChannel.entranceScale, 1, 'channel cards also hard-settle on Navigation return');
+assert.equal(settledChannel.entranceScale, 1.0001, 'channel cards also invalidate a frozen tween target');
 assert.equal(settledChannel.entranceLayer, false);
+runTimer(settledChannel.entranceSettleTimer);
+assert.equal(settledChannel.entranceScale, 1, 'channel cards land at full size on Navigation return');
 assert.equal(timers.size, 0);
 console.log('PASS home card first frame, visibility fallback, pivot and reuse');

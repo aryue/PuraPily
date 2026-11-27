@@ -24,6 +24,8 @@ import { tabIndicatorCenter } from '../utils/TabIndicatorGeometry';
 import { WarmSurfaceHost } from '../services/WarmSurfaceHost';
 import { ImGrpcService } from '../services/ImGrpcService';
 import { IjkWarmPool } from '../services/IjkWarmPool';
+import { FloatingPiP } from '../services/FloatingPiP';
+import { FloatingVideoSurface } from '../services/FloatingVideoSurface';
 import systemApp from '@system.app';
 
 const HOME_MESSAGE_REFRESH_MS: number = 30000;
@@ -85,6 +87,10 @@ struct Index {
       didShow: (): void => { this.onNavigationChanged(); }
     });
     AppNavigation.bind(this.pageStack);
+    AppNavigation.setBeforeVideoPush(async (): Promise<void> => {
+      await FloatingPiP.getInstance().detach();
+      FloatingVideoSurface.release();
+    });
     this.updateHomeActivity();
     const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
     try {
@@ -548,6 +554,7 @@ struct Index {
         .customNavContentTransition((from: NavContentInfo, to: NavContentInfo,
           operation: NavigationOperation): NavigationAnimatedTransition | undefined =>
           AppNavigation.navTransition(from, to, operation))
+        .id('main-navigation')
         .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
         .width('100%').height('100%')
         .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])

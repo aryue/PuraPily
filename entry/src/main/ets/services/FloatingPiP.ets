@@ -19,7 +19,6 @@ export class FloatingPiP {
   private active_: boolean = false;
   private restoring_: boolean = false;
   private closing_: boolean = false;
-  private restoreFrame_: Promise<void> | null = null;
   private observedVideo_: PlaybackPlayer | null = null;
   private onPlaybackState_: (state: string) => void = (state: string): void => {
     const player = PlayerService.getInstance();
@@ -63,7 +62,8 @@ export class FloatingPiP {
 
   static getInstance(): FloatingPiP { return FloatingPiP.instance_; }
 
-  async open(uiContext: UIContext, width: number, height: number): Promise<boolean> {
+  async open(uiContext: UIContext, width: number, height: number,
+    onSourceFrame?: (frame: image.PixelMap) => void): Promise<boolean> {
     if (this.active_) return true;
     if (this.opening_ || AppStorage.get<boolean>('appInBackground') || !PiPWindow.isPiPEnabled()) return false;
     this.opening_ = true;
@@ -73,6 +73,7 @@ export class FloatingPiP {
       if (!await FloatingVideoSurface.waitForLayout()) throw new Error('Source video layout is not ready');
       const controller = await PiPWindow.create({
         context: uiContext.getHostContext(), componentController: FloatingVideoSurface.controller,
+        navigationId: 'main-navigation',
         contentWidth: Math.max(1, Math.round(width)), contentHeight: Math.max(1, Math.round(height)),
         templateType: PiPWindow.PiPTemplateType.VIDEO_PLAY,
         controlGroups: [PiPWindow.VideoPlayControlGroup.FAST_FORWARD_BACKWARD]
@@ -85,6 +86,7 @@ export class FloatingPiP {
         const video = PlayerService.getInstance().videoPlayer;
         logInfo(`[FloatingPiP] state=${state}, reason=${reason}, surface=${video?.surfaceId}, time=${video?.currentTime}, player=${video?.state}`);
         if (state === PiPWindow.PiPState.ABOUT_TO_START) {
+          FloatingVideoSurface.setBlackout(false);
           AppStorage.setOrCreate('floatingPiPActive', true);
         } else if (state === PiPWindow.PiPState.STARTED) {
           this.active_ = true;
@@ -93,8 +95,17 @@ export class FloatingPiP {
           this.syncPlayback();
         } else if (state === PiPWindow.PiPState.ABOUT_TO_RESTORE) {
           this.restoring_ = true;
+          // Must be synchronous: the system can start its cached-page push before our
+          // async frame reads finish. Arm the instant/hold transition first, then let
+          // the system push land without the platform slide animation.
+          FloatingVideoTransition.begin('restore');
+          FloatingVideoTransition.restoreExpanded = true;
+          AppNavigation.armSystemRestorePush();
+          FloatingVideoSurface.setBlackout(false);
+          // The old pre-minimize frame is stale. Drop it; a fresh frame is
+          // captured from the live PiP source right below.
+          FloatingVideoTransition.clearPausedFrame();
           if (this.uiContext_ && FloatingVideoTransition.source) FloatingVideoSurface.prepare(this.uiContext_, FloatingVideoTransition.source);
-          this.restoreFrame_ = this.preservePausedFrame();
           this.restorePlayer();
         } else if (state === PiPWindow.PiPState.STOPPED) {
           this.active_ = false;
@@ -103,10 +114,22 @@ export class FloatingPiP {
             this.restoring_ = false;
             this.endPlaybackObservation();
             this.disposeController(controller);
+            // 系统恢复可能复用旧页面实例，也可能页面接管失败；无论如何，
+            // 恢复用的整窗 Overlay 和持有转场都必须在窗口停止后兜底收掉，
+            // 否则它们会永久挡住触摸和系统返回键。
+            setTimeout((): void => {
+              FloatingVideoSurface.release();
+              FloatingVideoTransition.restoreExpanded = false;
+              FloatingVideoTransition.finish();
+              AppNavigation.finishPushHold();
+              AppStorage.setOrCreate('floatingPiPActive', false);
+            }, 1200);
           } else if (!this.closing_ && (reason === 'panelActionDelete' || reason === 'dragDelete' || reason === '0')) {
             this.endPlaybackObservation();
             this.disposeController(controller);
-            FloatingVideoSurface.park();
+            // Detach the OverlayManager entry instead of only hiding it: a parked
+            // wrapper can keep a full-window input region and swallow every touch.
+            FloatingVideoSurface.release();
             LiveViewHelper.end();
             AppStorage.set('videoMinimized', false);
             AppStorage.set('minimizedVideoState', '');
@@ -128,10 +151,30 @@ export class FloatingPiP {
           this.syncPlayback();
         }
       });
-      // Already visible in the foreground: Home must not start a second session.
-      controller.setAutoStartEnabled(false);
+      // Let the system restore the cached Navigation top itself. The page must not be
+      // pushed again by the app, otherwise two player pages compete and the top one can
+      // swallow input. The platform push animation is intercepted in AppNavigation.
+      controller.setAutoStartEnabled(true);
+      // Snapshot the *PiP source surface* after binding: completed/paused players may
+      // fail the page-surface readback, and the app page needs a real frame to cover
+      // the black video rect while the surface is owned by the PiP window.
+      if (onSourceFrame) {
+        try {
+          await new Promise<void>((resolve) => { setTimeout(resolve, 48); });
+          const frame = await image.createPixelMapFromSurfaceWithTransformation(
+            FloatingVideoSurface.controller.getXComponentSurfaceId(), true);
+          if (frame) onSourceFrame(frame);
+        } catch (_e) { logWarn('[FloatingPiP] source frame snapshot unavailable'); }
+      }
+      // waitForLayout() has already bound the player to this surface. Give the decoder one
+      // frame (paused players are seeked in bindPlayer) before the system snapshots the
+      // window for its start animation — otherwise the PiP window flashes black.
+      await new Promise<void>((resolve) => { setTimeout(resolve, 160); });
       await controller.startPiP();
       FloatingVideoSurface.bindPlayer();
+      // Keep the player page (with its snapshot cover) on screen until the system PiP
+      // window is actually started; popping earlier leaves a gap where neither side draws.
+      await this.waitUntilStarted(400);
       return true;
     } catch (error) {
       logWarn(`[FloatingPiP] open: ${error}`);
@@ -143,6 +186,18 @@ export class FloatingPiP {
   /** Foregrounding the app leaves the same system window and Surface in place. */
   foreground(): void { this.syncPlayback(); }
 
+  private waitUntilStarted(timeoutMs: number): Promise<void> {
+    return new Promise<void>((resolve) => {
+      if (this.active_) { resolve(); return; }
+      const start = Date.now();
+      const tick = (): void => {
+        if (this.active_ || Date.now() - start >= timeoutMs) { resolve(); return; }
+        setTimeout(tick, 16);
+      };
+      tick();
+    });
+  }
+
   private disposeController(controller: PiPWindow.PiPController): void {
     controller.setAutoStartEnabled(false);
     controller.off('stateChange');
@@ -150,28 +205,18 @@ export class FloatingPiP {
     if (this.controller_ === controller) this.controller_ = null;
   }
 
-  private async preservePausedFrame(): Promise<void> {
-    const video = PlayerService.getInstance().videoPlayer;
-    if (!video || video.state !== 'paused') return;
-    try {
-      const frame = await image.createPixelMapFromSurfaceWithTransformation(FloatingVideoSurface.controller.getXComponentSurfaceId(), true);
-      FloatingVideoTransition.clearPausedFrame();
-      FloatingVideoTransition.pausedFrame = frame;
-    } catch (_error) { logWarn('[FloatingPiP] paused restore frame unavailable'); }
-  }
-
   private async restorePlayer(): Promise<void> {
-    await this.restoreFrame_;
-    this.restoreFrame_ = null;
     const state = PlayerService.getInstance().playerState;
     const uiContext = this.uiContext_;
     if (!state || !uiContext) return;
     this.endPlaybackObservation();
     await FloatingVideoSurface.waitForLayout();
-    // Prepare the real source node during ABOUT_TO_RESTORE, before the system
-    // locates its target rectangle and starts expanding the PiP window.
-    FloatingVideoTransition.begin('restore');
-    FloatingVideoTransition.restoreExpanded = true;
+    // The transition state was armed synchronously in ABOUT_TO_RESTORE, before the
+    // system could start restoring the cached Navigation page.
+    if (await this.waitForRestoredPlayerPage()) {
+      logInfo('[FloatingPiP] restore: original page restored by system');
+      return;
+    }
     try {
       await AppNavigation.pushUrl({ url: 'pages/VideoPlayerPage', params: {
         bvid: state.bvid, cid: state.cid, title: state.title, coverUrl: state.cover,
@@ -180,9 +225,30 @@ export class FloatingPiP {
     } catch (error) {
       FloatingVideoTransition.restoreExpanded = false;
       FloatingVideoTransition.finish();
+      FloatingVideoSurface.park();
+      AppNavigation.finishPushHold();
       logWarn(`[FloatingPiP] restore: ${error}`);
       await this.open(uiContext, state.videoAspectRatio * 1000, 1000);
     }
+  }
+
+  /**
+   * The system restores the cached Navigation top itself. Never push a second player
+   * page while that restore is still in flight: duplicate destinations leave the top
+   * one unresponsive. Wait until the PiP window has stopped, then allow a short grace
+   * period for the restored destination to appear.
+   */
+  private async waitForRestoredPlayerPage(): Promise<boolean> {
+    for (let i = 0; i < 150; i++) {
+      if (AppNavigation.currentPath() === 'pages/VideoPlayerPage') return true;
+      if (!AppStorage.get<boolean>('floatingPiPActive')) break;
+      await new Promise<void>((resolve) => { setTimeout(resolve, 20); });
+    }
+    for (let i = 0; i < 20; i++) {
+      if (AppNavigation.currentPath() === 'pages/VideoPlayerPage') return true;
+      await new Promise<void>((resolve) => { setTimeout(resolve, 10); });
+    }
+    return AppNavigation.currentPath() === 'pages/VideoPlayerPage';
   }
 
   takeoverPlayback(): void {
@@ -316,17 +382,21 @@ export class FloatingPiP {
   }
 
   async detach(): Promise<void> {
+    const controller = this.controller_;
+    logInfo(`[FloatingPiP] detach begin: active=${this.active_}, restoring=${this.restoring_}, ` +
+      `closing=${this.closing_}, controller=${controller !== null}, minimized=${AppStorage.get<boolean>('videoMinimized')}`);
     this.endSeek(true);
     this.endPlaybackObservation();
-    const controller = this.controller_;
     if (!controller) return;
     this.closing_ = true;
     controller.setAutoStartEnabled(false);
-    if (this.active_) {
-      try { await controller.stopPiP(); } catch (error) { logWarn(`[FloatingPiP] detach: ${error}`); }
-    }
+    // `active_` is set by STARTED, but the system window can already be visible while
+    // an earlier open/restore is still settling. Always stop when a controller exists;
+    // otherwise the stale window stays on top of the next video and keeps showing it.
+    try { await controller.stopPiP(); } catch (error) { logWarn(`[FloatingPiP] detach stop: ${error}`); }
     this.disposeController(controller);
     this.active_ = false;
     AppStorage.setOrCreate('floatingPiPActive', false);
+    logInfo('[FloatingPiP] detach complete');
   }
 }

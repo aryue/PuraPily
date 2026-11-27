@@ -10,6 +10,7 @@ function method(name) {
 }
 const context = {
   Visibility: { Visible: 0, Hidden: 1 }, Curve: { EaseOut: 0 },
+  FloatingVideoTransition: { active: () => false },
   PlayerDrawerLayoutCallback: class {
     constructor(onIdle) { this.onIdle = onIdle; }
   }
@@ -22,6 +23,8 @@ vm.runInNewContext(ts.transpileModule('class Subject {' + method('referenceAnima
 const s = context.subject, finishes = [], frames = [];
 s.playbackResources_ = {};
 s.mp = false; s.ip = false; s.referencePortraitMotionToken = 0; s.referencePortraitSettingsAnimating = false;
+s.pipMinimizePending_ = false; s.chromeHiddenForMenu = false; s.cv = true;
+s.resetCT = () => {};
 s.referenceAlive = s.playerPageVisible = true;
 s.referencePortraitDrawerMounted = false;
 s.getUIContext = () => ({

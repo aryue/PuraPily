@@ -45,7 +45,7 @@ if git show-ref --verify --quiet "refs/tags/$tag"; then
   fail "本地 tag $tag 已存在"
 fi
 
-push_url=$(git remote get-url --push origin)
+push_url=$(git remote get-url --push upstream)
 remote_refs=$(git ls-remote --refs "$push_url" refs/heads/main "refs/tags/$tag")
 remote_main=$(awk '$2 == "refs/heads/main" { print $1 }' <<< "$remote_refs")
 remote_tag=$(awk -v ref="refs/tags/$tag" '$2 == ref { print $1 }' <<< "$remote_refs")
@@ -76,7 +76,7 @@ read_app_version
 git commit --only -m "release: $version" -- AppScope/app.json5
 git tag -a "$tag" --cleanup=verbatim -F "$notes_file"
 
-if ! git push --atomic --no-follow-tags origin refs/heads/main "refs/tags/$tag"; then
+if ! git push --atomic --no-follow-tags upstream refs/heads/main "refs/tags/$tag"; then
   echo "推送未确认成功，发布提交和 tag 已保留在本地。" >&2
   echo "确认远端状态并解决推送问题后，可重试：" >&2
   echo "  git push --atomic --no-follow-tags origin refs/heads/main refs/tags/$tag" >&2

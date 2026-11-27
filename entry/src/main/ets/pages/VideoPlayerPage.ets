@@ -500,14 +500,19 @@ export struct VideoPlayerPage {
   // Use the owned fields directly. ArkUI can drop accessors declared inside a component struct.
   private playbackResources_: PlaybackResources = new PlaybackResources();
   private sId: string = ''
-  @StorageLink('floatingPiPActive') private floatingSystemActive: boolean = false;
+  @StorageLink('floatingPiPActive') @Watch('onFloatingPiPActiveChanged') private floatingSystemActive: boolean = false;
   @State private floatingPausedFrame: image.PixelMap | undefined = undefined;
+  @State private floatingCoverOpacity: number = 1;
   private floatingXc: XComponentController = FloatingVideoSurface.controller;
   @State private floatingMorph: boolean = false;
   @State private floatingCompact: number = 0;
   @State private floatingReady: boolean = true;
   private floatingRestoring: boolean = false;
   private floatingRestoreFinishing: boolean = false;
+  private floatingRestoreWaitSince_: number = 0;
+  private floatingRestoreFallbackTimer_: number = -1;
+  private restorePendingOnExistingPage_: boolean = false;
+  private restoreBlackoutPending_: boolean = false;
   private floatingSource: FloatingVideoRect = { x: 0, y: 0, width: 1, height: 1 };
   private floatingTarget: FloatingVideoRect = { x: 0, y: 0, width: 1, height: 1 };
 
@@ -548,8 +553,15 @@ export struct VideoPlayerPage {
   private finishFloatingRestore(): void {
     if (!this.floatingRestoring || !this.playbackResources_.video || this.floatingRestoreFinishing) return;
     if (AppStorage.get<boolean>('floatingPiPActive')) {
-      setTimeout(() => this.finishFloatingRestore(), 32);
-      return;
+      if (this.floatingRestoreWaitSince_ === 0) this.floatingRestoreWaitSince_ = Date.now();
+      // 系统恢复路径可能只发 ABOUT_TO_RESTORE，不发 STOPPED；不能拿这个标记
+      // 无限等待，否则 Overlay 和转场层会永久盖住页面。过了上限就按已完成收尾。
+      if (Date.now() - this.floatingRestoreWaitSince_ < 700) {
+        setTimeout(() => this.finishFloatingRestore(), 32);
+        return;
+      }
+      logWarn('[FloatingMorph] PiP stop timeout; finishing restore defensively');
+      AppStorage.setOrCreate('floatingPiPActive', false);
     }
     this.floatingRestoreFinishing = true;
     this.prepareFloatingGeometry();
@@ -559,16 +571,137 @@ export struct VideoPlayerPage {
     AppStorage.set('videoMinimized', false);
     animateTo({ expectedFrameRateRange: { min: 60, max: 120, expected: 120 }, duration: this.da ? 0 : (FloatingVideoTransition.restoreExpanded ? 32 : FloatingVideoTransition.DURATION), curve: Curve.EaseOut,
       onFinish: () => {
+        if (this.floatingRestoreFallbackTimer_ !== -1) {
+          clearTimeout(this.floatingRestoreFallbackTimer_);
+          this.floatingRestoreFallbackTimer_ = -1;
+        }
         const surface = (this.referenceSecondSurfaceActive ? this.referencePreviewXc : this.xc).getXComponentSurfaceId();
         if (surface && this.playbackResources_.video) this.playbackResources_.video.surfaceId = surface;
-        FloatingVideoSurface.park();
+        // Keep the source overlay's black cover until the page Surface reports
+        // its first frame; otherwise the video area flashes black at landing.
+        this.armRestoreBlackout();
         this.floatingMorph = false;
         this.floatingRestoring = false;
         FloatingVideoTransition.restoreExpanded = false;
         FloatingVideoTransition.finish();
+        AppNavigation.finishPushHold();
+        if (this.play) this.fadeFloatingCover();
         logInfo('[FloatingMorph] restore complete');
       }
     }, () => { this.floatingCompact = 0; });
+  }
+
+  /**
+   * 系统 PiP 还原可能复用原来的 NavDestination 实例，而不是重建页面。
+   * 这时 aboutToAppear 不会再次执行，必须由 onPageShow 接管：
+   * 等系统窗口真正停止后把 PlayerService 的播放器收回本页、绑定 XComponent，
+   * 同时释放恢复用的整窗 Overlay，否则页面所有触摸和返回键都会被它挡住。
+   */
+  private beginExistingPageFloatingRestore(): void {
+    if (this.floatingRestoring || this.restorePendingOnExistingPage_) return;
+    if (FloatingVideoTransition.direction !== 'restore') return;
+    this.restorePendingOnExistingPage_ = true;
+    this.floatingRestoring = true;
+    this.restoreBlackoutPending_ = true;
+    this.floatingRestoreWaitSince_ = 0;
+    this.floatingPausedFrame = undefined;
+    this.floatingCoverOpacity = 0;
+    this.floatingMorph = false;
+    this.floatingReady = false;
+    this.pageEnterProgress = 1;
+    this.contentVisible = true;
+    logInfo('[FloatingMorph] existing page restore pending');
+    if (this.floatingRestoreFallbackTimer_ !== -1) clearTimeout(this.floatingRestoreFallbackTimer_);
+    this.floatingRestoreFallbackTimer_ = setTimeout(() => {
+      this.floatingRestoreFallbackTimer_ = -1;
+      if (!this.restorePendingOnExistingPage_) return;
+      logWarn('[FloatingMorph] existing page restore fallback');
+      this.adoptFloatingPlayerOrRelease();
+    }, 900);
+    if (!this.floatingSystemActive) this.adoptFloatingPlayerOrRelease();
+  }
+
+  private onFloatingPiPActiveChanged(): void {
+    if (this.floatingSystemActive || !this.restorePendingOnExistingPage_) return;
+    this.adoptFloatingPlayerOrRelease();
+  }
+
+  private finishRestoreBlackout(): void {
+    if (!this.restoreBlackoutPending_) return;
+    this.restoreBlackoutPending_ = false;
+    FloatingVideoSurface.setBlackout(false);
+    FloatingVideoSurface.release();
+  }
+
+  private armRestoreBlackout(): void {
+    this.restoreBlackoutPending_ = true;
+    // IJK may not emit startRenderFrame after a Surface rebind. Do not hide the
+    // black cover forever if the native callback is missing.
+    setTimeout(() => { this.finishRestoreBlackout(); }, 800);
+  }
+
+  private adoptFloatingPlayerOrRelease(): void {
+    if (!this.restorePendingOnExistingPage_) return;
+    this.restorePendingOnExistingPage_ = false;
+    if (this.floatingRestoreFallbackTimer_ !== -1) {
+      clearTimeout(this.floatingRestoreFallbackTimer_);
+      this.floatingRestoreFallbackTimer_ = -1;
+    }
+    if (!this.playbackResources_.video) {
+      const ps = PlayerService.getInstance();
+      const player = ps.videoPlayer;
+      if (!ps.hasActivePlayer || !ps.playerState || !player || ps.playerState.bvid !== this.vi.bvid) {
+        FloatingVideoSurface.release();
+        FloatingVideoTransition.restoreExpanded = false;
+        FloatingVideoTransition.finish();
+        AppNavigation.finishPushHold();
+        AppStorage.setOrCreate('floatingPiPActive', false);
+        this.floatingRestoring = false;
+        this.floatingMorph = false;
+        logWarn('[FloatingMorph] existing restore had no matching player');
+        return;
+      }
+      // restoreFromFloating() clears PlayerService fields; capture everything first.
+      const wasPlaying = ps.playbackState === 'playing' || player.state === 'playing';
+      const currentMs = Math.max(0, player.currentTime || 0);
+      const durationMs = Math.max(0, player.duration || 0);
+      this.isDashStream_ = this.playbackResources_.restoreFromFloating(ps);
+      this.setupL();
+      this.setupAudioL();
+      this.play = wasPlaying;
+      this.userPaused_ = !this.play;
+      this.ct = currentMs / 1000;
+      this.dur = durationMs / 1000;
+      this.ld = false;
+      this.waitingForFirstFrame = false;
+      this.contentVisible = true;
+      this.pageEnterProgress = 1;
+      this.floatingReady = true;
+    }
+    const video = this.playbackResources_.video;
+    if (!video) {
+      FloatingVideoSurface.release();
+      FloatingVideoTransition.restoreExpanded = false;
+      FloatingVideoTransition.finish();
+      AppNavigation.finishPushHold();
+      AppStorage.setOrCreate('floatingPiPActive', false);
+      this.floatingRestoring = false;
+      this.floatingMorph = false;
+      logWarn('[FloatingMorph] existing restore had no matching player');
+      return;
+    }
+    const surface = this.activeVideoSurfaceId();
+    if (surface) video.surfaceId = surface;
+    this.armRestoreBlackout();
+    FloatingVideoTransition.restoreExpanded = false;
+    FloatingVideoTransition.finish();
+    AppNavigation.finishPushHold();
+    AppStorage.setOrCreate('floatingPiPActive', false);
+    this.floatingRestoring = false;
+    this.floatingMorph = false;
+    this.fadeFloatingCover();
+    logInfo(`[FloatingMorph] existing page restore complete surface=${surface}, ` +
+      `time=${video.currentTime}, playing=${this.play}`);
   }
 
   private xc: XComponentController = new XComponentController()
@@ -2433,6 +2566,7 @@ export struct VideoPlayerPage {
     this.liveCover?.restore();
     this.coverMorphActive = false;
     this.showHomeCover(true);
+    AppNavigation.finishPushHold();
   }
 
   private onCoverPlaybackError(): void {
@@ -2507,6 +2641,7 @@ export struct VideoPlayerPage {
     this.coverMorphActive = false;
     this.showHomeCover(true);
     HomeCardMorph.clear();
+    AppNavigation.finishPushHold();
     logInfo('[HomeCardMorph] enter complete');
   }
 
@@ -3436,12 +3571,18 @@ export struct VideoPlayerPage {
         FloatingVideoTransition.pausedFrame.release().catch(() => {});
         FloatingVideoTransition.pausedFrame = undefined;
       }
-      if (this.playbackResources_.video && this.playbackResources_.video.state !== 'playing') {
+      // 播放中也要留一帧：小窗恢复时页面必须先有画面盖住黑 XComponent，
+      // 否则系统把小窗展开到页面的那几帧就是纯黑。
+      if (this.playbackResources_.video) {
         try {
           FloatingVideoTransition.pausedFrame = await image.createPixelMapFromSurfaceWithTransformation(this.activeVideoSurfaceId(), true);
         } catch (_e) { logWarn('[FloatingMorph] paused frame readback unavailable'); }
       }
     }
+    // floatingMorph 会立刻把页面上的视频 surface 移出屏幕，交给系统小窗接管；
+    // 这段空窗必须用刚抓的快照帧顶上，否则页面视频区是一块纯黑。
+    this.floatingPausedFrame = FloatingVideoTransition.pausedFrame;
+    this.floatingCoverOpacity = 1;
     this.prepareFloatingGeometry();
     this.floatingCompact = 0;
     this.ub = false;
@@ -3489,10 +3630,19 @@ export struct VideoPlayerPage {
     this.floatingMorph = true;
     this.floatingReady = true;
     const opened = await FloatingPiP.getInstance().open(this.getUIContext(),
-      this.playbackResources_.video?.width || Math.round(this.ar * 1000), this.playbackResources_.video?.height || 1000);
+      this.playbackResources_.video?.width || Math.round(this.ar * 1000), this.playbackResources_.video?.height || 1000,
+      (frame: image.PixelMap) => {
+        if (FloatingVideoTransition.pausedFrame && FloatingVideoTransition.pausedFrame !== frame) {
+          FloatingVideoTransition.pausedFrame.release().catch(() => {});
+        }
+        FloatingVideoTransition.pausedFrame = frame;
+        this.floatingPausedFrame = frame;
+        this.floatingCoverOpacity = 1;
+      });
     if (!opened) {
       this.floatingMorph = false;
-      FloatingVideoSurface.park();
+      this.fadeFloatingCover();
+      FloatingVideoSurface.release();
       const sid = this.activeVideoSurfaceId();
       if (this.playbackResources_.video && sid && this.playbackResources_.video.surfaceId !== sid) this.playbackResources_.video.surfaceId = sid;
       if (!this.play) this.floatingPausedFrame = FloatingVideoTransition.pausedFrame;
@@ -3523,6 +3673,7 @@ export struct VideoPlayerPage {
     this.saveWatchHistory(true);
 
     // The same system window remains visible over the app and desktop.
+    AppNavigation.armInstantPop();
     AppNavigation.back();
     FloatingVideoTransition.finish();
   }
@@ -4613,16 +4764,39 @@ export struct VideoPlayerPage {
     this.onLandscapePlaybackSideChanged();
     logInfo('[VPP] aboutToAppear 开始');
     if (FloatingVideoTransition.direction === 'restore' && FloatingVideoTransition.source && FloatingVideoTransition.mini) {
-      this.floatingPausedFrame = FloatingVideoTransition.pausedFrame;
+      this.restoreBlackoutPending_ = true;
+      this.floatingPausedFrame = undefined;
+      this.floatingCoverOpacity = 0;
       const hosted = PlayerService.getInstance();
       this.play = hosted.videoPlayer ? hosted.videoPlayer.state === 'playing' : hosted.playbackState === 'playing';
       this.userPaused_ = !this.play;
       this.floatingRestoring = true;
-      this.floatingMorph = true;
-      this.floatingCompact = FloatingVideoTransition.restoreExpanded ? 0 : 1;
+      this.floatingRestoreWaitSince_ = 0;
+      // 系统负责恢复缓存页和 PiP 窗口展开：应用侧不要再叠几何动画，
+      // 否则系统窗口展开 + 应用矩形补间会变成推拉/闪黑。
+      // 源覆盖层保留到 finishFloatingRestore 再 release：系统在 ABOUT_TO_RESTORE
+      // 阶段要靠它定位目标矩形；提前摘掉会让整页恢复退化成平台推拉。
+      this.floatingMorph = false;
+      this.floatingCompact = 0;
       this.floatingReady = false;
       this.floatingSource = FloatingVideoTransition.source;
       this.floatingTarget = FloatingVideoTransition.mini;
+      // 即使播放器/系统恢复链路异常，页面也不能永久卡在转场里。
+      if (this.floatingRestoreFallbackTimer_ !== -1) clearTimeout(this.floatingRestoreFallbackTimer_);
+      this.floatingRestoreFallbackTimer_ = setTimeout(() => {
+        this.floatingRestoreFallbackTimer_ = -1;
+        if (!this.floatingRestoring || this.floatingRestoreFinishing) return;
+        logWarn('[FloatingMorph] restore fallback; releasing overlay and navigation hold');
+        FloatingVideoSurface.release();
+        FloatingVideoTransition.restoreExpanded = false;
+        FloatingVideoTransition.finish();
+        AppNavigation.finishPushHold();
+        AppStorage.setOrCreate('floatingPiPActive', false);
+        this.pageEnterProgress = 1;
+        this.contentVisible = true;
+        this.floatingRestoring = false;
+        this.floatingMorph = false;
+      }, 1200);
     }
     // ⭐ 同步预判 PGC（番剧/影视）：在任何 await 之前设 isPgc_，避免首次 build 用 16:9 渲染后跳到 3:4
     try {
@@ -4839,13 +5013,21 @@ export struct VideoPlayerPage {
     }
 
     // Opening a full player replaces the existing native PiP session before taking its decoder.
-    if (!this.floatingRestoring && AppStorage.get<boolean>('floatingPiPActive')) await FloatingPiP.getInstance().detach();
+    if (!this.floatingRestoring && AppStorage.get<boolean>('floatingPiPActive')) {
+      await FloatingPiP.getInstance().detach();
+      // This page owns the decoder now; the parked source wrapper must not stay above it.
+      FloatingVideoSurface.release();
+    }
 
     // ⭐ 清除最小化标志（PlayerService 接管了恢复逻辑，旧状态仅用于清理）
     if (!this.floatingRestoring) AppStorage.set('videoMinimized', false);
 
     // ⭐ 检查 PlayerService — 不匹配的播放器先释放
     const ps = PlayerService.getInstance();
+    logInfo(`[VideoPlayer] open check: route=${this.vi.bvid}/${this.vi.cid}, ` +
+      `service=${ps.playerState?.bvid ?? ''}/${ps.playerState?.cid ?? 0}, ` +
+      `active=${ps.hasActivePlayer}, pip=${AppStorage.get<boolean>('floatingPiPActive')}, ` +
+      `restoring=${this.floatingRestoring}`);
     if (ps.hasActivePlayer && ps.playerState && (this.continuationRestore_ || ps.playerState.bvid !== this.vi.bvid)) {
       logInfo('[VideoPlayer] PlayerService 中的播放器属于不同视频，释放');
       ps.release();
@@ -5345,8 +5527,28 @@ export struct VideoPlayerPage {
 
   /** play 状态变化时同步屏幕常亮 */
   private onPlayChanged(): void {
-    if (this.play) this.floatingPausedFrame = undefined;
+    // 小窗恢复动画期间必须保留快照帧盖住黑面；morph 结束后再用短暂淡出交还真实画面。
+    if (this.play && !this.floatingMorph) this.fadeFloatingCover();
     this.updateKeepScreen();
+  }
+
+  /**
+   * 把小窗快照帧淡出，交还给重新绑定后的视频 surface。
+   * Surface 换绑后首帧不是同一帧到达；直接删图会闪一帧黑，160ms 交叉淡化可以盖住交接。
+   */
+  private fadeFloatingCover(): void {
+    if (!this.floatingPausedFrame || this.floatingCoverOpacity <= 0) return;
+    this.getUIContext().animateTo({
+      expectedFrameRateRange: { min: 60, max: 120, expected: 120 },
+      duration: 160,
+      curve: Curve.EaseOut,
+      onFinish: () => {
+        this.floatingPausedFrame = undefined;
+        this.floatingCoverOpacity = 1;
+      }
+    }, () => {
+      this.floatingCoverOpacity = 0;
+    });
   }
 
   /**
@@ -5469,6 +5671,7 @@ export struct VideoPlayerPage {
   onPageShow(): void {
     this.loadDanmakuDisplaySettings();
     this.playerPageVisible = true;
+    this.beginExistingPageFloatingRestore();
     if (this.fs && this.referenceLayout && !this.isPcDevice) {
       this.fullscreenDeviceOrientation.start();
       this.fullscreenDeviceOrientation.refreshRotationLock(
@@ -5526,6 +5729,11 @@ export struct VideoPlayerPage {
 
   aboutToDisappear() {
     if (this.navHost) this.navHost.detach();
+    if (this.floatingRestoreFallbackTimer_ !== -1) {
+      clearTimeout(this.floatingRestoreFallbackTimer_);
+      this.floatingRestoreFallbackTimer_ = -1;
+    }
+    AppNavigation.finishPushHold();
     this.disposeCoverMorph();
     this.playbackWindow_.cancelBarsRefresh();
     IjkWarmPool.get().releaseScene(this.pageInstanceId_);
@@ -7721,6 +7929,7 @@ export struct VideoPlayerPage {
       if (this.playbackResources_.video !== player || (this.referenceFeed && generation !== this.referenceSwitchGeneration)) return;
       this.confirmFirstFrame(player, 'native-render');
       logInfo(`[VideoPlayer] video startRenderFrame - 第一帧已渲染`);
+      if (this.restoreBlackoutPending_) this.finishRestoreBlackout();
       this.referenceSpareSurfaceMounted = true;
       this.referenceFeedReadiness_?.frameRendered();
       if (this.startRenderFrameResolve_) {
@@ -8587,9 +8796,13 @@ export struct VideoPlayerPage {
       }
       const current = (): boolean => this.referenceAlive && this.fullscreenRotationTransition &&
         this.fullscreenRotationTarget === target;
+      // 进入侧必须等系统旋转动画收尾（rotationInProgress 由窗口方向翻转置位、450ms 后清除）。
+      // 之前为缩短退出延迟去掉了这个门控，结果进入全屏会在旋转中途提交全屏布局，
+      // 画面先冻在竖屏槽里、再突然跳成满屏 —— 观感是"进入也有异常动画"。
+      // 退出侧继续保持快速提交（用户已确认退出时序）。
       const ready = await this.playbackWindow_.waitForStableViewport(
         () => this.cw > 0 && this.ch > 0 && (this.cw > this.ch) === target &&
-          this.isLs === target, current);
+          this.isLs === target && (!entering || !this.rotationInProgress), current);
       if (!current()) return;
       if (ready) {
         this.commitFullscreenRotationLayout();
@@ -10299,8 +10512,10 @@ export struct VideoPlayerPage {
           .opacity(this.coverMorphPosterOpacity)
           .hitTestBehavior(HitTestMode.None)
       }
-      if (this.floatingPausedFrame && !this.play) {
+      if (this.floatingPausedFrame && this.floatingCoverOpacity > 0) {
         Image(this.floatingPausedFrame).width(this.ovVideoW()).height(this.ovVideoH()).objectFit(ImageFit.Fill)
+          .syncLoad(true)
+          .opacity(this.floatingCoverOpacity)
           .position({ x: (this.ovRectW() - this.ovVideoW()) / 2, y: (this.ovRectH() - this.ovVideoH()) / 2 })
           .hitTestBehavior(HitTestMode.None)
       }
@@ -10354,6 +10569,20 @@ export struct VideoPlayerPage {
           config: $danmakuConfig,
           selfDanmaku: $selfDanmakuList,
         })
+      }
+      if (this.restoreBlackoutPending_) {
+        // Huawei-style restore: the page video area is opaque black until the
+        // page Surface actually renders its first frame. This is a black cover,
+        // not a snapshot; it sits below the info-layer controls.
+        Column()
+          .width(this.ovVideoW())
+          .height(this.ovVideoH())
+          .position({
+            x: (this.ovRectW() - this.ovVideoW()) / 2,
+            y: (this.ovRectH() - this.ovVideoH()) / 2
+          })
+          .backgroundColor(Color.Black)
+          .hitTestBehavior(HitTestMode.None)
       }
       VideoControls({
         statusStripAllowed: this.playerPageVisible && !this.appInBackground && !this.referenceCleanViewing() &&
@@ -11022,7 +11251,7 @@ export struct VideoPlayerPage {
               // ⭐ 退全屏到分栏：副栏与分发线跟着同一条插值进度从窗口外滑入（见 exitSplitShiftX）
               secondaryShiftX: this.isLs ? this.exitSplitShiftX() : 0,
               handleOpacity: this.exitSplitHandleOpacity(),
-              showHandle: this.referenceLayout && this.isLs && !this.floatingMorph && !this.isLightsOff &&
+              showHandle: this.referenceLayout && this.isLs && !this.isLightsOff &&
                 (!this.fs || this.fsLerpDir === 2),
               swapped: this.isLayoutSwapped,
               dividerTop: this.referenceLandscapeAreaTop(),
@@ -11061,7 +11290,7 @@ export struct VideoPlayerPage {
         })
         .blur(this.fs ? 0 : (this.contentVisible ? this.calcPageEnterBlur() : 0))
         .onAreaChange(this.onColumnArea)
-        if (this.referenceLayout && !this.fs && !this.floatingMorph) { this.ReferenceTopBar() }
+        if (this.referenceLayout && !this.fs) { this.ReferenceTopBar() }
       }
       .width('100%').height('100%').clip(true)
       .onClick(() => {
@@ -14357,7 +14586,9 @@ export struct VideoPlayerPage {
       // ⭐ 常驻播放器层（XComponent 单实例，跨分支常驻，几何随状态驱动）
       this.buildPlayerOverlay()
       if (this.referencePortraitFeedActive() && this.referenceFeedPreviewPinned) { this.ReferenceFeedPinnedPage() }
-      if (this.referenceLayout && !this.fs && !this.isLs && !this.referenceInfoHidden && !this.floatingMorph) { this.ReferenceChrome() }
+      if (this.referenceLayout && !this.fs && !this.isLs && !this.referenceInfoHidden) {
+        this.ReferenceChrome()
+      }
       this.ReferenceFeedPlaybackOverlay()
       // Above the feed information gradient, which otherwise intercepts reset taps.
       this.buildFullscreenResetButton()
@@ -14802,7 +15033,11 @@ export struct VideoPlayerPage {
       return;
     }
     if (action === 'cache') { this.referenceClosePortraitSettings(); this.startCacheCurrentVideo(); return; }
-    if (action === 'pip') { this.referenceClosePortraitSettings(); this.minimizeToFloating(); return; }
+    if (action === 'pip') {
+      this.referenceClosePortraitSettings();
+      this.minimizeToFloating();
+      return;
+    }
     if (action === 'danmaku') { this.referenceClosePortraitSettings(); this.openDanmakuSettingSheet(); return; }
     if (action === 'dislike') { this.referenceClosePortraitSettings(); this.referenceDislike(); return; }
     if (action === 'watchlater') {

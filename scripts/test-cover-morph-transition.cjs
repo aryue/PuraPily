@@ -258,8 +258,11 @@ assert.ok(!/pageTransition\(\)/.test(index), '根页不得再声明 PageTransiti
 assert.match(index, /Navigation\(this\.pageStack\)/, 'Index 必须持有唯一 NavPathStack');
 assert.match(index, /\.navDestination\(this\.PageMap\)/, 'Index 必须注册路由表');
 assert.match(index, /\.customNavContentTransition\(/, 'Index 必须接管导航转场');
-assert.match(navigation, /HomeCardMorph\.peekArmed\(\) \|\| FloatingVideoTransition\.active\(\)/,
-  '首页共享元素与浮窗恢复必须让 push 瞬时到位');
+assert.match(navigation, /HomeCardMorph\.peekArmed\(\)/, '首页共享元素必须 arm push');
+assert.match(navigation, /FloatingVideoTransition\.active\(\)/, '浮窗恢复必须瞬时 push');
+assert.match(navigation, /pushHoldArmed/, '共享元素 push 必须持有到封面落位，首页保持 live');
+assert.match(navigation, /finishPushHold\(\)/, '封面落位后必须释放 push 持有');
+assert.match(page, /AppNavigation\.finishPushHold\(\)/, '播放页必须在对齐完成时释放 push 持有');
 assert.match(navigation, /NavigationOperation\.POP/, '播放页返回必须在 POP 阶段持有退出页');
 assert.match(navigation, /finishTransition\(\)/, '收缩结束必须显式结束导航转场');
 

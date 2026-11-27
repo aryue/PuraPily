@@ -21,6 +21,7 @@ export struct HomeChannelCardEntrance {
   private entranceTimer: number = -1;
   private entranceCompletionTimer: number = -1;
   private entranceSettleTimer: number = -1;
+  private entranceAnimating: boolean = false;
   private entranceRevision: number = 0;
 
   aboutToAppear(): void {
@@ -48,8 +49,14 @@ export struct HomeChannelCardEntrance {
   }
 
   private updateEntrance(): void {
-    if (this.entranceScale === 1 || !this.paneActive || !this.homeActive || this.navCovered ||
-      this.activeChannel !== this.channelIndex) {
+    if (!this.paneActive || !this.homeActive || this.navCovered) {
+      // 首页被其它页面/全屏旋转掩盖：正在跑的入场 tween 必须在失去可见性这一刻收尾，
+      // 不能留到旋转过程中被框架取消（会停在 renderGroup 的冻结帧）。
+      this.clearEntranceFallback();
+      this.finalizeSurfaceEntrance();
+      return;
+    }
+    if (this.entranceScale === 1 || this.activeChannel !== this.channelIndex) {
       this.clearEntranceFallback();
     } else if (this.visible) {
       this.reveal();
@@ -60,6 +67,21 @@ export struct HomeChannelCardEntrance {
         this.reveal();
       }, ENTRANCE_FALLBACK_MS);
     }
+  }
+
+  /** 只在确有动画在跑时收尾；尚未开始的卡片保持 0.2，回到首页后再按可见性入场。 */
+  private finalizeSurfaceEntrance(): void {
+    if (!this.entranceAnimating && !this.entranceLayer) return;
+    this.clearEntranceTimers();
+    this.entranceRevision++;
+    this.entranceAnimating = false;
+    this.revealedCardIds.add(this.cardKey);
+    this.entranceLayer = false;
+    this.entranceScale = 1.0001;
+    this.entranceSettleTimer = setTimeout(() => {
+      this.entranceSettleTimer = -1;
+      this.entranceScale = 1;
+    }, ENTRANCE_SETTLE_RESTORE_MS);
   }
 
   private reveal(): void {
@@ -77,6 +99,7 @@ export struct HomeChannelCardEntrance {
     }
     this.revealedCardIds.add(this.cardKey);
     this.entranceLayer = true;
+    this.entranceAnimating = true;
     const revision = ++this.entranceRevision;
     ui.animateToImmediately({
       duration: 450,
@@ -97,6 +120,7 @@ export struct HomeChannelCardEntrance {
   private completeEntrance(revision: number, forceSettle: boolean = false): void {
     if (revision !== this.entranceRevision) return;
     this.clearEntranceTimers();
+    this.entranceAnimating = false;
     if (forceSettle) {
       // The state target is already 1 during the tween. Change it once to invalidate a frozen frame.
       this.entranceScale = 1.0001;
@@ -114,9 +138,17 @@ export struct HomeChannelCardEntrance {
   private settleEntrance(): void {
     this.clearEntranceTimers();
     this.entranceRevision++;
+    this.entranceAnimating = false;
     this.revealedCardIds.add(this.cardKey);
-    this.entranceScale = 1;
     this.entranceLayer = false;
+    // ⚠️ 动画被窗口旋转/返回转场取消时，state 的目标值往往已经是 1，
+    //    再赋 1 不会触发重绘，画面会一直停在冻结的 0.2。先跳到一个不同的值强制失效，
+    //    下一拍再落回 1（与 completeEntrance 的 forceSettle 同一做法）。
+    this.entranceScale = 1.0001;
+    this.entranceSettleTimer = setTimeout(() => {
+      this.entranceSettleTimer = -1;
+      this.entranceScale = 1;
+    }, ENTRANCE_SETTLE_RESTORE_MS);
   }
 
   private anchorId(): string {

@@ -3,21 +3,25 @@ const ts=require('D:/Program Files/Huawei/DevEco Studio/sdk/default/openharmony/
 const file='entry/build/default/cache/default/default@CompileArkTS/esmodule/debug/entry/src/main/ets/services/FloatingPiP.ts';
 const source=fs.readFileSync(file,'utf8').replace(/^import .*;\s*$/gm,'');
 const storage=new Map([['videoMinimized',true],['appInBackground',false]]),controllers=[],timers=new Map(),routes=[];
-let timerId=0,binds=0;
+let systemRestored=false;
+const realSetTimeout=setTimeout;
+let timerId=0,binds=0,surfaceReleases=0;
 const S={ABOUT_TO_START:1,STARTED:2,ABOUT_TO_STOP:3,STOPPED:4,ABOUT_TO_RESTORE:5,ERROR:6};
 const player={playbackState:'playing',releases:0,plays:0,pauses:0,hasActivePlayer:true,
  videoPlayer:{surfaceId:'retained',currentTime:10000,state:'playing'},
  playerState:{bvid:'BV-test',cid:1,title:'video',cover:'',currentTime:10,videoAspectRatio:16/9},
  release(){this.releases++},play(){this.plays++;this.playbackState='playing'},pause(){this.pauses++;this.playbackState='paused'}};
 const ctx={exports:{},logInfo(){},logWarn(){},
- FloatingVideoSurface:{park(){},prepare(){},controller:{getXComponentSurfaceId:()=> 'retained'},node:()=> 'retained-node',waitForLayout:async()=>true,bindPlayer(){binds++}},
+ FloatingVideoSurface:{park(){},release(){surfaceReleases++},setBlackout(){},prepare(){},controller:{getXComponentSurfaceId:()=> 'retained'},node:()=> 'retained-node',waitForLayout:async()=>true,bindPlayer(){binds++}},
  FloatingVideoTransition:{clearPausedFrame(){this.pausedFrame=undefined},begin(direction){this.direction=direction},finish(){this.direction=''}},
  image:{createPixelMapFromSurfaceWithTransformation:async()=> 'paused-frame'},media:{SeekMode:{SEEK_CLOSEST:2}},
  LiveViewHelper:{end(){},setControlHandlers(handlers){this.handlers=handlers},updateProgress:value=>storage.set('notificationProgress',value),updatePlayState:value=>storage.set('notificationPlaying',value)},
- setTimeout:callback=>{timers.set(++timerId,callback);return timerId},clearTimeout:id=>timers.delete(id),
+ setTimeout:(callback,delay)=>{if(delay===160||delay===48||delay===20||delay===16)return realSetTimeout(callback,0);timers.set(++timerId,callback);return timerId},clearTimeout:id=>timers.delete(id),
  setInterval:callback=>{timers.set(++timerId,callback);return timerId},clearInterval:id=>timers.delete(id),
  AppStorage:{get:key=>storage.get(key),set:(key,value)=>storage.set(key,value),setOrCreate:(key,value)=>storage.set(key,value)},
- AppNavigation:{pushUrl:async options=>{routes.push(options);ctx.LiveViewHelper.handlers={newPlayerPage:true}}},
+ AppNavigation:{pushUrl:async options=>{routes.push(options);ctx.LiveViewHelper.handlers={newPlayerPage:true}},
+   currentPath:()=>systemRestored?'pages/VideoPlayerPage':(routes.at(-1)?.url||'pages/Index'),
+   armSystemRestorePush(){},finishPushHold(){}},
  PlayerService:{getInstance:()=>player},
  PiPWindow:{isPiPEnabled:()=>true,PiPState:S,PiPTemplateType:{VIDEO_PLAY:0},VideoPlayControlGroup:{FAST_FORWARD_BACKWARD:102},
  PiPControlType:{VIDEO_PLAY_PAUSE:0},PiPControlStatus:{PLAY:1,PAUSE:0},
@@ -34,13 +38,15 @@ async function main(){
  const pip=ctx.exports.FloatingPiP.getInstance();
  const ui={getHostContext:()=>({})};
  assert.equal(await pip.open(ui,1920,1080),true);const first=controllers[0];
- assert.equal(first.starts,1);assert.equal(first.auto,false,'already-visible PiP cannot auto-start another desktop session');
+ assert.equal(first.config.navigationId,'main-navigation','system stack restore must target the root Navigation');
+ assert.equal(first.starts,1);assert.equal(first.auto,true,'system stack restore requires auto-start enabled');
  pip.foreground();storage.set('appInBackground',true);pip.foreground();storage.set('appInBackground',false);pip.foreground();
  assert.equal(first.stops,0,'Home/foreground never stops or reconstructs system PiP');
  assert.equal(await pip.open(ui,1920,1080),true);assert.equal(controllers.length,1,'opening active PiP reuses the session');
  first.emit(S.STOPPED,'other');assert.equal(player.releases,0,'OS interruption preserves decoder');
  await pip.detach();await pip.open(ui,1920,1080);controllers.at(-1).emit(S.STOPPED,'panelActionDelete');
  assert.equal(player.releases,1);assert.equal(storage.get('videoMinimized'),false);
+ assert.equal(surfaceReleases,1,'closing the PiP must detach the overlay wrapper, not just hide it');
  storage.set('videoMinimized',true);await pip.open(ui,1920,1080);
  controllers.at(-1).action('playbackStateChanged',0);controllers.at(-1).action('playbackStateChanged',1);
  assert.equal(player.pauses,1);assert.equal(player.plays,1);
@@ -118,14 +124,14 @@ async function main(){
   player.playerState={bvid:'BV-test',cid:1,title:'video',cover:'',currentTime:30,videoAspectRatio:16/9};
   player.videoPlayer.state='paused';player.videoPlayer.surfaceId='retained';
   const releases=player.releases,c=controllers.at(-1);
+  systemRestored=true;
   c.emit(S.ABOUT_TO_RESTORE,'panelActionRestore');
-  for(let i=0;i<12;i++)await Promise.resolve();
-  assert.equal(routes.at(-1).url,'pages/VideoPlayerPage','prepare real target before STOPPED, while native window can animate');
+  for(let i=0;i<24;i++)await new Promise(resolve=>realSetTimeout(resolve,0));
+  assert.equal(routes.length,0,'system restore must not push a duplicate player page');
   c.emit(S.STOPPED,'panelActionRestore');
-  assert.equal(ctx.LiveViewHelper.handlers.newPlayerPage,true,'native completion must not clear the new page handlers');
-  assert.equal(routes.at(-1).url,'pages/VideoPlayerPage');assert.equal(routes.at(-1).params.bvid,'BV-test');
+  assert.equal(routes.length,0,'fullscreen restore stays on the system-restored destination');
   assert.equal(player.releases,releases,'fullscreen restore reuses the decoder');
-  assert.equal(ctx.FloatingVideoTransition.pausedFrame,'paused-frame');
+  assert.equal(ctx.FloatingVideoTransition.pausedFrame,undefined,'restore must not reuse a stale paused frame');
   assert.equal(c.stops,0,'system already stopped during restore, no repeated stop');
   assert.equal(listeners.size,0,'restoring removes only the global service listeners');
   console.log('PASS compiled system-only PiP: one foreground/desktop session, close, paused restore, 15s seek and hold state');
