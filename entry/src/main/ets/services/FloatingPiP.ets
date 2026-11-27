@@ -9,6 +9,7 @@ import { LiveViewHelper } from './LiveViewHelper';
 import { PlayerService } from './PlayerService';
 import { logInfo, logWarn } from '../utils/Logger';
 import { AppNavigation } from './AppNavigation';
+import { PlayerSurfaceNode } from './PlayerSurfaceNode';
 
 /** One system PiP session owns the floating video, both inside and outside the app. */
 export class FloatingPiP {
@@ -185,6 +186,220 @@ export class FloatingPiP {
 
   /** Foregrounding the app leaves the same system window and Surface in place. */
   foreground(): void { this.syncPlayback(); }
+
+  /**
+   * Node-migration PiP: the player stays bound to the single persistent
+   * PlayerSurfaceNode surface (never rebound). Source-mode PiP pulls that same
+   * surface into the system window; the page's video area simply goes black
+   * (surface left) and the PiP shows the live video — no snapshot cover.
+   */
+  async openWithNode(uiContext: UIContext, width: number, height: number,
+    onStarted?: () => void): Promise<boolean> {
+    if (this.active_) return true;
+    if (this.opening_ || AppStorage.get<boolean>('appInBackground') || !PiPWindow.isPiPEnabled()) return false;
+    this.opening_ = true;
+    this.uiContext_ = uiContext;
+    try {
+      await this.detach();
+      const controller = await PiPWindow.create({
+        context: uiContext.getHostContext(),
+        componentController: PlayerSurfaceNode.controller,
+        navigationId: 'main-navigation',
+        contentWidth: Math.max(1, Math.round(width)), contentHeight: Math.max(1, Math.round(height)),
+        templateType: PiPWindow.PiPTemplateType.VIDEO_PLAY,
+        controlGroups: [PiPWindow.VideoPlayControlGroup.FAST_FORWARD_BACKWARD]
+      });
+      this.controller_ = controller;
+      this.restoring_ = false;
+      this.closing_ = false;
+      controller.on('stateChange', (state: PiPWindow.PiPState, reason: string) => {
+        if (this.controller_ !== controller) return;
+        const video = PlayerService.getInstance().videoPlayer;
+        logInfo(`[FloatingPiP:node] state=${state}, reason=${reason}, surface=${video?.surfaceId}, time=${video?.currentTime}, player=${video?.state}`);
+        if (state === PiPWindow.PiPState.ABOUT_TO_START) {
+          AppStorage.setOrCreate('floatingPiPActive', true);
+        } else if (state === PiPWindow.PiPState.STARTED) {
+          this.active_ = true;
+          this.syncPlayback();
+          if (onStarted) { try { onStarted(); } catch (_e) { logWarn('[FloatingPiP:node] onStarted error'); } }
+        } else if (state === PiPWindow.PiPState.ABOUT_TO_RESTORE) {
+          this.restoring_ = true;
+          FloatingVideoTransition.begin('restore');
+          FloatingVideoTransition.restoreExpanded = true;
+          AppNavigation.armSystemRestorePush();
+          this.endPlaybackObservation();
+          // Put the (currently empty, Surface is in the PiP) XComponent back into
+          // the page BEFORE the PiP releases the Surface. When the window stops,
+          // the system hands the same Surface straight back to this now-in-page
+          // XComponent, so the page goes video with no black gap after landing.
+          PlayerSurfaceNode.moveToPageHost();
+          this.restoreNodePlayer();
+        } else if (state === PiPWindow.PiPState.STOPPED) {
+          this.active_ = false;
+          AppStorage.setOrCreate('floatingPiPActive', false);
+          if (this.restoring_) {
+            this.restoring_ = false;
+            this.endPlaybackObservation();
+            this.disposeController(controller);
+            setTimeout((): void => {
+              FloatingVideoTransition.restoreExpanded = false;
+              FloatingVideoTransition.finish();
+              AppNavigation.finishPushHold();
+            }, 1200);
+          } else if (!this.closing_ && (reason === 'panelActionDelete' || reason === 'dragDelete' || reason === '0')) {
+            this.endPlaybackObservation();
+            this.disposeController(controller);
+            LiveViewHelper.end();
+            AppStorage.set('videoMinimized', false);
+            AppStorage.set('minimizedVideoState', '');
+            AppStorage.setOrCreate('pipNodeMode', false);
+            PlayerService.getInstance().release();
+          }
+        } else if (state === PiPWindow.PiPState.ERROR) {
+          this.active_ = false;
+          AppStorage.setOrCreate('floatingPiPActive', false);
+        }
+      });
+      controller.on('controlPanelActionEvent', (event: PiPWindow.PiPActionEventType, status?: number) => {
+        if (event === 'fastForward') { this.seekBy(15); return; }
+        if (event === 'fastBackward') { this.seekBy(-15); return; }
+        if (event === 'playbackStateChanged') {
+          const player = PlayerService.getInstance();
+          if (status === PiPWindow.PiPControlStatus.PLAY) player.play();
+          else player.pause();
+          this.syncPlayback();
+        }
+      });
+      // create 阶段（页面仍在、系统已从视频矩形取到源矩形）之后、真正 startPiP 把 Surface
+      // 拉走之前，先让页面 pop 回纯首页。这样「拉走 Surface」那几帧的黑只发生在离屏全局宿主里，
+      // 被首页盖住；随后小窗再从视频矩形处出现/移动 —— 即「播放页先消失、小窗再出现」。
+      // ⚠️ 顺序关键：先发起 startPiP（此刻页面还在、系统从视频矩形取源矩形），
+      //    同一拍立刻 pop 回首页把页面拆掉，再 await 起窗结果。这样「拉走 Surface」的
+      //    黑帧落在页面已消失之后（被首页盖住），且不会出现 startPiP 报「already started」。
+      controller.setAutoStartEnabled(false);
+      const startPromise: Promise<void> = controller.startPiP();
+      // 让小窗先按视频矩形起「放大」动画，再 pop 页面。否则页面一先消失，源节点没了，
+      // 系统找不到起点，只能让小窗直接从角落出现（用户反馈的「从底部出现」）。
+      await startPromise;
+      await this.waitUntilStarted(400);
+      controller.setAutoStartEnabled(true);
+      return true;
+    } catch (error) {
+      logWarn(`[FloatingPiP:node] open: ${error}`);
+      await this.detach();
+      return false;
+    } finally { this.opening_ = false; }
+  }
+
+  /** Node PiP restore: the system re-shows the cached player page which adopts the live player. */
+  private restoreNodePlayer(): void {
+    /* The restored page's onPageShow/aboutToAppear sees `pipNodeMode` and moves the
+       persistent surface back into the page NodeContainer. No surface rebind needed. */
+    void this.waitForRestoredPlayerPage();
+  }
+
+  /**
+   * 从「已经停在视频矩形处的离屏全局宿主」起小窗：调用前页面已 pop 回首页、持久 Surface
+   * 已移到全局宿主并摆到视频矩形。系统据此把窗口从视频区放大/移动到位；全局宿主在动画
+   * 全程保持不动，所以动画能完整走完；背后是首页，没有黑底页。
+   */
+  async startNodePiP(uiContext: UIContext, width: number, height: number,
+    autoStartOnly: boolean = false): Promise<boolean> {
+    if (this.active_) return true;
+    if (this.opening_ || !PiPWindow.isPiPEnabled()) return false;
+    this.opening_ = true;
+    // 页面可能已 pop，页面自己的 UIContext 可能已失效；优先用 Index 常驻登记的那份。
+    const appUi: UIContext = PlayerSurfaceNode.getUIContext() ?? uiContext;
+    this.uiContext_ = appUi;
+    try {
+      await this.detach();
+      const controller = await PiPWindow.create({
+        context: appUi.getHostContext(),
+        componentController: PlayerSurfaceNode.controller,
+        navigationId: 'main-navigation',
+        contentWidth: Math.max(1, Math.round(width)), contentHeight: Math.max(1, Math.round(height)),
+        templateType: PiPWindow.PiPTemplateType.VIDEO_PLAY,
+        controlGroups: [PiPWindow.VideoPlayControlGroup.FAST_FORWARD_BACKWARD]
+      });
+      this.controller_ = controller;
+      this.restoring_ = false;
+      this.closing_ = false;
+      controller.on('stateChange', (state: PiPWindow.PiPState, reason: string) => {
+        if (this.controller_ !== controller) return;
+        const video = PlayerService.getInstance().videoPlayer;
+        logInfo(`[FloatingPiP:node] state=${state}, reason=${reason}, surface=${video?.surfaceId}, time=${video?.currentTime}, player=${video?.state}`);
+        if (state === PiPWindow.PiPState.ABOUT_TO_START) {
+          AppStorage.setOrCreate('floatingPiPActive', true);
+        } else if (state === PiPWindow.PiPState.STARTED) {
+          this.active_ = true;
+          this.syncPlayback();
+        } else if (state === PiPWindow.PiPState.ABOUT_TO_RESTORE) {
+          this.restoring_ = true;
+          FloatingVideoTransition.begin('restore');
+          FloatingVideoTransition.restoreExpanded = true;
+          AppNavigation.armSystemRestorePush();
+          this.endPlaybackObservation();
+          PlayerSurfaceNode.moveToPageHost();
+          this.restoreNodePlayer();
+        } else if (state === PiPWindow.PiPState.STOPPED) {
+          this.active_ = false;
+          AppStorage.setOrCreate('floatingPiPActive', false);
+          if (this.restoring_) {
+            this.restoring_ = false;
+            this.endPlaybackObservation();
+            this.disposeController(controller);
+            setTimeout((): void => {
+              FloatingVideoTransition.restoreExpanded = false;
+              FloatingVideoTransition.finish();
+              AppNavigation.finishPushHold();
+            }, 1200);
+          } else if (!this.closing_ && (reason === 'panelActionDelete' || reason === 'dragDelete' || reason === '0')) {
+            this.endPlaybackObservation();
+            this.disposeController(controller);
+            LiveViewHelper.end();
+            AppStorage.set('videoMinimized', false);
+            AppStorage.set('minimizedVideoState', '');
+            AppStorage.setOrCreate('pipNodeMode', false);
+            PlayerService.getInstance().release();
+          }
+        } else if (state === PiPWindow.PiPState.ERROR) {
+          this.active_ = false;
+          AppStorage.setOrCreate('floatingPiPActive', false);
+        }
+      });
+      controller.on('controlPanelActionEvent', (event: PiPWindow.PiPActionEventType, status?: number) => {
+        if (event === 'fastForward') { this.seekBy(15); return; }
+        if (event === 'fastBackward') { this.seekBy(-15); return; }
+        if (event === 'playbackStateChanged') {
+          const player = PlayerService.getInstance();
+          if (status === PiPWindow.PiPControlStatus.PLAY) player.play();
+          else player.pause();
+          this.syncPlayback();
+        }
+      });
+      if (autoStartOnly) {
+        // 交给系统：开自动 PiP，随后把应用转后台，由系统做 one-shot 收窗动画。
+        controller.setAutoStartEnabled(true);
+        return true;
+      }
+      controller.setAutoStartEnabled(false);
+      try {
+        await controller.startPiP();
+      } catch (startError) {
+        // 页面先 pop 时系统可能已自行起窗（从全局宿主视频矩形起），此时显式 start 会报
+        // 「already started」——这不是失败，窗口已经在起，忽略即可。
+        const msg = String((startError as Error)?.message ?? startError);
+        if (!msg.includes('already started') && !msg.includes('about to start')) throw new Error(msg);
+        logWarn(`[FloatingPiP:node] startPiP tolerated: ${msg}`);
+      }
+      controller.setAutoStartEnabled(true);
+      return true;
+    } catch (error) {
+      logWarn(`[FloatingPiP:node] startNodePiP: ${error}`);
+      await this.detach();
+      return false;
+    } finally { this.opening_ = false; }
+  }
 
   private waitUntilStarted(timeoutMs: number): Promise<void> {
     return new Promise<void>((resolve) => {

@@ -186,6 +186,10 @@ export default class EntryAbility extends UIAbility {
     if (want.parameters?.['surfaceLab'] !== undefined) {
       this.pendingSurfaceLab = String(want.parameters['surfaceLab']);
     }
+    // 联调开关：--ps autoPipMs 3000 播放页起播后自动进入系统小窗，便于脚本化验证节点迁移。
+    if (want.parameters?.['autoPipMs'] !== undefined) {
+      AppStorage.setOrCreate('autoPipMs', Math.max(0, Math.round(Number(String(want.parameters['autoPipMs'])) || 0)));
+    }
     if (want.parameters?.['ijkLab'] !== undefined) {
       this.pendingIjkLab = true;
     }

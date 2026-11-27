@@ -26,6 +26,7 @@ import { ImGrpcService } from '../services/ImGrpcService';
 import { IjkWarmPool } from '../services/IjkWarmPool';
 import { FloatingPiP } from '../services/FloatingPiP';
 import { FloatingVideoSurface } from '../services/FloatingVideoSurface';
+import { PlayerSurfaceGlobalHost, PlayerSurfaceNode } from '../services/PlayerSurfaceNode';
 import systemApp from '@system.app';
 
 const HOME_MESSAGE_REFRESH_MS: number = 30000;
@@ -42,6 +43,13 @@ struct Index {
   private homeSurfaceInitialized: boolean = false;
   private mainWindow: window.Window | null = null;
   private warmHostCtl: XComponentController = new XComponentController();
+  private playerSurfaceGlobalHost: PlayerSurfaceGlobalHost = new PlayerSurfaceGlobalHost();
+  // 全局 Surface 宿主在窗口里的位置/尺寸（vp，窗口坐标）。平时 -3000 离屏隐藏；
+  // 进入小窗时由播放页按视频矩形赋值，让系统据此算出小窗的放大起点。
+  @StorageLink('pipSurfaceX') pipSurfaceX: number = -3000;
+  @StorageLink('pipSurfaceY') pipSurfaceY: number = 0;
+  @StorageLink('pipSurfaceW') pipSurfaceW: number = 1;
+  @StorageLink('pipSurfaceH') pipSurfaceH: number = 1;
   private sizeListener: ((size: window.Size) => void) | null = null;
   private avoidListener: ((data: window.AvoidAreaOptions) => void) | null = null;
   @State @Watch('updateHomeActivity') private pageVisible: boolean = true;
@@ -80,6 +88,8 @@ struct Index {
   @State homeTabCenters: number[] = [32, 88, 144, 200, 256, 312];
   @StorageLink('homeScrollOffset') homeScrollOffset: number = 0;
   async aboutToAppear(): Promise<void> {
+    // 供播放页 pop 后仍可用的 app 级 UIContext（PiP 小窗在首页创建时要用）。
+    PlayerSurfaceNode.setUIContext(this.getUIContext());
     // Keeps the shared-element switch snapshot in the same lifecycle order as the old
     // pageTransition path; card clicks can only happen after this page has appeared.
     HomeCardMorph.primeExitInstant();
@@ -517,6 +527,13 @@ struct Index {
         .opacity(0.01)
         .hitTestBehavior(HitTestMode.None)
         .position({ x: 0, y: 0 })
+      // 全局常驻 Surface 宿主：播放页 pop 后（PiP 小窗 / 卡片返回）仍持有同一个
+      // XComponent Surface，避免改绑造成的黑帧/快照遮罩。离屏摆放，不参与命中。
+      NodeContainer(this.playerSurfaceGlobalHost)
+        .width(1080).height(1920)
+        .position({ x: -3000, y: 0 })
+        .opacity(0.01)
+        .hitTestBehavior(HitTestMode.None)
     Stack() {
       if (this.ready) {
         Navigation(this.pageStack) {

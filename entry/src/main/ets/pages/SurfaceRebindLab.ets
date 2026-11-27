@@ -4,6 +4,8 @@ import { BusinessError } from '@kit.BasicServicesKit';
 import { getVideoDetail, getVideoPlayUrl, PlayUrlResult, VideoDetail } from '../api/BilibiliApi';
 import { DashPlayerBridge } from '../services/DashPlayerBridge';
 import { WarmSurfaceHost } from '../services/WarmSurfaceHost';
+import { PlayerSurfaceAuxHost, PlayerSurfaceHost, PlayerSurfaceNode } from '../services/PlayerSurfaceNode';
+import PiPWindow from '@ohos.PiPWindow';
 
 const TAG: string = 'SurfaceLab';
 const UA: string = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36';
@@ -32,6 +34,11 @@ export struct SurfaceRebindLab {
   private origin: number = 0;
   private playerA: media.AVPlayer | null = null;
   private bridge: DashPlayerBridge | null = null;
+  private nodeHost: PlayerSurfaceHost = new PlayerSurfaceHost();
+  private auxiliaryHost: PlayerSurfaceAuxHost = new PlayerSurfaceAuxHost();
+  private nodePip: PiPWindow.PiPController | null = null;
+  private nodePipActive: boolean = false;
+  private nodeAv: media.AVPlayer | null = null;
   navParams: Record<string, string> | null = null;
 
   aboutToAppear(): void {
@@ -292,6 +299,32 @@ export struct SurfaceRebindLab {
           .opacity(0.01)
       }.width('100%')
 
+      Text('Node migration probe').fontSize(13).fontColor('#FFFFFF').width('100%')
+      Stack() {
+        NodeContainer(this.nodeHost).width(360).height(220)
+        NodeContainer(this.auxiliaryHost).width(360).height(220).position({ x: 380, y: 0 })
+      }.width(760).height(220).backgroundColor('#101010')
+      Row({ space: 10 }) {
+        Button('Node→PiP').onClick(() => { this.nodeToPiP(); })
+        Button('PiP→Node').onClick(() => { this.nodeBack(); })
+        Button('Source+Node').onClick(() => { this.sourceNodeToPiP(); })
+        Button('Node→Aux').onClick(() => { this.moveToAux(); })
+        Button('Aux→Node').onClick(() => { this.moveToPage(); })
+        Button('surfaceId').onClick(() => {
+          this.note(`current surface=${PlayerSurfaceNode.surfaceId()}`);
+        })
+      }.width('100%')
+
+      Row({ space: 10 }) {
+        Button('PlayOnNode').onClick(() => { this.playOnNode(); })
+        Button('SrcPersist→PiP').onClick(() => { this.persistentSourceToPiP(); })
+        Button('StopPersist').onClick(() => { this.stopPersistentSource(); })
+      }.width('100%')
+
+      Row({ space: 10 }) {
+        Button('AutoCycle').onClick(() => { this.autoNodeCycle(); })
+      }.width('100%')
+
       Row({ space: 10 }) {
         Button('重跑').onClick(() => { this.run(); })
         Button('停止').onClick(() => {
@@ -321,5 +354,169 @@ export struct SurfaceRebindLab {
       this.autoStarted = true;
       this.run();
     }
+  }
+
+  private async nodeToPiP(): Promise<void> {
+    if (this.nodePipActive) return;
+    const ui = this.getUIContext();
+    PlayerSurfaceNode.ensure(ui, 360, 220);
+    const node = PlayerSurfaceNode.detachFromPage();
+    if (!node) {
+      this.note('node→PiP: no node');
+      return;
+    }
+    try {
+      const controller = await PiPWindow.create({
+        context: ui.getHostContext(),
+        componentController: PlayerSurfaceNode.controller,
+        contentWidth: 1920, contentHeight: 1080,
+        templateType: PiPWindow.PiPTemplateType.VIDEO_PLAY
+      }, node);
+      this.nodePip = controller;
+      this.nodePipActive = true;
+      controller.on('stateChange', (state: PiPWindow.PiPState, reason: string) => {
+        this.note(`node PiP state=${state} reason=${reason} surface=${PlayerSurfaceNode.surfaceId().slice(-6)}`);
+      });
+      controller.setAutoStartEnabled(false);
+      await controller.startPiP();
+      this.note(`node→PiP started surface=${PlayerSurfaceNode.surfaceId().slice(-6)}`);
+    } catch (error) {
+      this.note(`node→PiP failed ${(error as BusinessError).message}`);
+      PlayerSurfaceNode.attachToPage();
+    }
+  }
+
+  private async nodeBack(): Promise<void> {
+    const controller = this.nodePip;
+    if (controller) {
+      try { await controller.stopPiP(); } catch (error) {
+        this.note(`node stop ${(error as BusinessError).message}`);
+      }
+      controller.off('stateChange');
+      this.nodePip = null;
+    }
+    this.nodePipActive = false;
+    const ok = PlayerSurfaceNode.attachToPage();
+    this.note(`PiP→node attach=${ok} surface=${PlayerSurfaceNode.surfaceId().slice(-6)}`);
+  }
+
+  private async sourceNodeToPiP(): Promise<void> {
+    if (this.nodePipActive) return;
+    const ui = this.getUIContext();
+    PlayerSurfaceNode.ensure(ui, 360, 220);
+    const node = PlayerSurfaceNode.detachFromPage();
+    if (!node) { this.note('source+node: no node'); return; }
+    try {
+      const controller = await PiPWindow.create({
+        context: ui.getHostContext(),
+        componentController: this.mainCtl,
+        contentWidth: 1920, contentHeight: 1080,
+        templateType: PiPWindow.PiPTemplateType.VIDEO_PLAY
+      });
+      this.nodePip = controller;
+      this.nodePipActive = true;
+      controller.on('stateChange', (state: PiPWindow.PiPState, reason: string) => {
+        this.note(`source+node state=${state} reason=${reason} surface=${PlayerSurfaceNode.surfaceId().slice(-6)}`);
+      });
+      await controller.updateContentNode(node);
+      controller.setAutoStartEnabled(false);
+      await controller.startPiP();
+      this.note(`source+node started surface=${PlayerSurfaceNode.surfaceId().slice(-6)}`);
+    } catch (error) {
+      this.note(`source+node failed ${(error as BusinessError).message}`);
+      PlayerSurfaceNode.attachToPage();
+    }
+  }
+
+  private moveToAux(): void {
+    const ok = PlayerSurfaceNode.attachToRoot(this.auxiliaryHost.root());
+    this.note(`Node→Aux move=${ok} surface=${PlayerSurfaceNode.surfaceId().slice(-6)}`);
+  }
+
+  private moveToPage(): void {
+    const ok = PlayerSurfaceNode.attachToRoot(PlayerSurfaceNode.root());
+    this.note(`Aux→Node move=${ok} surface=${PlayerSurfaceNode.surfaceId().slice(-6)}`);
+  }
+
+  /** Play a clip on the persistent node surface (inside the lab NodeContainer). */
+  private async playOnNode(): Promise<void> {
+    const ui = this.getUIContext();
+    PlayerSurfaceNode.ensure(ui, 360, 220);
+    if (this.nodeAv) { this.note('playOnNode: already playing'); return; }
+    const url: string = await this.source();
+    if (url.length === 0) { this.note('playOnNode: no url'); return; }
+    const headers: Record<string, string> = { 'User-Agent': UA, 'Referer': 'https://www.bilibili.com/' };
+    const src: media.MediaSource = media.createMediaSourceWithUrl(url, headers);
+    const av: media.AVPlayer = await media.createAVPlayer();
+    this.nodeAv = av;
+    av.on('stateChange', async (state: string) => {
+      this.note(`nodeAv state=${state}`);
+      if (state === 'initialized') {
+        av.surfaceId = PlayerSurfaceNode.controller.getXComponentSurfaceId();
+        this.note(`nodeAv bind surface=${PlayerSurfaceNode.surfaceId().slice(-6)}`);
+        try { await av.prepare(); } catch (e) { this.note(`nodeAv prepare throw ${(e as BusinessError).message}`); }
+      } else if (state === 'prepared') {
+        try { await av.play(); } catch (e) { this.note(`nodeAv play throw ${(e as BusinessError).message}`); }
+      }
+    });
+    av.on('startRenderFrame', () => this.note(`nodeAv first frame surface=${PlayerSurfaceNode.surfaceId().slice(-6)}`));
+    av.on('error', (e: BusinessError) => this.note(`nodeAv error ${e.code}`));
+    await av.setMediaSource(src);
+  }
+
+  /**
+   * THE decisive test: source-mode PiP driven by the persistent node's own
+   * controller (no content node). Expected Huawei-style source-rect animation.
+   * Watch the log for `UpdatePiPRect rect:[x y w h]` — a real rect means source
+   * mode was kept; `[0 0 1920 1080]` means it fell back to typeNode mode.
+   */
+  private async persistentSourceToPiP(): Promise<void> {
+    if (this.nodePipActive) return;
+    const ui = this.getUIContext();
+    PlayerSurfaceNode.ensure(ui, 360, 220);
+    try {
+      const controller = await PiPWindow.create({
+        context: ui.getHostContext(),
+        componentController: PlayerSurfaceNode.controller,
+        contentWidth: 1920, contentHeight: 1080,
+        templateType: PiPWindow.PiPTemplateType.VIDEO_PLAY
+      });
+      this.nodePip = controller;
+      this.nodePipActive = true;
+      controller.on('stateChange', (state: PiPWindow.PiPState, reason: string) => {
+        this.note(`persistSrc state=${state} reason=${reason} surface=${PlayerSurfaceNode.surfaceId().slice(-6)}`);
+      });
+      controller.setAutoStartEnabled(false);
+      await controller.startPiP();
+      this.note(`persistSrc started surface=${PlayerSurfaceNode.surfaceId().slice(-6)}`);
+    } catch (error) {
+      this.note(`persistSrc failed ${(error as BusinessError).message}`);
+    }
+  }
+
+  private async stopPersistentSource(): Promise<void> {
+    const controller = this.nodePip;
+    if (controller) {
+      try { await controller.stopPiP(); } catch (e) { this.note(`persistSrc stop ${(e as BusinessError).message}`); }
+      controller.off('stateChange');
+      this.nodePip = null;
+    }
+    this.nodePipActive = false;
+    const ok = PlayerSurfaceNode.attachToPage();
+    this.note(`persistSrc stop attach=${ok} surface=${PlayerSurfaceNode.surfaceId().slice(-6)}`);
+  }
+
+  /** Programmatic enter→stop cycle so the floating window can't cover the buttons. */
+  private async autoNodeCycle(): Promise<void> {
+    if (this.nodePipActive) { this.note('autoCycle: already in PiP'); return; }
+    await this.playOnNode();
+    await new Promise<void>((r) => setTimeout(r, 2600));
+    this.note('autoCycle: enter PiP');
+    await this.persistentSourceToPiP();
+    await new Promise<void>((r) => setTimeout(r, 3000));
+    this.note('autoCycle: stop PiP');
+    await this.stopPersistentSource();
+    await new Promise<void>((r) => setTimeout(r, 1800));
+    this.note(`autoCycle: done surface=${PlayerSurfaceNode.surfaceId().slice(-6)} onPage=${PlayerSurfaceNode.isOnPage()}`);
   }
 }

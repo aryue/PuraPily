@@ -9,6 +9,7 @@ const ctx={exports:{},logInfo(){},logWarn(){},logError(){},setTimeout:()=>1,
  AppNavigation:{back(){return Promise.resolve()}},
  AppStorage:{set:(k,v)=>storage.set(k,v)},PlayerService:{getInstance:()=>player},
  FloatingVideoTransition:{active:()=>false,begin(){},finish(){finished++}},
+ PlayerSurfaceNode:{isOnPage:()=>false},
  FloatingVideoSurface:{prepare(){},park(){},release(){}},FloatingPiP:{getInstance:()=>({open:async()=>{video.surfaceId='failed-pip';return false}})}};
 vm.runInNewContext(ts.transpileModule('exports.Page=class{'+source.slice(start,end)+'}',{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2020}}).outputText,ctx);
 async function main(){const page=new ctx.exports.Page();Object.assign(page,{floatingMorph:false,play:true,playbackResources_:{video,audio:null},

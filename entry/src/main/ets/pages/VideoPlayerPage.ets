@@ -47,6 +47,7 @@ import { PlaybackViewportFrameCallback } from '../utils/PlaybackViewportFrameCal
 import { fmtCount } from '../utils/NumberFormat';
 import { FloatingPiP } from '../services/FloatingPiP';
 import { FloatingVideoSurface } from '../services/FloatingVideoSurface';
+import { PlayerSurfaceHost, PlayerSurfaceNode } from '../services/PlayerSurfaceNode';
 import { VideoListItem } from '../components/VideoListItem';
 import { VideoCardMoreButton } from '../components/VideoCardMoreButton';
 import { PlaybackRelatedVideos } from '../services/PlaybackRelatedVideos';
@@ -550,7 +551,35 @@ export struct VideoPlayerPage {
     FloatingVideoTransition.remember(this.floatingTarget);
   }
 
+  private isNodePipMode(): boolean { return AppStorage.get<boolean>('pipNodeMode') === true; }
+
+  /** Node PiP restore: surface already lives on the persistent node; move it back into the page. */
+  private finishNodeRestore(): void {
+    PlayerSurfaceNode.moveToPageHost();
+    // 恢复也全程隐藏控件；并把离屏全局宿主复位，避免它停在视频矩形。
+    this.cv = false;
+    AppStorage.setOrCreate('pipSurfaceX', -3000);
+    AppStorage.setOrCreate('pipNodeMode', false);
+    AppStorage.setOrCreate('floatingPiPActive', false);
+    FloatingVideoTransition.restoreExpanded = false;
+    FloatingVideoTransition.finish();
+    AppNavigation.finishPushHold();
+    FloatingVideoSurface.release();
+    this.floatingRestoreFinishing = false;
+    this.floatingMorph = false;
+    this.floatingRestoring = false;
+    this.floatingReady = true;
+    this.contentVisible = true;
+    this.pageEnterProgress = 1;
+    this.floatingPausedFrame = undefined;
+    this.floatingCoverOpacity = 0;
+    this.restoreBlackoutPending_ = false;
+    if (this.floatingRestoreFallbackTimer_ !== -1) { clearTimeout(this.floatingRestoreFallbackTimer_); this.floatingRestoreFallbackTimer_ = -1; }
+    logInfo('[FloatingMorph] node restore complete');
+  }
+
   private finishFloatingRestore(): void {
+    if (this.isNodePipMode()) { this.finishNodeRestore(); return; }
     if (!this.floatingRestoring || !this.playbackResources_.video || this.floatingRestoreFinishing) return;
     if (AppStorage.get<boolean>('floatingPiPActive')) {
       if (this.floatingRestoreWaitSince_ === 0) this.floatingRestoreWaitSince_ = Date.now();
@@ -602,7 +631,7 @@ export struct VideoPlayerPage {
     if (FloatingVideoTransition.direction !== 'restore') return;
     this.restorePendingOnExistingPage_ = true;
     this.floatingRestoring = true;
-    this.restoreBlackoutPending_ = true;
+    if (!this.isNodePipMode()) this.restoreBlackoutPending_ = true;
     this.floatingRestoreWaitSince_ = 0;
     this.floatingPausedFrame = undefined;
     this.floatingCoverOpacity = 0;
@@ -690,6 +719,7 @@ export struct VideoPlayerPage {
       logWarn('[FloatingMorph] existing restore had no matching player');
       return;
     }
+    if (this.isNodePipMode()) { this.finishNodeRestore(); return; }
     const surface = this.activeVideoSurfaceId();
     if (surface) video.surfaceId = surface;
     this.armRestoreBlackout();
@@ -704,7 +734,11 @@ export struct VideoPlayerPage {
       `time=${video.currentTime}, playing=${this.play}`);
   }
 
-  private xc: XComponentController = new XComponentController()
+  // 主视频面：唯一持久 XComponent，由 PlayerSurfaceNode 持有，可跨页面 pop 存活并迁移进系统小窗。
+  private xc: XComponentController = PlayerSurfaceNode.controller
+  private videoSurfaceHost: PlayerSurfaceHost = new PlayerSurfaceHost()
+  private videoSurfaceArmed_: boolean = false
+  private nodeMinimizeDone_: boolean = false
   private nativeSurfaceId_: string = ''
   /** ⭐ DASH 转播站桥（DASH 双流场景用；FLV/离线时为 null） */
   /** ⭐ 恢复接管时从 PlayerService 取回的转播站句柄（页面退出停服用） */
@@ -3563,6 +3597,10 @@ export struct VideoPlayerPage {
   // —— 最小化到右下悬浮按钮 ——
   private async minimizeToFloating(): Promise<void> {
     if (this.floatingMorph || FloatingVideoTransition.active()) return;
+    // 普通播放页：主视频面就是持久节点，走 Surface 直接迁移的小窗（无改绑/无快照遮罩）。
+    if (!this.referenceSecondSurfaceActive && PlayerSurfaceNode.isOnPage()) {
+      return this.minimizeToFloatingNode();
+    }
     FloatingVideoTransition.begin('minimize');
     if (this.floatingPausedFrame && !this.play && !this.floatingMorph) {
       FloatingVideoTransition.pausedFrame = this.floatingPausedFrame;
@@ -3673,6 +3711,129 @@ export struct VideoPlayerPage {
     this.saveWatchHistory(true);
 
     // The same system window remains visible over the app and desktop.
+    AppNavigation.armInstantPop();
+    AppNavigation.back();
+    FloatingVideoTransition.finish();
+  }
+
+  /**
+   * 节点迁移版小窗：播放器始终绑定同一个持久 Surface（PlayerSurfaceNode），
+   * 系统小窗用 source 模式把这个 Surface 直接迁进去 —— 页面视频区自然变黑
+   * （Surface 已离开），小窗里是活的画面，不需要快照/遮罩/改绑。
+   * 页面 pop 前把持久 Surface 移到全局宿主，保证 Surface 不随页面销毁。
+   */
+  private async minimizeToFloatingNode(): Promise<void> {
+    // 系统恢复可能复用同一个 NavDestination 实例：清掉上一次最小化遗留在实例上的
+    // 完成标记，否则第二次进入时 finishNodeMinimize() 会早退、页面永远不 pop。
+    this.nodeMinimizeDone_ = false;
+    FloatingVideoTransition.begin('minimize');
+    this.prepareFloatingGeometry();
+    // 全程隐藏控件：进入小窗的整个过程中不显示任何播放器控件。
+    this.cv = false;
+    this.cancelDelayHide();
+    this.floatingCompact = 0;
+    this.ub = false;
+    this.minimizeScale = 0.9;
+    this.minimizePressed = true;
+    setTimeout(() => { this.minimizeScale = 1; this.minimizePressed = false; }, 150);
+    this.triggerHaptic();
+
+    const minimizeState: MinimizedVideoState = {
+      playbackRate: this.rt,
+      isOffline: this.offlineVideoPath_.length > 0,
+      bvid: this.vi.bvid,
+      cid: this.vi.cid,
+      title: this.vi.title,
+      cover: this.vi.cover,
+      currentTime: this.ct,
+      duration: this.dur,
+      isPlaying: this.play,
+      quality: this.qn,
+      qualityLabel: this.ql,
+      qualities: this.getQlList().map((item: QI): QI => ({ qn: item.qn, label: item.label })),
+      volume: this.vol,
+      mute: this.mute,
+      isLandscapeVertical: this.isLandscapeVertical,
+      videoAspectRatio: this.ar,
+      aid: this.detailIsCurrentVideo() ? (this.vd?.aid ?? this.aidFromParams_) : this.aidFromParams_,
+      epId: this.epId_,
+      seasonId: this.seasonId_,
+    };
+    logInfo(`[Minimize:node] 保存播放状态: bvid=${this.vi.bvid}, ct=${this.ct}s`);
+    AppStorage.set('minimizedVideoState', JSON.stringify(minimizeState));
+    AppStorage.set('videoMinimized', true);
+    AppStorage.setOrCreate('pipNodeMode', true);
+
+    const floatingPlayer = PlayerService.getInstance();
+    floatingPlayer.takeoverPlayer(this.playbackResources_.video, this.playbackResources_.audio, minimizeState);
+    // A-minimal 实验：从持久节点 arm 自动 PiP，然后把应用转后台 —— 由系统做
+    // PipOneShotAnimHelper 的 one-shot 收窗（视频区 → 小角落），而不是我们自己在页内起窗。
+    const ui = this.getUIContext();
+    const vw = this.playbackResources_.video?.width || Math.round(this.ar * 1000);
+    const vh = this.playbackResources_.video?.height || 1000;
+    const opened = await FloatingPiP.getInstance().startNodePiP(ui, vw, vh, true);
+    if (!opened) {
+      logWarn('[Minimize:node] armAutoPiP failed');
+      this.floatingMorph = false;
+      AppStorage.setOrCreate('pipNodeMode', false);
+      AppStorage.setOrCreate('floatingPiPActive', false);
+      AppStorage.setOrCreate('pipSurfaceX', -3000);
+      PlayerSurfaceNode.moveToPageHost();
+      floatingPlayer.videoPlayer = null;
+      floatingPlayer.audioPlayer = null;
+      floatingPlayer.playerState = null;
+      floatingPlayer.hasActivePlayer = false;
+      AppStorage.set('videoMinimized', false);
+      AppStorage.set('minimizedVideoState', '');
+      FloatingVideoTransition.finish();
+      return;
+    }
+    this.floatingMorph = true;
+    this.floatingReady = true;
+    this.playbackResources_.handOffToFloating(PlayerService.getInstance(), () => {
+      FloatingPiP.getInstance().takeoverPlayback();
+      logInfo('[Minimize:node] 播放器与控制事件已移交系统小窗');
+    });
+    if (this.backgroundPlaybackOutlivesPage()) {
+      logInfo('[Minimize:node] 后台播放仍在继续');
+    } else {
+      LiveViewHelper.end();
+    }
+    this.saveWatchHistory(true);
+    AppStorage.setOrCreate('pipNodeMode', true);
+    FloatingVideoTransition.finish();
+    try {
+      const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext;
+      await ctx.moveAbilityToBackground();
+      logInfo('[Minimize:node] moved ability to background (auto-PiP)');
+    } catch (e) {
+      logWarn(`[Minimize:node] moveAbilityToBackground failed: ${e}`);
+    }
+  }
+
+  /**
+   * 在 openWithNode 的 create 之后、startPiP 之前调用：把 Surface 移到离屏全局宿主
+   * （仍摆在视频矩形，保证源矩形不变），随即把页面瞬移 pop 回纯首页。这样真正「拉走
+   * Surface」时页面已经是首页，交接黑帧被首页盖住；小窗再从视频区出现/移动。
+   */
+  private finishNodeMinimize(): void {
+    if (this.nodeMinimizeDone_) return;
+    this.nodeMinimizeDone_ = true;
+    this.floatingMorph = true;
+    this.floatingReady = true;
+    this.playbackResources_.handOffToFloating(PlayerService.getInstance(), () => {
+      FloatingPiP.getInstance().takeoverPlayback();
+      logInfo('[Minimize:node] 播放器与控制事件已移交系统小窗');
+    });
+    if (this.backgroundPlaybackOutlivesPage()) {
+      logInfo('[Minimize:node] 后台播放仍在继续');
+    } else {
+      LiveViewHelper.end();
+    }
+    this.saveWatchHistory(true);
+    // Move the persistent Surface to the global host BEFORE the page pops so the
+    // Surface keeps producing frames (and PiP keeps showing video) while the page is gone.
+    PlayerSurfaceNode.moveToGlobalHost();
     AppNavigation.armInstantPop();
     AppNavigation.back();
     FloatingVideoTransition.finish();
@@ -4764,7 +4925,7 @@ export struct VideoPlayerPage {
     this.onLandscapePlaybackSideChanged();
     logInfo('[VPP] aboutToAppear 开始');
     if (FloatingVideoTransition.direction === 'restore' && FloatingVideoTransition.source && FloatingVideoTransition.mini) {
-      this.restoreBlackoutPending_ = true;
+      if (!this.isNodePipMode()) this.restoreBlackoutPending_ = true;
       this.floatingPausedFrame = undefined;
       this.floatingCoverOpacity = 0;
       const hosted = PlayerService.getInstance();
@@ -5681,6 +5842,12 @@ export struct VideoPlayerPage {
     //    被覆盖的旧页因此在切后台时不会误判自己仍在栈顶（见 onAppBackgroundConfirmed）。
     const previousTopId = this.topPlayerPageInstanceId();
     AppStorage.setOrCreate<string>(TOP_PLAYER_PAGE_KEY, this.pageInstanceId_);
+    this.armVideoSurfaceReady();
+    const autoPipMs = AppStorage.get<number>('autoPipMs') || 0;
+    if (autoPipMs > 0 && !this.referenceSecondSurfaceActive) {
+      AppStorage.setOrCreate('autoPipMs', 0);
+      setTimeout(() => { this.minimizeToFloating(); }, autoPipMs);
+    }
     logInfo(`[VideoPlayer] page shown instance=${this.pageInstanceId_} prevTop=${previousTopId}`);
     this.pageCoveredByRoute_ = false;
     this.registerContinuation();
@@ -8123,6 +8290,27 @@ export struct VideoPlayerPage {
     else this.onReferencePreviewXc();
   }
 
+  /**
+   * The primary video is now a persistent typeNode XComponent, which has no
+   * onLoad callback. Poll until the node's Surface id exists, then run the same
+   * init path the old declarative XComponent.onLoad used to trigger.
+   */
+  private armVideoSurfaceReady(): void {
+    if (this.videoSurfaceArmed_) return;
+    // 恢复走 finishNodeRestore；其余（普通打开/上一个视频关掉小窗后重开）若 Surface
+    // 还停在全局宿主，先挪回本页 NodeContainer，否则页面视频区会是黑的。
+    if (!this.floatingRestoring && !PlayerSurfaceNode.isOnPage()) {
+      PlayerSurfaceNode.moveToPageHost();
+    }
+    if (this.floatingRestoring) return;
+    this.videoSurfaceArmed_ = true;
+    PlayerSurfaceNode.waitSurface(4000).then((id: string) => {
+      logInfo(`[VideoPlayer] node surface ready id=${id.slice(-6)} restoring=${this.floatingRestoring}`);
+      if (!id) { this.videoSurfaceArmed_ = false; return; }
+      if (!this.floatingRestoring) this.onPlaybackSurfaceLoaded(false);
+    });
+  }
+
   onXC = () => {
     const id = this.activeVideoSurfaceId();
     if (!id) return;
@@ -10440,8 +10628,10 @@ export struct VideoPlayerPage {
   @Builder
   buildPlayerOverlay() {
     Stack() {
-      XComponent({ id: 'video_xc', type: XComponentType.SURFACE, controller: this.xc })
-        .onLoad(() => this.onPlaybackSurfaceLoaded(false))
+      NodeContainer(this.videoSurfaceHost)
+        .onAreaChange((_oldArea: Area, newArea: Area) => {
+          PlayerSurfaceNode.resize(Number(newArea.width) || 1, Number(newArea.height) || 1);
+        })
         .width(this.referenceSecondSurfaceActive ? this.referenceWarmSurfaceWidth() : (this.referenceLandscapeResizeActive ? this.referenceResizeSurfaceW : (this.portraitScaleByTransform() ? this.portraitBaseW() : this.ovVideoW())))
         .height(this.referenceSecondSurfaceActive ? this.referenceWarmSurfaceHeight() : (this.referenceLandscapeResizeActive ? this.referenceResizeSurfaceH : (this.portraitScaleByTransform() ? this.portraitBaseH() : this.ovVideoH())))
         // ⚠️ 这里必须写成"缩小动画期间 = SHRINK_ANIM_DURATION"，**不能写 0**。
