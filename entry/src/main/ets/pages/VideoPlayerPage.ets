@@ -3766,14 +3766,13 @@ export struct VideoPlayerPage {
 
     const floatingPlayer = PlayerService.getInstance();
     floatingPlayer.takeoverPlayer(this.playbackResources_.video, this.playbackResources_.audio, minimizeState);
-    // A-minimal 实验：从持久节点 arm 自动 PiP，然后把应用转后台 —— 由系统做
-    // PipOneShotAnimHelper 的 one-shot 收窗（视频区 → 小角落），而不是我们自己在页内起窗。
-    const ui = this.getUIContext();
-    const vw = this.playbackResources_.video?.width || Math.round(this.ar * 1000);
-    const vh = this.playbackResources_.video?.height || 1000;
-    const opened = await FloatingPiP.getInstance().startNodePiP(ui, vw, vh, true);
+    // 页内起窗（窗口一定能显示；create 时页面在、系统从视频区取源矩形），
+    // startPiP 后 pop 首页 + 把持久 Surface 移到离屏全局宿主保住画面。
+    const opened = await FloatingPiP.getInstance().openWithNode(this.getUIContext(),
+      this.playbackResources_.video?.width || Math.round(this.ar * 1000),
+      this.playbackResources_.video?.height || 1000);
     if (!opened) {
-      logWarn('[Minimize:node] armAutoPiP failed');
+      logWarn('[Minimize:node] openWithNode failed');
       this.floatingMorph = false;
       AppStorage.setOrCreate('pipNodeMode', false);
       AppStorage.setOrCreate('floatingPiPActive', false);
@@ -3788,27 +3787,7 @@ export struct VideoPlayerPage {
       FloatingVideoTransition.finish();
       return;
     }
-    this.floatingMorph = true;
-    this.floatingReady = true;
-    this.playbackResources_.handOffToFloating(PlayerService.getInstance(), () => {
-      FloatingPiP.getInstance().takeoverPlayback();
-      logInfo('[Minimize:node] 播放器与控制事件已移交系统小窗');
-    });
-    if (this.backgroundPlaybackOutlivesPage()) {
-      logInfo('[Minimize:node] 后台播放仍在继续');
-    } else {
-      LiveViewHelper.end();
-    }
-    this.saveWatchHistory(true);
-    AppStorage.setOrCreate('pipNodeMode', true);
-    FloatingVideoTransition.finish();
-    try {
-      const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext;
-      await ctx.moveAbilityToBackground();
-      logInfo('[Minimize:node] moved ability to background (auto-PiP)');
-    } catch (e) {
-      logWarn(`[Minimize:node] moveAbilityToBackground failed: ${e}`);
-    }
+    this.finishNodeMinimize();
   }
 
   /**

@@ -308,15 +308,15 @@ export class FloatingPiP {
     if (this.active_) return true;
     if (this.opening_ || !PiPWindow.isPiPEnabled()) return false;
     this.opening_ = true;
-    // 页面可能已 pop，页面自己的 UIContext 可能已失效；优先用 Index 常驻登记的那份。
-    const appUi: UIContext = PlayerSurfaceNode.getUIContext() ?? uiContext;
+    // PlayerAbility 场景下页面不会 pop，用调用方（PlayerAbility 页面）自己的 UIContext，
+    // 不要用 PlayerSurfaceNode 里登记的 Index（首页 Ability）UIContext，否则 PiP 会绑到首页窗口。
+    const appUi: UIContext = uiContext;
     this.uiContext_ = appUi;
     try {
       await this.detach();
       const controller = await PiPWindow.create({
         context: appUi.getHostContext(),
         componentController: PlayerSurfaceNode.controller,
-        navigationId: 'main-navigation',
         contentWidth: Math.max(1, Math.round(width)), contentHeight: Math.max(1, Math.round(height)),
         templateType: PiPWindow.PiPTemplateType.VIDEO_PLAY,
         controlGroups: [PiPWindow.VideoPlayControlGroup.FAST_FORWARD_BACKWARD]
