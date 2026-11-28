@@ -4,7 +4,7 @@ import { BusinessError } from '@kit.BasicServicesKit';
 import { getVideoDetail, getVideoPlayUrl, PlayUrlResult, VideoDetail } from '../api/BilibiliApi';
 import { DashPlayerBridge } from '../services/DashPlayerBridge';
 import { WarmSurfaceHost } from '../services/WarmSurfaceHost';
-import { PlayerSurfaceAuxHost, PlayerSurfaceHost, PlayerSurfaceNode } from '../services/PlayerSurfaceNode';
+import { PlayerSurface, PlayerSurfaceAuxHost, PlayerSurfaceHost, PlayerSurfaceNode } from '../services/PlayerSurfaceNode';
 import PiPWindow from '@ohos.PiPWindow';
 
 const TAG: string = 'SurfaceLab';
@@ -34,7 +34,8 @@ export struct SurfaceRebindLab {
   private origin: number = 0;
   private playerA: media.AVPlayer | null = null;
   private bridge: DashPlayerBridge | null = null;
-  private nodeHost: PlayerSurfaceHost = new PlayerSurfaceHost();
+  private nodeSurface: PlayerSurface = new PlayerSurface();
+  private nodeHost: PlayerSurfaceHost = new PlayerSurfaceHost(this.nodeSurface);
   private auxiliaryHost: PlayerSurfaceAuxHost = new PlayerSurfaceAuxHost();
   private nodePip: PiPWindow.PiPController | null = null;
   private nodePipActive: boolean = false;
@@ -42,6 +43,7 @@ export struct SurfaceRebindLab {
   navParams: Record<string, string> | null = null;
 
   aboutToAppear(): void {
+    PlayerSurfaceNode.setActive(this.nodeSurface);
     const params = this.navParams;
     const passed: string = params !== null && params !== undefined ? (params['bvid'] as string) : '';
     // 默认用模拟器/真机都验证过能播的一次推荐流条目（数字 aid 也可被 getVideoDetail 归一）。

@@ -278,8 +278,8 @@ export class FloatingPiP {
       //    黑帧落在页面已消失之后（被首页盖住），且不会出现 startPiP 报「already started」。
       controller.setAutoStartEnabled(false);
       const startPromise: Promise<void> = controller.startPiP();
-      // 让小窗先按视频矩形起「放大」动画，再 pop 页面。否则页面一先消失，源节点没了，
-      // 系统找不到起点，只能让小窗直接从角落出现（用户反馈的「从底部出现」）。
+      // 等 STARTED（源矩形已建立）后，由调用方再 pop。早于 STARTED 移动源会让系统
+      // 读到离屏/错误源矩形（小窗从屏幕外飞入）。
       await startPromise;
       await this.waitUntilStarted(400);
       controller.setAutoStartEnabled(true);

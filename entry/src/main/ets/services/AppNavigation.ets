@@ -263,6 +263,17 @@ class AppNavigationService {
     return Promise.resolve();
   }
 
+  /**
+   * 无动画清栈回首页。进小窗专用：instant（clear(false)）避免播放页走“收起/视频放大”的
+   * 过场动画——那会和 PiP 窗口的放大叠在一起，造成“先放大再变条”的怪异路径。
+   */
+  clearToHomeImmediate(): void {
+    if (!this.stack) return;
+    this.stack.clear(false);
+    this.emitTopChanged();
+    this.schedulePopHoldCleanup();
+  }
+
   getParams(): Record<string, Object> | undefined {
     if (!this.stack) return undefined;
     const size = this.stack.size();

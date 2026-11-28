@@ -15,6 +15,7 @@ vm.runInNewContext(ts.transpileModule('exports.Page=class{'+source.slice(start,e
 async function main(){const page=new ctx.exports.Page();Object.assign(page,{floatingMorph:false,play:true,playbackResources_:{video,audio:null},
  vi:{bvid:'BV-test',cid:1,title:'video',cover:''},ar:16/9,ct:10,dur:75,offlineVideoPath_:'',rt:1,qn:80,ql:'',
  vol:1,mute:false,isLandscapeVertical:false,aidFromParams_:0,epId_:0,seasonId_:0,getQlList:()=>[],
+ surfaceNode:{isOnPage:()=>false},
  detailIsCurrentVideo:()=>false,
  prepareFloatingGeometry(){},triggerHaptic(){},
  resetCT(){},

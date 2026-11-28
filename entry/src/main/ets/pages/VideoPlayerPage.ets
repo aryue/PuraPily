@@ -47,7 +47,7 @@ import { PlaybackViewportFrameCallback } from '../utils/PlaybackViewportFrameCal
 import { fmtCount } from '../utils/NumberFormat';
 import { FloatingPiP } from '../services/FloatingPiP';
 import { FloatingVideoSurface } from '../services/FloatingVideoSurface';
-import { PlayerSurfaceHost, PlayerSurfaceNode } from '../services/PlayerSurfaceNode';
+import { PlayerSurface, PlayerSurfaceHost, PlayerSurfaceNode } from '../services/PlayerSurfaceNode';
 import { VideoListItem } from '../components/VideoListItem';
 import { VideoCardMoreButton } from '../components/VideoCardMoreButton';
 import { PlaybackRelatedVideos } from '../services/PlaybackRelatedVideos';
@@ -514,6 +514,13 @@ export struct VideoPlayerPage {
   private floatingRestoreFallbackTimer_: number = -1;
   private restorePendingOnExistingPage_: boolean = false;
   private restoreBlackoutPending_: boolean = false;
+  // 进入小窗的“快照桥接”：拉 Surface 前抓一帧当前画面盖住视频区，等小窗出现再撤，
+  // 隐藏“源已丢、小窗首帧未出”的空档。
+  @State private enteringPipCoverOn_: boolean = false;
+  private enteringPipCover_: image.PixelMap | undefined = undefined;
+  // 进小窗那一刻：把视频节点按“屏幕上可见尺寸(ovVideoW/H, scale=1)”排，让系统读到的 PiP
+  // 源矩形是可见视频那片，而不是未缩放的 portraitBase（满高）框。
+  @State private minimizingToPip_: boolean = false;
   private floatingSource: FloatingVideoRect = { x: 0, y: 0, width: 1, height: 1 };
   private floatingTarget: FloatingVideoRect = { x: 0, y: 0, width: 1, height: 1 };
 
@@ -555,7 +562,10 @@ export struct VideoPlayerPage {
 
   /** Node PiP restore: surface already lives on the persistent node; move it back into the page. */
   private finishNodeRestore(): void {
-    PlayerSurfaceNode.moveToPageHost();
+    this.surfaceNode.moveToPageHost();
+    this.minimizingToPip_ = false;
+    // 和内层 Surface 同帧回到「基准框 + scale」，否则会露出一帧「缩到左上角的小画面」。
+    this.syncSurfaceToPipGeometry();
     // 恢复也全程隐藏控件；并把离屏全局宿主复位，避免它停在视频矩形。
     this.cv = false;
     AppStorage.setOrCreate('pipSurfaceX', -3000);
@@ -631,6 +641,9 @@ export struct VideoPlayerPage {
     if (FloatingVideoTransition.direction !== 'restore') return;
     this.restorePendingOnExistingPage_ = true;
     this.floatingRestoring = true;
+    // 恢复时也让视频节点按可见尺寸排：系统据此定“恢复目标矩形”，否则会先长到未缩放的 portraitBase 满高框再闪回。
+    this.minimizingToPip_ = true;
+    this.syncSurfaceToPipGeometry();
     if (!this.isNodePipMode()) this.restoreBlackoutPending_ = true;
     this.floatingRestoreWaitSince_ = 0;
     this.floatingPausedFrame = undefined;
@@ -734,9 +747,10 @@ export struct VideoPlayerPage {
       `time=${video.currentTime}, playing=${this.play}`);
   }
 
-  // 主视频面：唯一持久 XComponent，由 PlayerSurfaceNode 持有，可跨页面 pop 存活并迁移进系统小窗。
-  private xc: XComponentController = PlayerSurfaceNode.controller
-  private videoSurfaceHost: PlayerSurfaceHost = new PlayerSurfaceHost()
+  // 主视频面：本播放页自己持有的一条持久 XComponent，可跨页面 pop 存活并迁移进系统小窗。
+  private surfaceNode: PlayerSurface = new PlayerSurface()
+  private xc: XComponentController = this.surfaceNode.controller
+  private videoSurfaceHost: PlayerSurfaceHost = new PlayerSurfaceHost(this.surfaceNode)
   private videoSurfaceArmed_: boolean = false
   private nodeMinimizeDone_: boolean = false
   private nativeSurfaceId_: string = ''
@@ -1310,6 +1324,24 @@ export struct VideoPlayerPage {
   private portraitScaleFactor(): number {
     if (!this.portraitScaleByTransform()) return 1;
     return Math.max(0.01, this.ovVideoW() / this.portraitBaseW());
+  }
+
+  /**
+   * ⭐ 小窗进出：把内层 XComponent 尺寸和 NodeContainer 盒子压进同一帧。
+   *
+   * 盒子（.width/.height/.scale）随 minimizingToPip_ 在下一帧布局生效；内层 Surface 原先
+   * 只靠 onAreaChange 回写，而 onAreaChange 是**布局之后**才回调 ⇒ 内层晚一帧。
+   * 这一帧里盒子已经是「可见尺寸 + scale=1」、内层还是「竖屏满高基准框」，被 .clip(true)
+   * 裁成左上角一块 ⇒ 进入时看到「被放大的左上角画面」；恢复方向反过来（盒子先回基准框、
+   * 内层还是小框）⇒「缩到左上角的小画面」。
+   *
+   * 只对竖片生效：横片/方片的基准框与可见尺寸相等（portraitScaleFactor 恒 1），没有切换。
+   */
+  private syncSurfaceToPipGeometry(): void {
+    if (!this.portraitScaleByTransform()) return;
+    const width = this.minimizingToPip_ ? this.ovVideoW() : this.portraitBaseW();
+    const height = this.minimizingToPip_ ? this.ovVideoH() : this.portraitBaseH();
+    if (width > 0 && height > 0) this.surfaceNode.resize(width, height);
   }
 
   /**
@@ -3598,7 +3630,7 @@ export struct VideoPlayerPage {
   private async minimizeToFloating(): Promise<void> {
     if (this.floatingMorph || FloatingVideoTransition.active()) return;
     // 普通播放页：主视频面就是持久节点，走 Surface 直接迁移的小窗（无改绑/无快照遮罩）。
-    if (!this.referenceSecondSurfaceActive && PlayerSurfaceNode.isOnPage()) {
+    if (!this.referenceSecondSurfaceActive && this.surfaceNode.isOnPage()) {
       return this.minimizeToFloatingNode();
     }
     FloatingVideoTransition.begin('minimize');
@@ -3712,7 +3744,7 @@ export struct VideoPlayerPage {
 
     // The same system window remains visible over the app and desktop.
     AppNavigation.armInstantPop();
-    AppNavigation.back();
+    AppNavigation.clearToHomeImmediate();
     FloatingVideoTransition.finish();
   }
 
@@ -3728,6 +3760,22 @@ export struct VideoPlayerPage {
     this.nodeMinimizeDone_ = false;
     FloatingVideoTransition.begin('minimize');
     this.prepareFloatingGeometry();
+    // 让视频节点先按“可见尺寸”排一帧（onAreaChange 会把 Surface 同步成可见尺寸），
+    // 系统随后读到的 PiP 源矩形才是屏幕上可见那片，而不是未缩放的 portraitBase 满高框。
+    this.minimizingToPip_ = true;
+    // 内层 Surface 必须和盒子同帧改尺寸；只靠 onAreaChange 会晚一帧，露出放大的左上角裁剪。
+    this.syncSurfaceToPipGeometry();
+    await new Promise<void>((resolve) => { setTimeout(resolve, 40); });
+    // 快照桥接：此刻页面还在出画面，先抓一帧；随后 Surface 被拉走、小窗首帧未出的空档用这帧盖住。
+    try {
+      const bridge = await image.createPixelMapFromSurfaceWithTransformation(
+        this.surfaceNode.controller.getXComponentSurfaceId(), true);
+      if (bridge) { this.enteringPipCover_ = bridge; this.enteringPipCoverOn_ = true; }
+    } catch (_e) {
+      logWarn('[Minimize:node] entering bridge snapshot unavailable');
+    }
+    // 等覆盖帧真正画上去（~2 帧），再去 startPiP 拉 Surface，避免“覆盖未出、源已黑”的竞态。
+    await new Promise<void>((resolve) => { setTimeout(resolve, 50); });
     // 全程隐藏控件：进入小窗的整个过程中不显示任何播放器控件。
     this.cv = false;
     this.cancelDelayHide();
@@ -3766,18 +3814,23 @@ export struct VideoPlayerPage {
 
     const floatingPlayer = PlayerService.getInstance();
     floatingPlayer.takeoverPlayer(this.playbackResources_.video, this.playbackResources_.audio, minimizeState);
-    // 页内起窗（窗口一定能显示；create 时页面在、系统从视频区取源矩形），
-    // startPiP 后 pop 首页 + 把持久 Surface 移到离屏全局宿主保住画面。
-    const opened = await FloatingPiP.getInstance().openWithNode(this.getUIContext(),
-      this.playbackResources_.video?.width || Math.round(this.ar * 1000),
-      this.playbackResources_.video?.height || 1000);
+    // 用小窗内容尺寸 = **当前显示出来的视频尺寸**（播放器里实际显示的宽高），而不是解码宽高。
+    // 竖片常见“解码 16:9、靠旋转/宽高比显示成竖”，用解码尺寸会把小窗建歪（路径/比例怪异）。
+    // 用“当前显示尺寸”的**像素量级**（vp2px）建小窗内容：比例是屏幕上实际的（竖片=竖），
+    // 且量级跟横片一致，系统不会再把小内容上采样 4 倍、再因超半屏高被钳，避免“先放大再缩”的怪路径。
+    const pipContentW = Math.max(1, Math.round(vp2px(this.ovVideoW())));
+    const pipContentH = Math.max(1, Math.round(vp2px(this.ovVideoH())));
+    const opened = await FloatingPiP.getInstance().openWithNode(this.getUIContext(), pipContentW, pipContentH);
     if (!opened) {
       logWarn('[Minimize:node] openWithNode failed');
+      this.minimizingToPip_ = false;
+      this.syncSurfaceToPipGeometry();
+      this.clearEnteringPipCover();
       this.floatingMorph = false;
       AppStorage.setOrCreate('pipNodeMode', false);
       AppStorage.setOrCreate('floatingPiPActive', false);
       AppStorage.setOrCreate('pipSurfaceX', -3000);
-      PlayerSurfaceNode.moveToPageHost();
+      this.surfaceNode.moveToPageHost();
       floatingPlayer.videoPlayer = null;
       floatingPlayer.audioPlayer = null;
       floatingPlayer.playerState = null;
@@ -3787,7 +3840,16 @@ export struct VideoPlayerPage {
       FloatingVideoTransition.finish();
       return;
     }
+    await new Promise<void>((resolve) => { setTimeout(resolve, 100); });
     this.finishNodeMinimize();
+  }
+
+  private clearEnteringPipCover(): void {
+    if (!this.enteringPipCoverOn_ && !this.enteringPipCover_) return;
+    this.enteringPipCoverOn_ = false;
+    const frame = this.enteringPipCover_;
+    this.enteringPipCover_ = undefined;
+    if (frame) setTimeout(() => { try { frame.release(); } catch (_e) {} }, 150);
   }
 
   /**
@@ -3798,6 +3860,8 @@ export struct VideoPlayerPage {
   private finishNodeMinimize(): void {
     if (this.nodeMinimizeDone_) return;
     this.nodeMinimizeDone_ = true;
+    this.minimizingToPip_ = false;
+    this.clearEnteringPipCover();
     this.floatingMorph = true;
     this.floatingReady = true;
     this.playbackResources_.handOffToFloating(PlayerService.getInstance(), () => {
@@ -3812,9 +3876,11 @@ export struct VideoPlayerPage {
     this.saveWatchHistory(true);
     // Move the persistent Surface to the global host BEFORE the page pops so the
     // Surface keeps producing frames (and PiP keeps showing video) while the page is gone.
-    PlayerSurfaceNode.moveToGlobalHost();
+    this.surfaceNode.moveToGlobalHost();
     AppNavigation.armInstantPop();
+    // 先用 instant pop 把播放页瞬移掉（不清栈时这条不放大、不滑出），再把剩余深层页清到首页。
     AppNavigation.back();
+    setTimeout((): void => { AppNavigation.clearToHomeImmediate(); }, 16);
     FloatingVideoTransition.finish();
   }
 
@@ -4784,6 +4850,8 @@ export struct VideoPlayerPage {
   }
 
   async aboutToAppear() {
+    // 每个播放页各自登记自己的 Surface：相关推荐 push 出的新页不会抢走本页视频面。
+    PlayerSurfaceNode.setActive(this.surfaceNode);
     if (this.navHost) {
       this.navHost.attach((): void => this.onPageShow(), (): void => this.onPageHide(),
         (): boolean => this.onBackPress());
@@ -4904,6 +4972,7 @@ export struct VideoPlayerPage {
     this.onLandscapePlaybackSideChanged();
     logInfo('[VPP] aboutToAppear 开始');
     if (FloatingVideoTransition.direction === 'restore' && FloatingVideoTransition.source && FloatingVideoTransition.mini) {
+      this.minimizingToPip_ = true;
       if (!this.isNodePipMode()) this.restoreBlackoutPending_ = true;
       this.floatingPausedFrame = undefined;
       this.floatingCoverOpacity = 0;
@@ -5809,6 +5878,7 @@ export struct VideoPlayerPage {
    * 页面显示时恢复播放（从后台/其他页面返回时）
    */
   onPageShow(): void {
+    PlayerSurfaceNode.setActive(this.surfaceNode);
     this.loadDanmakuDisplaySettings();
     this.playerPageVisible = true;
     this.beginExistingPageFloatingRestore();
@@ -5874,6 +5944,9 @@ export struct VideoPlayerPage {
   }
 
   aboutToDisappear() {
+    // 本页 NodeContainer 销毁前先把持久 Surface 摘走：它可能正被相关推荐 push 出的
+    // 另一个播放页持有，若跟着本页一起被回收，返回下层播放页后只剩声音、画面全黑。
+    this.surfaceNode.detachIfOwnedBy(this.videoSurfaceHost.root());
     if (this.navHost) this.navHost.detach();
     if (this.floatingRestoreFallbackTimer_ !== -1) {
       clearTimeout(this.floatingRestoreFallbackTimer_);
@@ -8275,15 +8348,16 @@ export struct VideoPlayerPage {
    * init path the old declarative XComponent.onLoad used to trigger.
    */
   private armVideoSurfaceReady(): void {
-    if (this.videoSurfaceArmed_) return;
-    // 恢复走 finishNodeRestore；其余（普通打开/上一个视频关掉小窗后重开）若 Surface
-    // 还停在全局宿主，先挪回本页 NodeContainer，否则页面视频区会是黑的。
-    if (!this.floatingRestoring && !PlayerSurfaceNode.isOnPage()) {
-      PlayerSurfaceNode.moveToPageHost();
-    }
+    // 每个播放页各有自己的 Surface；这里只把它挂回本页容器（幂等）。
+    // 相关推荐 push 出的新页使用新 Surface，不再抢走本页视频面。恢复仍走
+    // finishNodeRestore，这里不能抢先搬。
     if (this.floatingRestoring) return;
+    const pageRoot = this.videoSurfaceHost.root();
+    if (pageRoot) this.surfaceNode.moveToPageHost(pageRoot);
+    else if (!this.surfaceNode.isOnPage()) this.surfaceNode.moveToPageHost();
+    if (this.videoSurfaceArmed_) return;
     this.videoSurfaceArmed_ = true;
-    PlayerSurfaceNode.waitSurface(4000).then((id: string) => {
+    this.surfaceNode.waitSurface(4000).then((id: string) => {
       logInfo(`[VideoPlayer] node surface ready id=${id.slice(-6)} restoring=${this.floatingRestoring}`);
       if (!id) { this.videoSurfaceArmed_ = false; return; }
       if (!this.floatingRestoring) this.onPlaybackSurfaceLoaded(false);
@@ -10609,10 +10683,10 @@ export struct VideoPlayerPage {
     Stack() {
       NodeContainer(this.videoSurfaceHost)
         .onAreaChange((_oldArea: Area, newArea: Area) => {
-          PlayerSurfaceNode.resize(Number(newArea.width) || 1, Number(newArea.height) || 1);
+          this.surfaceNode.resize(Number(newArea.width) || 1, Number(newArea.height) || 1);
         })
-        .width(this.referenceSecondSurfaceActive ? this.referenceWarmSurfaceWidth() : (this.referenceLandscapeResizeActive ? this.referenceResizeSurfaceW : (this.portraitScaleByTransform() ? this.portraitBaseW() : this.ovVideoW())))
-        .height(this.referenceSecondSurfaceActive ? this.referenceWarmSurfaceHeight() : (this.referenceLandscapeResizeActive ? this.referenceResizeSurfaceH : (this.portraitScaleByTransform() ? this.portraitBaseH() : this.ovVideoH())))
+        .width(this.referenceSecondSurfaceActive ? this.referenceWarmSurfaceWidth() : (this.referenceLandscapeResizeActive ? this.referenceResizeSurfaceW : (this.portraitScaleByTransform() ? (this.minimizingToPip_ ? this.ovVideoW() : this.portraitBaseW()) : this.ovVideoW())))
+        .height(this.referenceSecondSurfaceActive ? this.referenceWarmSurfaceHeight() : (this.referenceLandscapeResizeActive ? this.referenceResizeSurfaceH : (this.portraitScaleByTransform() ? (this.minimizingToPip_ ? this.ovVideoH() : this.portraitBaseH()) : this.ovVideoH())))
         // ⚠️ 这里必须写成"缩小动画期间 = SHRINK_ANIM_DURATION"，**不能写 0**。
         //    实测结论：节点自带的 .animation() 会**覆盖**外层 animateTo（不是相反）——
         //      duration 写 120 → 这一层只走 120ms，比详情卡/评论区先到位（最初的现象）；
@@ -10627,13 +10701,13 @@ export struct VideoPlayerPage {
         .borderRadius(this.referenceLayout ? (this.isLs ? this.fsLerpRadius(0, this.cardBorderRadius) : 0) : this.fsLerpRadius(this.cardBorderRadius, 0))
         .clip(true)
         .backgroundColor(this.ovPlateBg())
-        .scale({ x: (this.referenceMirrorVideo ? -1 : 1) * this.fullscreenVideoScale * (this.referenceLandscapeResizeActive ? this.ovVideoW() / this.referenceResizeSurfaceW : 1) * this.portraitScaleFactor(), y: this.fullscreenVideoScale * (this.referenceLandscapeResizeActive ? this.ovVideoH() / this.referenceResizeSurfaceH : 1) * this.portraitScaleFactor() })
+        .scale({ x: (this.referenceMirrorVideo ? -1 : 1) * this.fullscreenVideoScale * (this.referenceLandscapeResizeActive ? this.ovVideoW() / this.referenceResizeSurfaceW : 1) * (this.minimizingToPip_ ? 1 : this.portraitScaleFactor()), y: this.fullscreenVideoScale * (this.referenceLandscapeResizeActive ? this.ovVideoH() / this.referenceResizeSurfaceH : 1) * (this.minimizingToPip_ ? 1 : this.portraitScaleFactor()) })
         .rotate({ angle: this.fullscreenVideoAngle })
         .translate({ x: this.fullscreenVideoX, y: this.fullscreenVideoY })
         .opacity(this.referenceSecondSurfaceActive ? 0 : 1)
         // Native Surface composition may ignore opacity; keep the spare slot offscreen.
-        .position({ x: this.floatingMorph || this.referenceSecondSurfaceActive || (this.referenceFeedPreviewPinned && !this.referenceFeedSurfaceReady) ? -this.cw * 3 : (this.ovRectW() - (this.referenceLandscapeResizeActive ? this.referenceResizeSurfaceW : (this.portraitScaleByTransform() ? this.portraitBaseW() : this.ovVideoW()))) / 2,
-          y: this.referenceSecondSurfaceActive ? 0 : (this.ovRectH() - (this.referenceLandscapeResizeActive ? this.referenceResizeSurfaceH : (this.portraitScaleByTransform() ? this.portraitBaseH() : this.ovVideoH()))) / 2 })
+        .position({ x: this.floatingMorph || this.referenceSecondSurfaceActive || (this.referenceFeedPreviewPinned && !this.referenceFeedSurfaceReady) ? -this.cw * 3 : (this.ovRectW() - (this.referenceLandscapeResizeActive ? this.referenceResizeSurfaceW : (this.portraitScaleByTransform() ? (this.minimizingToPip_ ? this.ovVideoW() : this.portraitBaseW()) : this.ovVideoW()))) / 2,
+          y: this.referenceSecondSurfaceActive ? 0 : (this.ovRectH() - (this.referenceLandscapeResizeActive ? this.referenceResizeSurfaceH : (this.portraitScaleByTransform() ? (this.minimizingToPip_ ? this.ovVideoH() : this.portraitBaseH()) : this.ovVideoH()))) / 2 })
         .hitTestBehavior(HitTestMode.None)
         .animation(undefined)
 
@@ -10752,6 +10826,28 @@ export struct VideoPlayerPage {
           })
           .backgroundColor(Color.Black)
           .hitTestBehavior(HitTestMode.None)
+      }
+      if (this.enteringPipCoverOn_ && this.enteringPipCover_) {
+        // 快照桥接：进入小窗时，拉 Surface 前抓的这一帧盖住视频区，藏住
+        // “源已丢、小窗首帧未出”的空档；小窗出现（STARTED）时在 finishNodeMinimize 里撤掉。
+        Image(this.enteringPipCover_)
+          .width(this.ovVideoW())
+          .height(this.ovVideoH())
+          .objectFit(ImageFit.Fill)
+          .position({
+            x: (this.ovRectW() - this.ovVideoW()) / 2,
+            y: (this.ovRectH() - this.ovVideoH()) / 2
+          })
+          .scale({
+            x: (this.referenceMirrorVideo ? -1 : 1) * this.fullscreenVideoScale,
+            y: this.fullscreenVideoScale
+          })
+          .rotate({ angle: this.fullscreenVideoAngle })
+          .translate({ x: this.fullscreenVideoX, y: this.fullscreenVideoY })
+          .borderRadius(this.fsLerpRadius(this.cardBorderRadius, 0))
+          .clip(true)
+          .hitTestBehavior(HitTestMode.None)
+          .zIndex(6)
       }
       VideoControls({
         statusStripAllowed: this.playerPageVisible && !this.appInBackground && !this.referenceCleanViewing() &&
