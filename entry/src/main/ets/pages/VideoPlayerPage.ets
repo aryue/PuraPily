@@ -366,6 +366,8 @@ export struct VideoPlayerPage {
   private resizeLayoutLastAt: number = 0
   private resizeLayoutMaxGap: number = 0
   @State private referenceLandscapeResizeActive: boolean = false
+  /** 回弹动画代次：动画中途又开始新拖动时，旧动画的落位回调必须作废。 */
+  private resizeSpringGen_: number = 0
   @State private referenceResizePanelWidth: number = 1
   @State private referenceResizeSurfaceW: number = 1
   @State private referenceResizeSurfaceH: number = 1
@@ -1366,6 +1368,30 @@ export struct VideoPlayerPage {
     if (!(w > 0) || !(h > 0) || !(pw > 0) || !(ph > 0)) return 1;
     const scale = Math.min(1, pw / w, ph / h);
     return Number.isFinite(scale) && scale > 0 ? scale : 1;
+  }
+
+  /**
+   * ⭐ 横屏分栏「退全屏」的节点级动画参数。
+   *
+   * 病根（用户截图逐帧）：退全屏时详情栏从侧边缓缓进入，视频区却**直接跳到目标尺寸/位置**
+   * （看起来"位置靠上"）。原因是视频节点上挂了 `.animation(undefined)`——
+   * 节点自带的 animation 会**覆盖**外层 animateTo（见上面 width/height 那段注释），
+   * `undefined` 等于把这块几何的动画关掉，而详情栏没有这层修饰符、照常跟随 animateTo。
+   *
+   * 这里只在「横屏分栏 + dir=2 插值 + 非旋转」时把节点动画补成与那条 animateTo **完全同参**
+   * （FS_ANIM_DURATION + FastOutSlowIn），让视频和详情栏同一个动作。旋转路径 / 拖动 / 其它场景
+   * 一律保持原来的 undefined，不动已经调过的几何。
+   */
+  private fsSplitExitAnimating(): boolean {
+    return this.fs && this.fsLerpDir === 2 && this.isLs &&
+      !this.fullscreenRotationTransition && !this.da;
+  }
+
+  private fsSplitExitAnim(): AnimateParam {
+    return {
+      expectedFrameRateRange: { min: 60, max: 120, expected: 120 },
+      duration: this.FS_ANIM_DURATION, curve: Curve.FastOutSlowIn
+    };
   }
 
   private ovVideoW(): number {
@@ -5277,7 +5303,6 @@ export struct VideoPlayerPage {
 
       this.coverFrameRendered();
       this.waitingForFirstFrame = false;
-      this.referenceSpareSurfaceMounted = true;
       this.isDashStream_ = this.playbackResources_.restoreFromFloating(ps);
       if (this.isDashStream_) logInfo('[VideoPlayer] 恢复接管：转播站句柄已取回（服务继续运行）');
 
@@ -8150,7 +8175,6 @@ export struct VideoPlayerPage {
       this.confirmFirstFrame(player, 'native-render');
       logInfo(`[VideoPlayer] video startRenderFrame - 第一帧已渲染`);
       if (this.restoreBlackoutPending_) this.finishRestoreBlackout();
-      this.referenceSpareSurfaceMounted = true;
       this.referenceFeedReadiness_?.frameRendered();
       if (this.startRenderFrameResolve_) {
         this.startRenderFrameResolve_();
@@ -10696,10 +10720,11 @@ export struct VideoPlayerPage {
         //    其余场景（旋转/分支切换）仍走 120ms，保持不变。
         // Reference layouts share gesture/animateTo progress with the divider
         // and detail panel. A per-node animation makes the Surface lag behind.
-        .animation(this.fullscreenRotationTransition || this.referenceLayout ? undefined :
-          { duration: this.shrinkAnimating ? this.SHRINK_ANIM_DURATION : 120, curve: Curve.EaseOut })
+        .animation(this.fsSplitExitAnimating() ? this.fsSplitExitAnim() :
+          (this.fullscreenRotationTransition || this.referenceLayout ? undefined :
+            { duration: this.shrinkAnimating ? this.SHRINK_ANIM_DURATION : 120, curve: Curve.EaseOut }))
         .constraintSize({ minWidth: 1, minHeight: 1 }) // ⭐ 窗口模式切换瞬时 0 尺寸布局时保底，防 surface 被杀
-        .borderRadius(this.referenceLayout ? (this.isLs ? this.fsLerpRadius(0, this.cardBorderRadius) : 0) : this.fsLerpRadius(this.cardBorderRadius, 0))
+        .borderRadius(this.referenceLayout ? (this.isLs ? this.fsLerpRadius(0, this.referenceDragRadius(this.cardBorderRadius)) : 0) : this.fsLerpRadius(this.cardBorderRadius, 0))
         .clip(true)
         .backgroundColor(this.ovPlateBg())
         .scale({ x: (this.referenceMirrorVideo ? -1 : 1) * this.fullscreenVideoScale * (this.referenceLandscapeResizeActive ? this.ovVideoW() / this.referenceResizeSurfaceW : 1) * (this.minimizingToPip_ ? 1 : this.portraitScaleFactor()), y: this.fullscreenVideoScale * (this.referenceLandscapeResizeActive ? this.ovVideoH() / this.referenceResizeSurfaceH : 1) * (this.minimizingToPip_ ? 1 : this.portraitScaleFactor()) })
@@ -10710,7 +10735,7 @@ export struct VideoPlayerPage {
         .position({ x: this.floatingMorph || this.referenceSecondSurfaceActive || (this.referenceFeedPreviewPinned && !this.referenceFeedSurfaceReady) ? -this.cw * 3 : (this.ovRectW() - (this.referenceLandscapeResizeActive ? this.referenceResizeSurfaceW : (this.portraitScaleByTransform() ? (this.minimizingToPip_ ? this.ovVideoW() : this.portraitBaseW()) : this.ovVideoW()))) / 2,
           y: this.referenceSecondSurfaceActive ? 0 : (this.ovRectH() - (this.referenceLandscapeResizeActive ? this.referenceResizeSurfaceH : (this.portraitScaleByTransform() ? (this.minimizingToPip_ ? this.ovVideoH() : this.portraitBaseH()) : this.ovVideoH()))) / 2 })
         .hitTestBehavior(HitTestMode.None)
-        .animation(undefined)
+        .animation(this.fsSplitExitAnimating() ? this.fsSplitExitAnim() : undefined)
 
       if (this.referenceSpareSurfaceMounted || this.referenceSecondSurfaceActive || !this.referenceLayout) {
       XComponent({ id: 'reference_feed_video_xc', type: XComponentType.SURFACE, controller: this.referencePreviewXc })
@@ -10726,7 +10751,7 @@ export struct VideoPlayerPage {
         .animation(this.fullscreenRotationTransition || this.referenceLayout ? undefined :
           { duration: this.shrinkAnimating ? this.SHRINK_ANIM_DURATION : 120, curve: Curve.EaseOut })
         .constraintSize({ minWidth: 1, minHeight: 1 }) // ⭐ 窗口模式切换瞬时 0 尺寸布局时保底，防 surface 被杀
-        .borderRadius(this.referenceLayout ? (this.isLs ? this.fsLerpRadius(0, this.cardBorderRadius) : 0) : this.fsLerpRadius(this.cardBorderRadius, 0))
+        .borderRadius(this.referenceLayout ? (this.isLs ? this.fsLerpRadius(0, this.referenceDragRadius(this.cardBorderRadius)) : 0) : this.fsLerpRadius(this.cardBorderRadius, 0))
         .clip(true)
         .backgroundColor(this.ovPlateBg())
         .scale({ x: (this.referenceMirrorVideo ? -1 : 1) * this.fullscreenVideoScale * (this.referenceLandscapeResizeActive ? this.ovVideoW() / this.referenceResizeSurfaceW : 1) * this.portraitScaleFactor(), y: this.fullscreenVideoScale * (this.referenceLandscapeResizeActive ? this.ovVideoH() / this.referenceResizeSurfaceH : 1) * this.portraitScaleFactor() })
@@ -12674,6 +12699,21 @@ export struct VideoPlayerPage {
       this.cw, this.referenceLandscapePlayerRatio ?? SPLIT_DEFAULT_RATIO, this.safeCM())));
   }
 
+  /**
+   * ⭐ 分栏拖动期间的圆角补偿。
+   *
+   * 拖动时 Surface 盒子冻结在拖动起点 (`referenceResizeSurfaceW/H`)，实时尺寸靠 `.scale()` 表达；
+   * 圆角画在同一个节点上，会被这次 scale 一起放大/缩小 —— 用户看到的就是「拖得越大、四角圆弧越大」，
+   * 松手切回 scale=1 又突然变正常。这里按 scale 反向折算，屏幕上的圆角恒等于 `cardBorderRadius`。
+   */
+  private referenceDragRadius(radius: number): number {
+    if (!this.referenceLandscapeResizeActive) return radius;
+    const scale = Math.min(this.ovVideoW() / Math.max(1, this.referenceResizeSurfaceW),
+      this.ovVideoH() / Math.max(1, this.referenceResizeSurfaceH));
+    if (!(scale > 0) || !Number.isFinite(scale)) return radius;
+    return radius / scale;
+  }
+
   private referenceLandscapePlayerWidth(): number {
     return splitPrimaryWidth(this.cw, this.referenceLandscapePlayerRatio ?? SPLIT_DEFAULT_RATIO,
       this.referenceLandscapeExpandProgress || 0);
@@ -12720,6 +12760,7 @@ export struct VideoPlayerPage {
 
   private referenceLandscapeBeginResize(): void {
     if (this.fs || this.isAnimatingToFS || this.cw <= 0) return;
+    this.resizeSpringGen_++;
     this.referenceLandscapeResizeStart = this.referenceLandscapePlayerWidth() / this.cw;
     this.referenceResizePanelWidth = this.referenceLandscapePanelWidth();
     this.referenceResizeSurfaceW = Math.max(1, this.ovVideoW());
@@ -12736,26 +12777,55 @@ export struct VideoPlayerPage {
     if (!this.referenceLandscapeResizeActive) return;
     const elapsed = Math.max(1, Date.now() - this.resizeStartedAt);
     hilog.info(0x0000, 'ResizeMetrics', '%{public}s', `[ResizeMetrics] ms=${elapsed} events=${this.resizeEventCount} layouts=${this.resizeLayoutCount} eventHz=${(this.resizeEventCount * 1000 / elapsed).toFixed(1)} layoutHz=${(this.resizeLayoutCount * 1000 / elapsed).toFixed(1)} maxGap=${this.resizeLayoutMaxGap}`);
-    this.referenceLandscapeResizeActive = false;
     if (cancel) {
+      this.referenceLandscapeResizeActive = false;
       this.getUIContext().animateTo({ expectedFrameRateRange: { min: 60, max: 120, expected: 120 }, duration: 200, curve: Curve.EaseOut }, () => {
         this.referenceLandscapePlayerRatio = this.referenceLandscapeResizeStart;
         this.referenceLandscapeExpandProgress = 0;
       });
       return;
     }
-    // 落位：套用最终 ratio（分栏比例只影响逻辑视口，画布像素尺寸恒为窗口宽，无需任何切换）
+    // 落位：先套用最终 ratio，再**同一帧**把内层 Surface 切到新尺寸，最后才撤冻结标记。
+    //
+    // ⚠️ 顺序不能反：内层持久 XComponent 原来只靠 onAreaChange 回写，而 onAreaChange 是布局之后
+    //    才回调。冻结一撤，盒子立刻变成新尺寸、内层还停在拖动起点 ⇒ 松手后看到一帧「画面仍是拖动前
+    //    大小」再重排到位，就是用户说的「每次松手都缩小重排一次」。
     this.referenceLandscapeResize(offset);
     if (this.referenceLandscapeExpandProgress >= SPLIT_EXPAND_THRESHOLD) {
+      // 同帧把内层 Surface 切到新尺寸，再撤冻结（全屏动画从这块矩形继续）。
+      this.surfaceNode.resize(Math.max(1, this.ovVideoW()), Math.max(1, this.ovVideoH()));
+      this.referenceLandscapeResizeActive = false;
       // Capture the held Surface before fullscreen changes its geometry. The
       // existing fullscreen animation continues from this exact rectangle.
       await this.enterFullscreenAnimated();
       if (this.fs) this.referenceLandscapePlayerRatio = this.referenceLandscapeResizeStart;
       this.referenceLandscapeExpandProgress = 0;
-    } else {
-      this.getUIContext().animateTo({ expectedFrameRateRange: { min: 60, max: 120, expected: 120 }, duration: 200, curve: Curve.EaseOut }, () => {
+    } else if (this.referenceLandscapeExpandProgress > 0.001) {
+      // ⭐ 有回弹：**冻结保持到回弹结束**，动画期间仍然只用 .scale() 表达尺寸。
+      //
+      // 之前在这里就撤冻结（盒子立刻按最终尺寸排），200ms 回弹里盒子逐帧变 ⇒ 内层 Surface
+      // 跟着逐帧改尺寸（onAreaChange 晚一帧），观感就是「视频区跳了一下 / 两栏之间出现空隙」。
+      // 现在改为：回弹全程盒子不动，只有 scale 跟着 expand 收；落位那一帧才一次性切回真实尺寸
+      // 并同步内层（和进入小窗的 syncSurfaceToPipGeometry 同一套原子切换）。
+      const springGen = ++this.resizeSpringGen_;
+      const settle = (): void => {
+        if (springGen !== this.resizeSpringGen_ || !this.referenceAlive) return;
+        if (!this.referenceLandscapeResizeActive) return;
+        this.surfaceNode.resize(Math.max(1, this.ovVideoW()), Math.max(1, this.ovVideoH()));
+        this.referenceLandscapeResizeActive = false;
+      };
+      this.getUIContext().animateTo({
+        expectedFrameRateRange: { min: 60, max: 120, expected: 120 }, duration: 200, curve: Curve.EaseOut,
+        onFinish: settle
+      }, () => {
         this.referenceLandscapeExpandProgress = 0;
       });
+      // onFinish 在动画被打断时不一定回调，兜一个同 gen 的 settle（幂等）。
+      setTimeout(settle, 260);
+    } else {
+      // 无回弹：立刻同帧落位。内层与盒子必须一起改，否则会露出一帧旧尺寸（见上面注释）。
+      this.surfaceNode.resize(Math.max(1, this.ovVideoW()), Math.max(1, this.ovVideoH()));
+      this.referenceLandscapeResizeActive = false;
     }
   }
 
