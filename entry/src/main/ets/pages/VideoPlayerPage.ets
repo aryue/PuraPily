@@ -3179,8 +3179,9 @@ export struct VideoPlayerPage {
           }
           if (this.coverFramePending && this.coverMorphRevealDone && !this.coverMorphReturning && !this.err) {
             Stack({ alignContent: Alignment.Center }) {
-              LoadingProgress().width(40).height(40).padding(8).color(Color.White)
-                .borderRadius(20).backgroundColor('#66000000').id('home-cover-loading')
+              // 与推拉进入时的加载页保持同款：纯白 28vp 转圈，不加黑底、不加文案。
+              LoadingProgress().width(28).height(28).color('#FFFFFF')
+                .id('home-cover-loading')
                 .accessibilityText('视频加载中')
             }.width('100%').height('100%').hitTestBehavior(HitTestMode.None)
           }
@@ -7588,7 +7589,7 @@ export struct VideoPlayerPage {
             hilog.info(0x0000, 'Bilibili', '%{public}s',
               `[VideoPlayer] 预热实例起播完成 ${Date.now() - warmAdoptAt}ms`);
             // 预热实例在池里已经渲染过首帧，IJK 不会再补一次 RENDER_START；
-            // 这里直接摘掉「正在加载视频」的遮罩，否则它会一直盖在画面上。
+            // 这里直接摘掉加载遮罩，否则它会一直盖在画面上。
             this.coverFrameRendered();
             if (this.waitingForFirstFrame) {
               this.waitingForFirstFrame = false;
@@ -10739,7 +10740,7 @@ export struct VideoPlayerPage {
 
       }
       // ⭐ 切换早于首帧时，视频区先铺封面（与飞行封面同一张图/同一裁切）。
-      //    否则切换帧一淡出封面就会露出黑板 + 「正在加载视频…」，就是用户看到的闪黑屏。
+      //    否则切换帧一淡出封面就会露出黑板 + 加载圈，就是用户看到的闪黑屏。
       //    首帧到达后由 onWaitingFirstFrameChanged 淡出，露出的正好是真实画面。
       if (this.coverMorphPosterOpacity > 0 && this.coverMorphCover.length > 0) {
         Image(this.coverMorphCover)
@@ -11020,9 +11021,10 @@ export struct VideoPlayerPage {
       if (this.referenceLayout && (this.waitingForFirstFrame || (this.ld && !this.referenceFeed)) &&
         this.coverMorphPosterOpacity <= 0.01 && !(this.coverMorphDirectFrame && this.coverMorphActive) &&
         !this.err && !this.referenceFeedPreviewPinned) {
-        Column({ space: 8 }) {
+        // 只留转圈，不加「正在加载视频…」文案；一镜到底与推拉进入共用这一套加载观感。
+        Column() {
           LoadingProgress().width(28).height(28).color('#FFFFFF')
-          Text('正在加载视频…').fontSize(12).fontColor('#D8D8D8')
+            .accessibilityText('视频加载中')
         }.width('100%').height('100%').justifyContent(FlexAlign.Center)
           .hitTestBehavior(HitTestMode.None)
       }

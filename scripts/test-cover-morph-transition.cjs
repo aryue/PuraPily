@@ -160,7 +160,13 @@ assert.match(page, /private finishCoverMorphEnter\(\): void \{[\s\S]{0,500}?if \
 assert.match(page, /if \(this\.coverMorphPosterOpacity > 0 && this\.coverMorphCover\.length > 0\) \{[\s\S]{0,400}?Image\(this\.coverMorphCover\)/, 
   '播放页视频区必须渲染与飞行封面同源的替身图');
 assert.match(page, /this\.coverMorphPosterOpacity <= 0\.01 && !\(this\.coverMorphDirectFrame && this\.coverMorphActive\) &&[\s\S]{0,80}?!this\.err/, 
-  '封面替身在场时必须收起「正在加载视频…」加载页');
+  '封面替身在场时必须收起加载页');
+const waitingLoading = page.slice(page.indexOf('if (this.referenceLayout && (this.waitingForFirstFrame'),
+  page.indexOf('if (this.referenceLayout && this.err'));
+assert.match(waitingLoading, /LoadingProgress\(\)\.width\(28\)\.height\(28\)\.color\('#FFFFFF'\)[\s\S]{0,120}?\.accessibilityText\('视频加载中'\)/,
+  '推拉进入的加载页必须使用纯白 28vp 转圈');
+assert.doesNotMatch(waitingLoading, /\bText\(/,
+  '推拉进入的加载页不得再显示加载文案');
 assert.match(page, /Image\(this\.coverMorphCover\)[\s\S]{0,180}?\.syncLoad\(true\)/, 
   '封面必须同步加载，避免首帧空白');
 assert.match(page, /if \(!this\.coverMorphCoverReady\) \{\s*\n\s*this\.coverMorphCoverReady = true;\s*\n\s*logInfo\('\[HomeCardMorph\] cover ready, start flight'\);/, 
@@ -402,4 +408,12 @@ assert.match(page, /this\.snapMorphToFullPage\(\);\s*this\.coverMorphRevealDone 
 assert.match(page, /if \(source === 'native-render'\) this\.coverFrameRendered\(\);/, '播放时钟不能解除画面等待');
 assert.match(page, /this\.coverFramePending && this\.coverMorphRevealDone && !this\.coverMorphReturning && !this\.err[\s\S]{0,300}?home-cover-loading/,
   '等待首帧时在已展开的封面中央显示加载圈');
+const coverLoadingStart = page.indexOf('if (this.coverFramePending && this.coverMorphRevealDone');
+const coverLoadingEnd = page.indexOf(".accessibilityText('视频加载中')", coverLoadingStart);
+const coverLoading = page.slice(coverLoadingStart,
+  coverLoadingEnd < 0 ? coverLoadingStart + 900 : coverLoadingEnd + 40);
+assert.match(coverLoading, /LoadingProgress\(\)\.width\(28\)\.height\(28\)\.color\('#FFFFFF'\)/,
+  '一镜到底加载圈必须与推拉进入的加载页同尺寸同色（纯白 28vp）');
+assert.doesNotMatch(coverLoading, /backgroundColor|borderRadius|padding\(\d|\bText\(/,
+  '一镜到底加载圈不得再加黑底、内边距或加载文案');
 console.log('PASS: cover morph transition (live home under non-zero page exits, no snapshot base).');
