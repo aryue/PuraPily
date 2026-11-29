@@ -64,7 +64,6 @@ import { HOME_CHANNEL_CURVE, HOME_CHANNEL_DURATION } from '../utils/HomeChannelM
 import { VideoInteractionResult } from '../api/VideoInteractionApi';
 // VideoPlayerPage.ets
 import { curves, SegmentButton, SegmentButtonOptions, componentUtils, display, KeyboardAvoidMode, LengthMetrics, AnimatorResult } from '@kit.ArkUI';
-import { splitCubicBezierAtProgress } from '../utils/CubicBezierSplit';
 import { logInfo, logWarn, logError, errMsg } from '../utils/Logger';
 import { isCommentPictureDragAutoScroll } from '../components/CommentContentRenderer';
 import { VideoIntroCard, VideoIntroTag, getVideoPlayUrl, invalidatePlayUrlCache, PlayUrlResult, getVideoDetail, VideoDetail, CommentItem, VideoPageItem, modifyFollow, clearFollowedMidsCache, getUserInfo, UserInfo, getPgcPlayUrl, getPgcSeasonInfo, getPgcEpisodeInfo, PgcSeasonInfo, PgcEpisode, sendDanmakuVideo, SeasonEpisode, SeasonSection, UgcSeason } from '../api/BilibiliApi';
@@ -788,10 +787,19 @@ export struct VideoPlayerPage {
   /** 页面在 vp 下的整页尺寸：内容按它排版，容器只负责露出多少 */
   private morphPageW: number = 0;
   private morphPageH: number = 0;
-  /** 0 → 1：封面从卡片矩形插值到视频画面矩形（返回时反向） */
+  /** 0 → 1：进入飞行进度；返回时从 1 降到 0，几何由关闭模型 q=1-progress 派生 */
   @State @Watch('updateLiveCoverBadge') coverMorphProgress: number = 0;
-  /** 0 → 1：飞行/切换完成后，把裁剪窗口从视频画面展开到整页（露出顶栏与详情区） */
+  /**
+   * 0 → 1：进入展开的**尺寸通道**（桌面 App 打开模型的 fw）。
+   * 窗口宽 = 卡片宽 + (整页宽 - 卡片宽) × fw；高由宽 × 形变后的宽高比推出。
+   */
   @State coverMorphReveal: number = 0;
+  /**
+   * 0 → 1：进入展开的**中心通道**（桌面 App 打开模型的 u = 1-s）。
+   * 与尺寸通道分别跑两条 ease：尺寸先撑开，中心随后快速归中。若只用一个
+   * progress，容器会变成「整体平移放大」，复现不出从图标长出来的手感。
+   */
+  @State coverMorphRevealCenter: number = 0;
   /**
    * 外层封面的不透明度（1=可见，0=已交给播放页）。
    * 进入时保持到 reveal 跑完、封面矩形与视频区完全重合后再淡出；
@@ -2139,16 +2147,27 @@ export struct VideoPlayerPage {
   private morphHandoffWinY(): number {
     return this.morphHandoffVideoY() - this.coverMorphVideoRect().y * this.morphHandoffScale();
   }
-  /** 进入时播放画面的位置用整页展开进度，裁剪窗口单独揭开下方内容。 */
-  private coverMorphEnterVideoRect(reveal: number): HomeCardMorphRect {
+  /**
+   * 桌面 App 打开动画拟合的宽高比形变：A_open(fw) 归一化到 0→1。
+   * 只沿用它的**形状**（略凸、后段更快接近终值），端点换成当前卡片/整页比例，
+   * 这样方形图标换成 16:9 卡片也不会在首帧改变高度。
+   */
+  private coverMorphOpenAspectEase(fw: number): number {
+    // 原式 A_open = 0.025f² + 0.718f + 0.959，区间 0.959→1.702（差 0.743）。
+    return (0.025 / 0.743) * fw * fw + (0.718 / 0.743) * fw;
+  }
+
+  /** 进入时播放画面的绝对矩形：窗口矩形 + 内容偏移 + 缩放后的画面坐标。 */
+  private coverMorphEnterVideoRect(size: number = this.coverMorphReveal,
+    center: number = this.coverMorphRevealCenter): HomeCardMorphRect {
+    const win = this.coverMorphEnterWindowRect(size, center);
+    const scale = this.morphPageScale(size);
     const media = this.coverMorphVideoRect();
-    const s0 = this.morphHandoffScale();
-    const s = s0 + (1 - s0) * reveal;
     return {
-      x: this.morphHandoffWinX() * (1 - reveal) + media.x * s,
-      y: this.morphHandoffWinY() * (1 - reveal) + media.y * s,
-      width: Math.max(1, media.width * s),
-      height: Math.max(1, media.height * s),
+      x: win.x + this.morphContentPosX(size) + media.x * scale,
+      y: win.y + this.morphContentPosY(size) + media.y * scale,
+      width: Math.max(1, media.width * scale),
+      height: Math.max(1, media.height * scale),
       radius: 0
     };
   }
@@ -2157,9 +2176,9 @@ export struct VideoPlayerPage {
    * 播放页内容缩放：
    *  · 进入：s0 = 切换帧卡片宽 / 整页宽（页面与卡片同宽）→ 1。
    *    切换帧窗口严格等于卡片矩形，内容偏移把视频在卡片内居中；随后整页等比放大。
-   *  · 返回：s = 窗口宽 / 整页宽 —— 整页跟着窗口一起缩回卡片。
+   *  · 返回：s = max(封面宽/画面宽, 封面高/画面高) —— 视频始终盖住封面，再随封面收回卡片。
    */
-  private morphPageScale(): number {
+  private morphPageScale(size: number = this.coverMorphReveal): number {
     if (!this.coverMorphActive) return 1;
     if (this.coverMorphReturning) {
       const cover = this.coverMorphReturnCoverRect(this.coverMorphProgress);
@@ -2167,14 +2186,14 @@ export struct VideoPlayerPage {
       return Math.max(cover.width / media.width, cover.height / media.height);
     }
     const s0 = this.morphHandoffScale();
-    return s0 + (1 - s0) * this.coverMorphReveal;
+    return s0 + (1 - s0) * Math.max(0, Math.min(1, size));
   }
   /**
    * 内容在窗口内的偏移：切换帧把视频在卡片矩形里居中，展开后回到 0。
    * 页面缩放后和卡片同宽，所以水平偏移通常为 0；纵向上视频可能比卡片高，
    * 用负偏移把画面中心对齐卡片中心，避免切换帧上方多出一条页面黑底。
    */
-  private morphContentPosX(): number {
+  private morphContentPosX(size: number = this.coverMorphReveal): number {
     if (!this.coverMorphActive) return 0;
     if (this.coverMorphReturning) {
       const cover = this.coverMorphReturnCoverRect(this.coverMorphProgress);
@@ -2182,9 +2201,10 @@ export struct VideoPlayerPage {
       const scale = this.morphPageScale();
       return cover.x - this.morphWinX() + cover.width / 2 - (media.x + media.width / 2) * scale;
     }
-    return (this.morphHandoffWinX() - this.coverMorphSwitchRect.x) * (1 - this.coverMorphReveal);
+    return (this.morphHandoffWinX() - this.coverMorphSwitchRect.x) *
+      (1 - Math.max(0, Math.min(1, size)));
   }
-  private morphContentPosY(): number {
+  private morphContentPosY(size: number = this.coverMorphReveal): number {
     if (!this.coverMorphActive) return 0;
     if (this.coverMorphReturning) {
       const cover = this.coverMorphReturnCoverRect(this.coverMorphProgress);
@@ -2192,12 +2212,13 @@ export struct VideoPlayerPage {
       const scale = this.morphPageScale();
       return cover.y - this.morphWinY() + cover.height / 2 - (media.y + media.height / 2) * scale;
     }
-    return (this.morphHandoffWinY() - this.coverMorphSwitchRect.y) * (1 - this.coverMorphReveal);
+    return (this.morphHandoffWinY() - this.coverMorphSwitchRect.y) *
+      (1 - Math.max(0, Math.min(1, size)));
   }
   /**
    * 外层封面不透明度：
    * · 进入：reveal 期间恒 1；reveal 结束后由 animateTo 淡到 0（交给页内封面/首帧）。
-   * · 返回：从当前视频画面交叉淡入，约 45% 收缩进度内变成完全不透明；
+   * · 返回：前 80% 只裁详情，最后 20% 收缩进度内从视频交接到封面；
    *   若返回发生在进入动画中途（封面仍在水面上），直接保持可见，避免闪一下。
    */
   private coverMorphLayerOpacity(): number {
@@ -2216,35 +2237,101 @@ export struct VideoPlayerPage {
    *  · 切换前 = 飞行矩形；
    *  · 切换后 = 从冻结的切换矩形渐变到「当前视频画面矩形」，让画幅差异在淡出里消化，
    *    同时跟着页面放大，全程不会出现封面与播放页画面各飞各的。
+   *  · 返回 = 关闭模型：视频画面 → 首页卡片。
    */
   private coverMorphLayerRect(): HomeCardMorphRect {
     if (this.coverMorphReturning) return this.coverMorphReturnCoverRect(this.coverMorphProgress);
     if (!this.coverMorphSwitching) return this.coverMorphFlyRect();
-    return this.coverMorphEnterCoverRect(this.coverMorphReveal);
+    return this.coverMorphEnterCoverRect(this.coverMorphReveal, this.coverMorphRevealCenter);
   }
 
-  private coverMorphReturnCoverRect(progress: number): HomeCardMorphRect {
-    if (this.coverMorphQuickReturn) {
-      // 进入中途按返回：从当前封面矩形直接反缩到卡片，不能再走一遍「卡片→视频区」。
-      const start = Math.max(0.0001, this.coverMorphQuickStartP);
-      const q = Math.max(0, Math.min(1, progress / start));
-      const from = this.coverMorphQuickCoverRect;
-      const to = this.coverMorphReturnTarget;
-      return {
-        x: to.x + (from.x - to.x) * q,
-        y: to.y + (from.y - to.y) * q,
-        width: Math.max(1, to.width + (from.width - to.width) * q),
-        height: Math.max(1, to.height + (from.height - to.height) * q),
-        radius: Math.max(0, to.radius + (from.radius - to.radius) * q)
-      };
+  /** 三次贝塞尔单轴求值（与 CSS / ArkUI cubicBezierCurve 同口径）。 */
+  private coverMorphBezierAxis(u: number, p1: number, p2: number): number {
+    const v = 1 - u;
+    return 3 * u * v * v * p1 + 3 * u * u * v * p2 + u * u * u;
+  }
+  /**
+   * 三次贝塞尔反解 y(t)：返回段进度是线性的，尺寸/中心两条关闭曲线要在几何里求值，
+   * 才能像进入段一样保持独立（不能把两条曲线都塞给同一条原生补间）。
+   */
+  private coverMorphBezier(x1: number, y1: number, x2: number, y2: number, t: number): number {
+    if (t <= 0) return 0;
+    if (t >= 1) return 1;
+    const p = Math.max(0, Math.min(1, t));
+    let lo = 0;
+    let hi = 1;
+    for (let i = 0; i < 24; i++) {
+      const u = (lo + hi) / 2;
+      if (this.coverMorphBezierAxis(u, x1, x2) < p) lo = u; else hi = u;
     }
-    return this.coverMorphFlyRect(progress);
+    return this.coverMorphBezierAxis((lo + hi) / 2, y1, y2);
+  }
+  private coverMorphCloseSize(q: number): number {
+    return this.coverMorphBezier(HomeCardMorph.CLOSE_SIZE_CURVE.x1, HomeCardMorph.CLOSE_SIZE_CURVE.y1,
+      HomeCardMorph.CLOSE_SIZE_CURVE.x2, HomeCardMorph.CLOSE_SIZE_CURVE.y2, q);
+  }
+  private coverMorphCloseCenter(q: number): number {
+    return this.coverMorphBezier(HomeCardMorph.CLOSE_CENTER_CURVE.x1, HomeCardMorph.CLOSE_CENTER_CURVE.y1,
+      HomeCardMorph.CLOSE_CENTER_CURVE.x2, HomeCardMorph.CLOSE_CENTER_CURVE.y2, q);
+  }
+  /**
+   * 关闭模型的宽高比形变：A_close = -0.630f² + 1.289f + 1.056，区间 1.056→1.715。
+   * 归一化后只取形状，端点换成当前「起点矩形/卡片」比例。
+   */
+  private coverMorphCloseAspectEase(fw: number): number {
+    return (-0.630 / 0.659) * fw * fw + (1.289 / 0.659) * fw;
+  }
+  /** 裁剪窗口只负责裁内容，必须始终包住可见封面，否则缩到一半会把画面顶部裁掉。 */
+  private coverMorphContainRect(win: HomeCardMorphRect, cover: HomeCardMorphRect): HomeCardMorphRect {
+    const left = Math.min(win.x, cover.x);
+    const top = Math.min(win.y, cover.y);
+    const right = Math.max(win.x + win.width, cover.x + cover.width);
+    const bottom = Math.max(win.y + win.height, cover.y + cover.height);
+    return {
+      x: left,
+      y: top,
+      width: Math.max(1, right - left),
+      height: Math.max(1, bottom - top),
+      radius: win.radius
+    };
   }
 
-  private coverMorphEnterCoverRect(reveal: number): HomeCardMorphRect {
-    const f = Math.max(0, Math.min(1, reveal / 0.5));
+  /**
+   * 返回段封面路径：桌面 App「关闭」模型（视频画面 → 首页卡片）。
+   * q=0 是返回起点（正常返回=视频画面，中途返回=当前封面），q=1 是卡片。
+   * 尺寸走 CLOSE_SIZE、中心走 CLOSE_CENTER、宽高比走 A_close；两条 ease 独立，
+   * 才能复现「先停住缩尺寸、后俯冲进图标」。
+   */
+  private coverMorphReturnCoverRect(progress: number): HomeCardMorphRect {
+    const start = this.coverMorphQuickReturn ? Math.max(0.0001, this.coverMorphQuickStartP) : 1;
+    const q = Math.max(0, Math.min(1, 1 - progress / start));
+    const from = this.coverMorphQuickReturn ? this.coverMorphQuickCoverRect : this.coverMorphTo;
+    const to = this.coverMorphReturnTarget;
+    const size = this.coverMorphCloseSize(q);
+    const slide = this.coverMorphCloseCenter(q);
+    const w = Math.max(1, from.width + (to.width - from.width) * size);
+    const fromAspect = from.height / Math.max(1, from.width);
+    const toAspect = to.height / Math.max(1, to.width);
+    const aspect = toAspect + (fromAspect - toAspect) * this.coverMorphCloseAspectEase(1 - size);
+    const fromCx = from.x + from.width / 2;
+    const fromCy = from.y + from.height / 2;
+    const toCx = to.x + to.width / 2;
+    const toCy = to.y + to.height / 2;
+    const h = Math.max(1, w * aspect);
+    return {
+      x: fromCx + (toCx - fromCx) * slide - w / 2,
+      y: fromCy + (toCy - fromCy) * slide - h / 2,
+      width: w,
+      height: h,
+      radius: Math.max(0, from.radius + (to.radius - from.radius) * slide)
+    };
+  }
+
+  private coverMorphEnterCoverRect(size: number = this.coverMorphReveal,
+    center: number = this.coverMorphRevealCenter): HomeCardMorphRect {
+    const f = Math.max(0, Math.min(1, size / 0.5));
     const q = this.coverMorphSwitchRect;
-    const v = this.coverMorphEnterVideoRect(reveal);
+    const v = this.coverMorphEnterVideoRect(size, center);
     if (f >= 1) return v;
     return {
       x: q.x + (v.x - q.x) * f,
@@ -2297,33 +2384,83 @@ export struct VideoPlayerPage {
   private morphWinRadius(): number {
     return this.coverMorphReturning ? this.coverMorphReturnWindowRect().radius : this.coverMorphEnterWindowRect().radius;
   }
-  private coverMorphEnterWindowRect(reveal: number = this.coverMorphReveal): HomeCardMorphRect {
+  /**
+   * 进入段窗口：桌面 App「打开」模型的单容器几何。
+   *   fw = 尺寸通道（coverMorphReveal）
+   *   u  = 中心通道（coverMorphRevealCenter），s = 1-u
+   *   w  = 卡片宽 + (整页宽 - 卡片宽)·fw
+   *   h  = w · A(fw)  // A 从卡片比例形变到整页比例
+   *   cx = 整页中心 + (卡片中心 - 整页中心)·s
+   * fw=0 严格等于切换帧卡片矩形；fw=u=1 严格等于整页。
+   */
+  private coverMorphEnterWindowRect(size: number = this.coverMorphReveal,
+    center: number = this.coverMorphRevealCenter): HomeCardMorphRect {
     const card = this.coverMorphSwitchRect;
+    const fw = Math.max(0, Math.min(1, size));
+    const u = Math.max(0, Math.min(1, center));
+    const s = 1 - u;
+    const pageW = Math.max(1, this.morphPageW);
+    const pageH = Math.max(1, this.morphPageH);
+    const w = Math.max(1, card.width + (pageW - card.width) * fw);
+    const cardAspect = card.height / Math.max(1, card.width);
+    const pageAspect = pageH / pageW;
+    const aspect = cardAspect + (pageAspect - cardAspect) * this.coverMorphOpenAspectEase(fw);
+    const h = Math.max(1, Math.min(pageH, w * aspect));
+    const cardCx = card.x + card.width / 2;
+    const cardCy = card.y + card.height / 2;
+    const cx = pageW / 2 + (cardCx - pageW / 2) * s;
+    const cy = pageH / 2 + (cardCy - pageH / 2) * s;
     return {
-      x: card.x * (1 - reveal),
-      y: card.y * (1 - reveal),
-      width: Math.max(1, card.width + (this.morphPageW - card.width) * reveal),
-      height: Math.max(1, card.height + (this.morphPageH - card.height) * reveal),
-      radius: card.radius * (1 - reveal)
+      x: cx - w / 2,
+      y: cy - h / 2,
+      width: w,
+      height: h,
+      radius: Math.max(0, card.radius * (1 - fw))
     };
+  }
+
+  /**
+   * 进入中途返回：从实际窗口反推中心通道 u（0=卡片中心，1=整页中心）。
+   * 卡片中心与整页中心在某一轴重合时该轴无信息，取另一轴；两轴都退化才用状态值。
+   */
+  private coverMorphCenterFromWindow(win: HomeCardMorphRect): number {
+    const card = this.coverMorphSwitchRect;
+    const dx = card.x + card.width / 2 - this.morphPageW / 2;
+    const dy = card.y + card.height / 2 - this.morphPageH / 2;
+    let total = 0;
+    let count = 0;
+    if (Math.abs(dx) > 1) {
+      total += (win.x + win.width / 2 - this.morphPageW / 2) / dx;
+      count++;
+    }
+    if (Math.abs(dy) > 1) {
+      total += (win.y + win.height / 2 - this.morphPageH / 2) / dy;
+      count++;
+    }
+    if (count === 0) return this.coverMorphRevealCenter;
+    const s = total / count;
+    return Math.max(0, Math.min(1, 1 - s));
   }
 
   private coverMorphReturnWindowRect(): HomeCardMorphRect {
     const p = this.coverMorphProgress;
     const start = this.coverMorphQuickReturn ? this.coverMorphQuickStartP : 1;
     const join = start * HomeCardMorph.CLIP_JOIN_PROGRESS;
+    const cover = this.coverMorphReturnCoverRect(p);
     // 收尾共用封面的窗口坐标、宽高和圆角，下方详情区随裁剪边界收回。
-    if (p <= join) return this.coverMorphReturnCoverRect(p);
-    const cover = this.coverMorphReturnCoverRect(join);
+    if (p <= join) return cover;
+    const anchor = this.coverMorphReturnCoverRect(join);
     const window = this.morphWinTo;
     const t = Math.min(1, (p - join) / (start - join));
-    return {
-      x: cover.x + (window.x - cover.x) * t,
-      y: cover.y + (window.y - cover.y) * t,
-      width: cover.width + (window.width - cover.width) * t,
-      height: cover.height + (window.height - cover.height) * t,
-      radius: cover.radius + (window.radius - cover.radius) * t
+    const blended: HomeCardMorphRect = {
+      x: anchor.x + (window.x - anchor.x) * t,
+      y: anchor.y + (window.y - anchor.y) * t,
+      width: anchor.width + (window.width - anchor.width) * t,
+      height: anchor.height + (window.height - anchor.height) * t,
+      radius: anchor.radius + (window.radius - anchor.radius) * t
     };
+    // 关闭模型的封面中心比页面容器更靠上；容器只负责裁详情，不能把可见画面裁掉。
+    return this.coverMorphContainRect(blended, cover);
   }
 
   private animateCoverMorphReturn(duration: number, onFinish: () => void): void {
@@ -2332,27 +2469,14 @@ export struct VideoPlayerPage {
       onFinish();
       return;
     }
-    const start = this.coverMorphQuickReturn ? this.coverMorphQuickStartP : 1;
-    const split = splitCubicBezierAtProgress(HomeCardMorph.RETURN_CURVE, HomeCardMorph.RETURN_JOIN_PROGRESS);
-    const firstDuration = Math.round(duration * split.timeFraction);
-    const endAt = Date.now() + duration;
+    // 进度本身走线性；关闭模型的尺寸/中心两条曲线在几何里求值，避免被二次缓动。
     animateTo({
-      duration: firstDuration,
-      curve: curves.cubicBezierCurve(split.first.x1, split.first.y1, split.first.x2, split.first.y2),
       expectedFrameRateRange: { min: 60, max: 120, expected: 120 },
-      onFinish: () => {
-        if (!this.coverMorphReturning || !this.referenceAlive) return;
-        animateTo({
-          duration: Math.max(0, endAt - Date.now()),
-          curve: curves.cubicBezierCurve(split.second.x1, split.second.y1, split.second.x2, split.second.y2),
-          expectedFrameRateRange: { min: 60, max: 120, expected: 120 },
-          onFinish
-        }, () => {
-          this.coverMorphProgress = 0;
-        });
-      }
+      duration,
+      curve: Curve.Linear,
+      onFinish
     }, () => {
-      this.coverMorphProgress = start * HomeCardMorph.CLIP_JOIN_PROGRESS;
+      this.coverMorphProgress = 0;
     });
   }
 
@@ -2376,6 +2500,7 @@ export struct VideoPlayerPage {
     this.morphWinTo = { x: 0, y: 0, width: this.morphPageW, height: this.morphPageH, radius: 0 };
     this.coverMorphProgress = 1;
     this.coverMorphReveal = 1;
+    this.coverMorphRevealCenter = 1;
     this.coverMorphPosterOpacity = 0;
   }
 
@@ -2472,6 +2597,7 @@ export struct VideoPlayerPage {
     this.coverMorphStarted = true;
     this.coverMorphSwitching = false;
     this.coverMorphReveal = 0;
+    this.coverMorphRevealCenter = 0;
     this.coverMorphPosterOpacity = 0;
     this.coverMorphSwitchRect = {
       x: this.coverMorphFrom.x, y: this.coverMorphFrom.y,
@@ -2552,6 +2678,43 @@ export struct VideoPlayerPage {
   }
 
   /**
+   * 进入展开：尺寸与中心各跑一条 ease（桌面 App 打开动画拟合值）。
+   * 两条都必须是 300ms —— ArkUI 会把同帧多个 animateTo 的时长合并；
+   * 尺寸通道写 coverMorphReveal（fw），中心通道写 coverMorphRevealCenter（u=1-s）。
+   */
+  private animateCoverMorphReveal(onFinish: () => void): void {
+    if (this.da) {
+      this.coverMorphReveal = 1;
+      this.coverMorphRevealCenter = 1;
+      onFinish();
+      return;
+    }
+    animateTo({
+      expectedFrameRateRange: { min: 60, max: 120, expected: 120 },
+      duration: HomeCardMorph.OPEN_DURATION,
+      curve: curves.cubicBezierCurve(HomeCardMorph.OPEN_SIZE_CURVE.x1,
+        HomeCardMorph.OPEN_SIZE_CURVE.y1, HomeCardMorph.OPEN_SIZE_CURVE.x2,
+        HomeCardMorph.OPEN_SIZE_CURVE.y2),
+      onFinish: () => {
+        // 中心与尺寸同长；若末帧差一帧没落定，这里补到端点，避免整页停在半途。
+        if (this.coverMorphRevealCenter < 1) this.coverMorphRevealCenter = 1;
+        onFinish();
+      }
+    }, () => {
+      this.coverMorphReveal = 1;
+    });
+    animateTo({
+      expectedFrameRateRange: { min: 60, max: 120, expected: 120 },
+      duration: HomeCardMorph.OPEN_DURATION,
+      curve: curves.cubicBezierCurve(HomeCardMorph.OPEN_CENTER_CURVE.x1,
+        HomeCardMorph.OPEN_CENTER_CURVE.y1, HomeCardMorph.OPEN_CENTER_CURVE.x2,
+        HomeCardMorph.OPEN_CENTER_CURVE.y2)
+    }, () => {
+      this.coverMorphRevealCenter = 1;
+    });
+  }
+
+  /**
    * 切换帧：把播放页几何接到当前封面矩形上，然后只补间 reveal 把窗口从视频画面
    * 展开到整页（横向全量放大、纵向放大并揭开详情）。
    * 封面层在 reveal 期间保持不透明，矩形跟窗口一起长到视频区；reveal 结束后再淡出，
@@ -2564,6 +2727,7 @@ export struct VideoPlayerPage {
     this.coverMorphSwitchRect = { x: q.x, y: q.y, width: q.width, height: q.height, radius: q.radius };
     this.coverMorphSwitching = true;
     this.coverMorphReveal = 0;
+    this.coverMorphRevealCenter = 0;
     this.coverMorphOverlayOpacity = 1;
     // 快照直出首帧：不再铺页内 poster；无首帧时由外层快照一直顶着。
     this.coverMorphPosterOpacity = !this.coverMorphDirectFrame && this.waitingForFirstFrame ? 1 : 0;
@@ -2583,29 +2747,23 @@ export struct VideoPlayerPage {
     //    setTimeout 在阻塞结束后才执行，正好让 300ms 展开全程有帧。
     setTimeout(() => {
       if (!this.coverMorphActive || !this.coverMorphSwitching || this.coverMorphReturning) return;
-      animateTo({
-        expectedFrameRateRange: { min: 60, max: 120, expected: 120 },
-        duration: this.da ? 0 : 300,
-        curve: Curve.FastOutSlowIn,
-        onFinish: () => {
-          if (this.coverMorphReturning) return;
-          this.coverMorphRevealDone = true;
-          logInfo(`[HomeCardMorph] reveal done reveal=${this.coverMorphReveal.toFixed(3)} ` +
-            `progress=${this.coverMorphProgress.toFixed(3)} overlayDone=${this.coverMorphOverlayFading ? 'fading' : 'idle'}`);
-          if (this.coverFramePending) {
-            // 快照已经是唯一封面：首帧没到就保持，不让中间再插一层播放页封面。
-            logInfo('[HomeCardMorph] snapshot holds until first frame');
-            return;
-          }
-          // 首帧可以在移动中露；若已提前淡完，这里只收口窗口，不再重复淡出。
-          if (!this.coverMorphOverlayFading && this.coverMorphOverlayOpacity <= 0.01) {
-            this.finishCoverMorphEnter();
-          } else {
-            this.fadeCoverMorphOverlay();
-          }
+      this.animateCoverMorphReveal(() => {
+        if (this.coverMorphReturning) return;
+        this.coverMorphRevealDone = true;
+        logInfo(`[HomeCardMorph] reveal done size=${this.coverMorphReveal.toFixed(3)} ` +
+          `center=${this.coverMorphRevealCenter.toFixed(3)} progress=${this.coverMorphProgress.toFixed(3)} ` +
+          `overlayDone=${this.coverMorphOverlayFading ? 'fading' : 'idle'}`);
+        if (this.coverFramePending) {
+          // 快照已经是唯一封面：首帧没到就保持，不让中间再插一层播放页封面。
+          logInfo('[HomeCardMorph] snapshot holds until first frame');
+          return;
         }
-      }, () => {
-        this.coverMorphReveal = 1;
+        // 首帧可以在移动中露；若已提前淡完，这里只收口窗口，不再重复淡出。
+        if (!this.coverMorphOverlayFading && this.coverMorphOverlayOpacity <= 0.01) {
+          this.finishCoverMorphEnter();
+        } else {
+          this.fadeCoverMorphOverlay();
+        }
       });
     }, 0);
   }
@@ -2981,15 +3139,18 @@ export struct VideoPlayerPage {
     const measuredP = actualWinW > 0
       ? Math.max(0, Math.min(1, (actualWinW - to.width) / spanW))
       : Math.max(0, Math.min(1, this.coverMorphReveal));
+    // 宽度只能反推尺寸通道 fw；中心通道 u 从实际窗口中心反推（两轴取值平均）。
+    const measuredCenter = actualWindow ? this.coverMorphCenterFromWindow(actualWindow)
+      : this.coverMorphRevealCenter;
     const quickReturn = this.coverMorphActive && measuredP < 0.999;
     const startP = quickReturn ? Math.max(0.0001, measuredP) : 1;
     let quickWindow: HomeCardMorphRect | undefined;
     let quickCover: HomeCardMorphRect = { x: to.x, y: to.y, width: to.width, height: to.height, radius: to.radius };
     if (quickReturn) {
-      const estimatedWindow = this.coverMorphEnterWindowRect(measuredP);
+      const estimatedWindow = this.coverMorphEnterWindowRect(measuredP, measuredCenter);
       quickWindow = actualWindow ?? estimatedWindow;
       quickWindow.radius = estimatedWindow.radius;
-      const estimatedCover = this.coverMorphEnterCoverRect(measuredP);
+      const estimatedCover = this.coverMorphEnterCoverRect(measuredP, measuredCenter);
       try {
         const coverInfo = utils.getRectangleById('home-morph-cover');
         if (coverInfo && Number(coverInfo.size.width) > 0) {
@@ -3050,6 +3211,7 @@ export struct VideoPlayerPage {
     this.coverMorphSwitchRect = { x: to.x, y: to.y, width: to.width, height: to.height, radius: to.radius };
     this.coverMorphProgress = startP;
     this.coverMorphReveal = 1;
+    this.coverMorphRevealCenter = 1;
     this.coverMorphActive = true;
     logInfo(`[HomeCardMorph] return start cur=(${this.morphWinX().toFixed(1)},${this.morphWinY().toFixed(1)}) ` +
       `${this.morphWinW().toFixed(1)}x${this.morphWinH().toFixed(1)} active=${this.coverMorphActive} ` +
@@ -4909,6 +5071,7 @@ export struct VideoPlayerPage {
       this.coverMorphOverlayOpacity = 1;
       this.coverMorphReturnCoverInstant = false;
       this.coverMorphReveal = 0;
+      this.coverMorphRevealCenter = 0;
       this.coverMorphSwitching = false;
       this.coverMorphReturning = false;
       this.coverMorphQuickReturn = false;
@@ -4969,6 +5132,7 @@ export struct VideoPlayerPage {
         this.coverMorphCoverReady = true;
         this.coverMorphProgress = 1;
         this.coverMorphReveal = 1;
+        this.coverMorphRevealCenter = 1;
         this.coverMorphPosterOpacity = 0;
         this.coverMorphActive = false;
         HomeCardMorph.clear();

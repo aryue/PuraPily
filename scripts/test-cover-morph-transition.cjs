@@ -104,21 +104,21 @@ assert.match(page, /private coverMorphLayerRect\(\): HomeCardMorphRect \{[\s\S]{
   '切换前封面层必须用飞行矩形');
 assert.match(page, /private morphWinFrom: HomeCardMorphRect[\s\S]{0,240}?private morphWinTo: HomeCardMorphRect/, 
   '窗口必须有起止矩形');
-assert.match(page, /private coverMorphEnterWindowRect\([^)]*\): HomeCardMorphRect \{[\s\S]{0,500}?card\.width \+ \(this\.morphPageW - card\.width\) \* reveal/,
-  '进入段窗口宽度必须严格从卡片宽展开到整页宽');
-assert.match(page, /private coverMorphEnterWindowRect\([^)]*\): HomeCardMorphRect \{[\s\S]{0,500}?card\.height \+ \(this\.morphPageH - card\.height\) \* reveal/,
-  '进入段窗口高度必须严格从卡片高展开到整页高');
-assert.match(page, /const s0 = this\.morphHandoffScale\(\);[\s\S]{0,160}?return s0 \+ \(1 - s0\) \* this\.coverMorphReveal;/, 
+assert.match(page, /private coverMorphEnterWindowRect\([^)]*\): HomeCardMorphRect \{[\s\S]{0,900}?card\.width \+ \(pageW - card\.width\) \* fw/,
+  '进入段窗口宽度必须按尺寸通道从卡片宽展开到整页宽');
+assert.match(page, /private coverMorphEnterWindowRect\([^)]*\): HomeCardMorphRect \{[\s\S]{0,900}?card\.height \/ Math\.max\(1, card\.width\)[\s\S]{0,300}?pageH \/ pageW[\s\S]{0,200}?w \* aspect/,
+  '进入段窗口高度必须由宽度 × 卡片→整页的宽高比形变推出');
+assert.match(page, /private coverMorphEnterWindowRect\([^)]*\): HomeCardMorphRect \{[\s\S]*?const s = 1 - u;[\s\S]*?cardCx - pageW \/ 2\) \* s/, 
+  '进入段窗口中心必须由独立中心通道从卡片中心滑到整页中心');
+assert.match(page, /private coverMorphEnterWindowRect\([^)]*\): HomeCardMorphRect \{[\s\S]*?radius: Math\.max\(0, card\.radius \* \(1 - fw\)\)/, 
+  '进入段圆角必须从卡片圆角收到整页 0');
+assert.match(page, /const s0 = this\.morphHandoffScale\(\);[\s\S]{0,160}?return s0 \+ \(1 - s0\) \* Math\.max\(0, Math\.min\(1, size\)\);/, 
   '进入段页面缩放必须从切换帧的动态 s0 放大到 1');
 assert.match(page, /private morphHandoffScale\(\): number \{[\s\S]{0,300}?Math\.max\(1, q\.width\) \/ Math\.max\(1, this\.morphPageW\)/, 
   '切换帧页面缩放必须让整页宽度与卡片同宽');
-assert.match(page, /x: card\.x \* \(1 - reveal\)/,
-  '进入段窗口横向原点必须从卡片位置收拢到 0');
-assert.match(page, /y: card\.y \* \(1 - reveal\)/,
-  '进入段窗口纵向原点必须从卡片位置收拢到 0');
-assert.match(page, /private morphContentPosX\(\): number \{[\s\S]{0,400}?this\.morphHandoffWinX\(\) - this\.coverMorphSwitchRect\.x/,
+assert.match(page, /private morphContentPosX\([^)]*\): number \{[\s\S]{0,400}?this\.morphHandoffWinX\(\) - this\.coverMorphSwitchRect\.x/,
   '内容水平偏移必须按切换帧视频居中量收拢到 0');
-assert.match(page, /private morphContentPosY\(\): number \{[\s\S]{0,400}?this\.morphHandoffWinY\(\) - this\.coverMorphSwitchRect\.y/,
+assert.match(page, /private morphContentPosY\([^)]*\): number \{[\s\S]{0,400}?this\.morphHandoffWinY\(\) - this\.coverMorphSwitchRect\.y/,
   '内容纵向偏移必须按切换帧视频居中量收拢到 0');
 assert.match(page, /private coverMorphHandoffRect\(\): HomeCardMorphRect \{/, 
   '必须有手递矩形计算');
@@ -235,8 +235,8 @@ assert.match(returnBlock, /if \(!firstFrameMissing\) this\.coverMorphPosterOpaci
   '首帧未就绪时不能提前清掉 poster，否则返回会缩一块空加载页');
 assert.match(returnBlock, /this\.coverMorphProgress = startP;/, 
   '返回首帧 progress 必须接当前进入进度');
-assert.match(page, /private coverMorphReturnCoverRect\([^)]*\): HomeCardMorphRect \{\s*if \(this\.coverMorphQuickReturn\)/,
-  '进入中途返回的封面矩形必须从当前矩形直接缩回卡片');
+assert.match(page, /private coverMorphReturnCoverRect\([^)]*\): HomeCardMorphRect \{[\s\S]{0,500}?const from = this\.coverMorphQuickReturn \? this\.coverMorphQuickCoverRect : this\.coverMorphTo;[\s\S]{0,400}?const size = this\.coverMorphCloseSize\(q\);[\s\S]{0,200}?const slide = this\.coverMorphCloseCenter\(q\);/, 
+  '返回封面必须从当前矩形/视频画面按关闭模型的尺寸、中心双通道收到卡片');
 assert.match(returnBlock, /getRectangleById\('home-morph-window'\)/, 
   'quick return 必须读当前窗口实际渲染宽度反算起始进度');
 assert.match(returnBlock, /\(actualWinW - to\.width\) \/ spanW/, 
@@ -287,11 +287,17 @@ assert.ok(!/coverMorphAspectP(?!rogress)/.test(page),
   '不得再有独立的画幅 @State 补间（ArkUI 会把同帧多个 animateTo 合并成同一时长）');
 const switchBlock = page.slice(page.indexOf('private switchCoverMorphToPlayer'),
   page.indexOf('private finishCoverMorph'));
-assert.match(switchBlock, /duration: this\.da \? 0 : 300,[\s\S]{0,1600}?this\.coverMorphReveal = 1;/, 
-  '撤回后切换展开仍由 animateTo 补间到整页');
+const revealBlock = page.slice(page.indexOf('private animateCoverMorphReveal'),
+  page.indexOf('private switchCoverMorphToPlayer'));
+assert.equal((revealBlock.match(/animateTo\(\{/g) || []).length, 2,
+  '进入展开必须分别用尺寸/中心两条 animateTo');
+assert.match(revealBlock, /duration: HomeCardMorph\.OPEN_DURATION[\s\S]{0,400}?HomeCardMorph\.OPEN_SIZE_CURVE[\s\S]{0,800}?this\.coverMorphReveal = 1;/,
+  '尺寸通道必须用打开动画的 ease 补间到整页');
+assert.match(revealBlock, /duration: HomeCardMorph\.OPEN_DURATION[\s\S]{0,400}?HomeCardMorph\.OPEN_CENTER_CURVE[\s\S]{0,800}?this\.coverMorphRevealCenter = 1;/,
+  '中心通道必须用打开动画的另一条 ease 归中');
 assert.match(switchBlock, /duration: this\.da \? 0 : \(this\.coverMorphDirectFrame \? 160 : 220\),[\s\S]{0,1600}?this\.coverMorphOverlayOpacity = 0;/, 
   '快照直出时首帧淡入必须提前到 160ms');
-assert.match(page, /private coverMorphEnterCoverRect\(reveal: number\): HomeCardMorphRect \{[\s\S]{0,400}?const f = Math\.max\(0, Math\.min\(1, reveal \/ 0\.5\)\);/,
+assert.match(page, /private coverMorphEnterCoverRect\([^)]*\): HomeCardMorphRect \{[\s\S]{0,400}?const f = Math\.max\(0, Math\.min\(1, size \/ 0\.5\)\);/, 
   '快照矩形必须在前 50% reveal 贴到视频区，不能拖到完全展开');
 const returnAlpha = new Function('HomeCardMorph', page.match(/private coverMorphLayerOpacity\(\): number \{\r?\n([\s\S]*?)\r?\n  \}/)[1]);
 assert.match(page, /private fadeCoverMorphOverlay\(\): void \{[\s\S]{0,700}?duration: this\.da \? 0 : \(this\.coverMorphDirectFrame \? 160 : 220\)[\s\S]{0,500}?this\.coverMorphOverlayOpacity = 0;/, 
@@ -311,10 +317,12 @@ assert.match(home, /radius: HomeCardMorph\.CARD_RADIUS/);
 const joinTravel = Number(morph.match(/RETURN_JOIN_PROGRESS: number = ([\d.]+)/)[1]);
 const joinProgress = 1 - joinTravel;
 const animateReturnBody = page.match(/private animateCoverMorphReturn\(duration: number, onFinish: \(\) => void\): void \{\r?\n([\s\S]*?)\r?\n  \}/)[1];
-assert.match(animateReturnBody, /splitCubicBezierAtProgress\(HomeCardMorph\.RETURN_CURVE, HomeCardMorph\.RETURN_JOIN_PROGRESS\)/,
-  '返回交接必须从整条曲线自动求分段');
-assert.equal((animateReturnBody.match(/animateTo\(\{/g) || []).length, 2,
-  '返回几何必须交给两条首尾相接的原生属性补间');
+assert.equal((animateReturnBody.match(/animateTo\(\{/g) || []).length, 1,
+  '返回进度本身只跑一条线性补间，关闭曲线在几何里求值');
+assert.match(animateReturnBody, /curve: Curve\.Linear/, 
+  '返回进度必须线性，否则会与关闭曲线组成二次缓动');
+assert.doesNotMatch(page, /splitCubicBezierAtProgress|HomeCardMorph\.RETURN_CURVE/, 
+  '返回不得再保留旧的 RETURN_CURVE 分段逻辑');
 assert.doesNotMatch(page, /private coverMorphReturnAnimator/, '返回动画不得依赖 JS 每帧状态回调');
 const opacityBody = page.match(/private morphContentOpacity\(\): number \{\r?\n([\s\S]*?)\r?\n  \}/)[1];
 const opacity = new Function(opacityBody);
@@ -334,15 +342,51 @@ for (const p of [1, 0.6, joinProgress, joinProgress / 2, 0]) {
 const radius = Number(morph.match(/CARD_RADIUS: number = ([\d.]+)/)[1]);
 const cardRect = { x: 224, y: 340, width: 210, height: 118.125, radius };
 const fullWindow = { x: 0, y: 0, width: 440, height: 744, radius: 0 };
-const geometry = { coverMorphActive: true, morphWinTo: fullWindow, coverMorphReturning: true, coverMorphReturnTarget: cardRect };
-for (const name of ['coverMorphAspectProgress', 'coverMorphFlyRect', 'coverMorphReturnCoverRect', 'coverMorphReturnWindowRect']) {
-  const match = page.match(new RegExp(`private ${name}\\(([^)]*)\\): (?:number|HomeCardMorphRect) \\{\\r?\\n([\\s\\S]*?)\\r?\\n  \\}`));
+const closeSizeCurve = morph.match(
+  /CLOSE_SIZE_CURVE: BezierCurve = \{ x1: ([\d.]+), y1: ([\d.]+), x2: ([\d.]+), y2: ([\d.]+) \}/);
+const closeCenterCurve = morph.match(
+  /CLOSE_CENTER_CURVE: BezierCurve = \{ x1: ([\d.]+), y1: ([\d.]+), x2: ([\d.]+), y2: ([\d.]+) \}/);
+assert.ok(closeSizeCurve && closeCenterCurve, '必须保留桌面关闭模型的两条曲线');
+const closeConstants = {
+  CLIP_JOIN_PROGRESS: joinProgress,
+  ASPECT_PROGRESS: 0.42,
+  CLOSE_SIZE_CURVE: {
+    x1: Number(closeSizeCurve[1]), y1: Number(closeSizeCurve[2]),
+    x2: Number(closeSizeCurve[3]), y2: Number(closeSizeCurve[4])
+  },
+  CLOSE_CENTER_CURVE: {
+    x1: Number(closeCenterCurve[1]), y1: Number(closeCenterCurve[2]),
+    x2: Number(closeCenterCurve[3]), y2: Number(closeCenterCurve[4])
+  }
+};
+const geometry = {
+  coverMorphActive: true, morphWinTo: fullWindow, coverMorphReturning: true,
+  coverMorphReturnTarget: cardRect, coverMorphQuickReturn: false,
+  coverMorphQuickStartP: 1, coverMorphQuickCoverRect: cardRect
+};
+const extractMethod = (name, needsConstants) => {
+  const match = page.match(new RegExp(
+    `private ${name}\\(([^)]*)\\): (?:number|HomeCardMorphRect) \\{\\r?\\n([\\s\\S]*?)\\r?\\n  \\}`));
   assert.ok(match, `缺少 ${name}`);
-  geometry[name] = new Function('HomeCardMorph', match[1].replace(/: number/g, ''), match[2])
-    .bind(geometry, { CLIP_JOIN_PROGRESS: joinProgress, ASPECT_PROGRESS: 0.42 });
-}
+  const args = match[1].split(',').map((arg) => arg.split(':')[0].trim()).filter((arg) => arg.length > 0);
+  const body = match[2].replace(/: HomeCardMorphRect/g, '');
+  const fn = needsConstants
+    ? new Function('HomeCardMorph', ...args, body).bind(geometry, closeConstants)
+    : new Function(...args, body).bind(geometry);
+  geometry[name] = fn;
+};
+extractMethod('coverMorphBezierAxis', false);
+extractMethod('coverMorphBezier', false);
+extractMethod('coverMorphCloseSize', true);
+extractMethod('coverMorphCloseCenter', true);
+extractMethod('coverMorphCloseAspectEase', false);
+extractMethod('coverMorphContainRect', false);
+extractMethod('coverMorphAspectProgress', true);
+extractMethod('coverMorphFlyRect', true);
+extractMethod('coverMorphReturnCoverRect', false);
+extractMethod('coverMorphReturnWindowRect', true);
 for (const name of ['morphPageScale', 'morphContentPosX', 'morphContentPosY']) {
-  const body = page.match(new RegExp('private ' + name + '\\(\\): number \\{([\\s\\S]*?)\\n  \\}'))[1];
+  const body = page.match(new RegExp('private ' + name + '\\([^)]*\\): number \\{([\\s\\S]*?)\\n  \\}'))[1];
   geometry[name] = new Function(body).bind(geometry);
 }
 geometry.morphWinX = () => geometry.coverMorphReturnWindowRect().x;
@@ -356,6 +400,11 @@ for (const aspect of [16 / 9, 9 / 16, 21 / 9]) {
     geometry.coverMorphProgress = progress;
     const media = geometry.coverMorphTo;
     const cover = geometry.coverMorphReturnCoverRect(progress);
+    const win = geometry.coverMorphReturnWindowRect();
+    assert.ok(cover.x >= win.x - 1e-6 && cover.y >= win.y - 1e-6 &&
+      cover.x + cover.width <= win.x + win.width + 1e-6 &&
+      cover.y + cover.height <= win.y + win.height + 1e-6,
+      '裁剪窗口必须始终包住返回封面，不能把画面顶部裁掉');
     const scale = geometry.morphPageScale();
     for (const [axis, dim, win, offset] of [
       ['x', 'width', geometry.morphWinX(), geometry.morphContentPosX()],
@@ -365,6 +414,31 @@ for (const aspect of [16 / 9, 9 / 16, 21 / 9]) {
       assert.ok(edge <= cover[axis] + 1e-6 && edge + media[dim] * scale >= cover[axis] + cover[dim] - 1e-6,
         '交叉切换时真实视频必须覆盖封面，两端不能露出黑边或详情');
     }
+  }
+  let prevWindow = null;
+  let prevCover = null;
+  for (let step = 0; step <= 50; step++) {
+    const progress = step / 50;
+    geometry.coverMorphProgress = progress;
+    const cover = geometry.coverMorphReturnCoverRect(progress);
+    const win = geometry.coverMorphReturnWindowRect();
+    if (prevWindow) {
+      for (const key of ['x', 'y', 'width', 'height', 'radius']) {
+        assert.ok(Math.abs(win[key] - prevWindow[key]) < 40,
+          `返回窗口 ${key} 在相邻 2% 进度间不得跳变`);
+        assert.ok(Math.abs(cover[key] - prevCover[key]) < 40,
+          `返回封面 ${key} 在相邻 2% 进度间不得跳变`);
+      }
+    }
+    prevWindow = win;
+    prevCover = cover;
+    assert.ok(cover.x >= win.x - 1e-6 && cover.y >= win.y - 1e-6 &&
+      cover.x + cover.width <= win.x + win.width + 1e-6 &&
+      cover.y + cover.height <= win.y + win.height + 1e-6,
+      '任意返回进度下裁剪窗口都必须包住封面');
+    assert.ok(win.x >= -1e-6 && win.y >= -1e-6 &&
+      win.x + win.width <= 440 + 1e-6 && win.y + win.height <= 744 + 1e-6,
+      '返回裁剪窗口不得超出播放页');
   }
   geometry.coverMorphProgress = 1;
   assert.deepEqual(geometry.coverMorphReturnWindowRect(), fullWindow);
@@ -416,4 +490,135 @@ assert.match(coverLoading, /LoadingProgress\(\)\.width\(28\)\.height\(28\)\.colo
   '一镜到底加载圈必须与推拉进入的加载页同尺寸同色（纯白 28vp）');
 assert.doesNotMatch(coverLoading, /backgroundColor|borderRadius|padding\(\d|\bText\(/,
   '一镜到底加载圈不得再加黑底、内边距或加载文案');
+
+// ── 10) 进入段采用桌面 App「打开」模型：尺寸/中心双通道 + 宽高比形变 ──────────
+assert.match(morph, /OPEN_DURATION: number = 300;/, '进入展开时长必须是桌面打开动画的 300ms');
+assert.match(morph, /OPEN_SIZE_CURVE: BezierCurve = \{ x1: 0\.16, y1: 0\.39, x2: 0\.21, y2: 0\.98 \};/, 
+  '尺寸通道必须使用打开动画拟合的 ease-out');
+assert.match(morph, /OPEN_CENTER_CURVE: BezierCurve = \{ x1: 0\.16, y1: 0\.11, x2: 0\.01, y2: 0\.90 \};/, 
+  '中心通道必须使用打开动画拟合的第二条 ease-out');
+assert.match(page, /this\.coverMorphRevealCenter = 0;[\s\S]{0,200}?this\.coverMorphPosterOpacity = 0;/, 
+  '切换帧必须同时把尺寸/中心两个通道清零');
+assert.match(page, /private coverMorphOpenAspectEase\(fw: number\): number \{[\s\S]*?0\.025 \/ 0\.743[\s\S]*?0\.718 \/ 0\.743/, 
+  '宽高比形变必须归一化桌面打开模型的 A_open，端点换成当前卡片/整页比例');
+
+const aspectBody = page.match(/private coverMorphOpenAspectEase\(fw: number\): number \{([\s\S]*?)\n  \}/)[1];
+const aspectEase = new Function('fw', aspectBody);
+const enterSig = page.match(/private coverMorphEnterWindowRect\(([\s\S]*?)\): HomeCardMorphRect \{([\s\S]*?)\n  \}/);
+assert.ok(enterSig, '缺少 coverMorphEnterWindowRect');
+const enterWindow = new Function('size', 'center', enterSig[2]).bind({
+  coverMorphSwitchRect: cardRect,
+  morphPageW: 440,
+  morphPageH: 744,
+  coverMorphOpenAspectEase: aspectEase
+});
+const near = (a, b) => Math.abs(a - b) < 1e-6;
+const startRect = enterWindow(0, 0);
+assert.ok(near(startRect.x, cardRect.x) && near(startRect.y, cardRect.y), 'fw=u=0 必须严格等于切换帧卡片矩形');
+assert.ok(near(startRect.width, cardRect.width) && near(startRect.height, cardRect.height),
+  'fw=u=0 的宽高必须严格等于卡片宽高');
+assert.ok(near(startRect.radius, cardRect.radius), 'fw=0 圆角必须等于卡片圆角');
+const endRect = enterWindow(1, 1);
+assert.ok(near(endRect.x, 0) && near(endRect.y, 0), 'fw=u=1 必须严格落到整页原点');
+assert.ok(near(endRect.width, 440) && near(endRect.height, 744), 'fw=u=1 的宽高必须严格等于整页');
+assert.ok(near(endRect.radius, 0), '整页圆角必须收到 0');
+let prevW = 0;
+let prevH = 0;
+let prevCx = 1e9;
+for (const f of [0, 0.1, 0.25, 0.5, 0.75, 0.9, 1]) {
+  const r = enterWindow(f, f);
+  const aspect = r.height / r.width;
+  const expected = cardRect.height / cardRect.width +
+    (744 / 440 - cardRect.height / cardRect.width) * aspectEase(f);
+  assert.ok(near(aspect, expected), '窗口宽高比必须按 A(fw) 从卡片比例形变到整页比例');
+  assert.ok(r.width >= prevW - 1e-6 && r.height >= prevH - 1e-6, '尺寸必须单调放大');
+  const cx = r.x + r.width / 2;
+  const cy = r.y + r.height / 2;
+  assert.ok(cx <= prevCx + 1e-6, '中心 x 必须单调滑向屏幕中心');
+  prevW = r.width;
+  prevH = r.height;
+  prevCx = cx;
+  assert.ok(r.height <= 744 + 1e-6, '形变高度不得超过整页高度');
+  assert.ok(cy >= 0 && cy <= 744, '中心 y 必须落在整页范围内');
+}
+const sizeOnly = enterWindow(0.5, 0);
+const centerOnly = enterWindow(0, 0.5);
+assert.ok(near(sizeOnly.width, 325) && near(sizeOnly.x + sizeOnly.width / 2, cardRect.x + cardRect.width / 2),
+  '尺寸通道只改宽高，不移动中心');
+const centerOnlyCx = centerOnly.x + centerOnly.width / 2;
+assert.ok(near(centerOnly.width, cardRect.width) && centerOnlyCx > 220 + 1e-6 && centerOnlyCx < 329 - 1e-6,
+  '中心通道只移动中心，不改变卡片起始尺寸');
+const centerBody = page.match(/private coverMorphCenterFromWindow\(win: HomeCardMorphRect\): number \{([\s\S]*?)\n  \}/)[1];
+const centerFromWindow = new Function('win', centerBody).bind({
+  coverMorphSwitchRect: cardRect,
+  morphPageW: 440,
+  morphPageH: 744,
+  coverMorphRevealCenter: 0.42
+});
+for (const u of [0, 0.25, 0.6, 1]) {
+  const win = enterWindow(0.5, u);
+  assert.ok(near(centerFromWindow(win), u),
+    '进入中途返回必须能从实际窗口中心反推回中心通道 u');
+}
+
+// ── 11) 返回段采用桌面 App「关闭」模型：尺寸/中心双通道 + 宽高比形变 ──────────
+assert.match(morph, /CLOSE_SIZE_CURVE: BezierCurve = \{ x1: 0\.45, y1: 0\.40, x2: 0\.59, y2: 0\.87 \};/, 
+  '返回尺寸通道必须使用桌面关闭动画拟合的曲线');
+assert.match(morph, /CLOSE_CENTER_CURVE: BezierCurve = \{ x1: 0\.54, y1: 0\.00, x2: 0\.41, y2: 0\.58 \};/, 
+  '返回中心通道必须使用 ease-in 的俯冲曲线');
+assert.equal(returnDuration, 300, '返回收缩时长必须与桌面关闭模型一致（300ms）');
+assert.match(page, /private coverMorphCloseAspectEase\(fw: number\): number \{[\s\S]*?-0\.630 \/ 0\.659[\s\S]*?1\.289 \/ 0\.659/, 
+  '返回宽高比必须归一化 A_close，端点换成视频/卡片比例');
+assert.match(page, /private coverMorphReturnWindowRect\(\): HomeCardMorphRect \{[\s\S]*?return this\.coverMorphContainRect\(blended, cover\);/, 
+  '返回裁剪窗口必须始终包住封面');
+
+// 关闭模型的核心手感：前半段尺寸已缩大半，中心几乎不动；后半段才俯冲。
+assert.ok(closeConstants.CLOSE_SIZE_CURVE && closeConstants.CLOSE_CENTER_CURVE, '关闭曲线常量必须可读');
+const closeSize = geometry.coverMorphCloseSize;
+const closeCenter = geometry.coverMorphCloseCenter;
+assert.ok(closeSize(0.5) > 0.5, '返回前半段尺寸必须已经缩掉大半');
+assert.ok(closeCenter(0.25) < 0.1 && closeCenter(0.75) > 0.7, '返回中心必须前段几乎不动、后段俯冲');
+for (const q of [0, 0.25, 0.5, 0.75, 1]) {
+  assert.ok(closeSize(q) >= 0 && closeSize(q) <= 1 && closeCenter(q) >= 0 && closeCenter(q) <= 1,
+    '关闭曲线输出必须归一化在 0..1');
+}
+
+// 正常返回：p=1 严格等于视频画面，p=0 严格等于卡片；宽/中心分别跟两条曲线。
+const returnMedia = { x: 24.5, y: 0, width: 391, height: 220, radius: 0 };
+geometry.coverMorphTo = returnMedia;
+geometry.coverMorphQuickReturn = false;
+const atStart = geometry.coverMorphReturnCoverRect(1);
+assert.ok(near(atStart.x, returnMedia.x) && near(atStart.y, returnMedia.y) &&
+  near(atStart.width, returnMedia.width) && near(atStart.height, returnMedia.height),
+  '返回起点必须严格等于视频画面');
+const atEnd = geometry.coverMorphReturnCoverRect(0);
+assert.ok(near(atEnd.x, cardRect.x) && near(atEnd.y, cardRect.y) &&
+  near(atEnd.width, cardRect.width) && near(atEnd.height, cardRect.height) && near(atEnd.radius, cardRect.radius),
+  '返回终点必须严格等于首页卡片');
+for (const progress of [0.25, 0.5, 0.75]) {
+  const q = 1 - progress;
+  const cover = geometry.coverMorphReturnCoverRect(progress);
+  const size = closeSize(q);
+  const slide = closeCenter(q);
+  assert.ok(near(cover.width, returnMedia.width + (cardRect.width - returnMedia.width) * size),
+    '返回封面宽度必须只跟尺寸通道');
+  const cx = cover.x + cover.width / 2;
+  assert.ok(near(cx, returnMedia.x + returnMedia.width / 2 +
+    (cardRect.x + cardRect.width / 2 - (returnMedia.x + returnMedia.width / 2)) * slide),
+    '返回封面中心必须只跟中心通道');
+}
+
+// 中途返回：从当前封面矩形出发，而不是回到视频画面。
+const quickCover = { x: 288, y: 292, width: 250, height: 140, radius: 4 };
+geometry.coverMorphQuickReturn = true;
+geometry.coverMorphQuickStartP = 0.6;
+geometry.coverMorphQuickCoverRect = quickCover;
+const quickStart = geometry.coverMorphReturnCoverRect(0.6);
+assert.ok(near(quickStart.x, quickCover.x) && near(quickStart.y, quickCover.y) &&
+  near(quickStart.width, quickCover.width) && near(quickStart.height, quickCover.height),
+  '中途返回起点必须严格等于当前封面矩形');
+const quickEnd = geometry.coverMorphReturnCoverRect(0);
+assert.ok(near(quickEnd.x, cardRect.x) && near(quickEnd.width, cardRect.width),
+  '中途返回终点必须严格等于卡片');
+geometry.coverMorphQuickReturn = false;
 console.log('PASS: cover morph transition (live home under non-zero page exits, no snapshot base).');

@@ -31,7 +31,7 @@ export interface HomeCardMorphRect {
   radius: number;
 }
 
-interface ReturnCurve {
+interface BezierCurve {
   x1: number;
   y1: number;
   x2: number;
@@ -44,13 +44,25 @@ export class HomeCardMorph {
   /** 封面飞行时长上限：只决定飞行路径，不决定切换时刻（切换看封面/首帧谁先就绪） */
   static readonly DURATION: number = 380;
   /**
-   * 返回可见收缩时长。平台动效规范要求不少于 250ms；这里取 350ms，
-   * 与进入路径同长，返回不至于比打开更快、显得急停。
+   * 进入展开时长：来自桌面 App「打开」动画拟合值（≈300ms）。
+   * 尺寸和中心各跑一条独立 ease，不能合并成一条曲线。
    */
-  static readonly RETURN_DURATION: number = 350;
+  static readonly OPEN_DURATION: number = 300;
+  /** 打开·尺寸（fw）：快速撑开、缓停。 */
+  static readonly OPEN_SIZE_CURVE: BezierCurve = { x1: 0.16, y1: 0.39, x2: 0.21, y2: 0.98 };
+  /** 打开·位移（u = 1-s）：先快速归中、后段贴住屏幕中心。 */
+  static readonly OPEN_CENTER_CURVE: BezierCurve = { x1: 0.16, y1: 0.11, x2: 0.01, y2: 0.90 };
+  /** 关闭·尺寸（q=0 全屏 → q=1 图标）：近线性、略 S 形。 */
+  static readonly CLOSE_SIZE_CURVE: BezierCurve = { x1: 0.45, y1: 0.40, x2: 0.59, y2: 0.87 };
+  /** 关闭·位移 s（0 屏心 → 1 图标中心）：ease-in，先不动、后俯冲。 */
+  static readonly CLOSE_CENTER_CURVE: BezierCurve = { x1: 0.54, y1: 0.00, x2: 0.41, y2: 0.58 };
+  /**
+   * 返回可见收缩时长。平台动效规范要求不少于 250ms；桌面关闭模型拟合约 300ms。
+   */
+  static readonly RETURN_DURATION: number = 300;
   /**
    * 历史 Router Exit 的持有预算，现由 AppNavigation 的 POP hold 接管；
-   * 保留该常量作为「等重排 + 250ms 收缩 + 收尾」的回归下限。
+   * 保留该常量作为「等重排 + 300ms 收缩 + 收尾」的回归下限。
    */
   static readonly RETURN_HOLD_MS: number = 410;
   /** 换方向返回：收缩不得低于平台下限。 */
@@ -71,8 +83,6 @@ export class HomeCardMorph {
   /** 返回时已走过的位移比例（0 < progress < 1）。到这里裁剪窗口贴合封面。 */
   static readonly RETURN_JOIN_PROGRESS: number = 0.8;
   static readonly CLIP_JOIN_PROGRESS: number = 1 - HomeCardMorph.RETURN_JOIN_PROGRESS;
-  /** 返回大部分时间接近匀速，起步和落位轻缓。 */
-  static readonly RETURN_CURVE: ReturnCurve = { x1: 0.08, y1: 0, x2: 0.92, y2: 1 };
   static readonly CARD_RADIUS: number = 8;
   /**
    * 飞行路径终点：最终视频画面矩形 × 该比例（绕中心缩放）。
