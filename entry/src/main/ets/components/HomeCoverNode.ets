@@ -11,7 +11,11 @@ export interface CoverArtwork {
 interface CoverParams {
   art: CoverArtwork;
   badge: number;
-  loaded: (url: string) => void;
+  loadState: CoverLoadState;
+}
+
+class CoverLoadState {
+  ready: boolean = false;
 }
 
 @Builder
@@ -19,7 +23,7 @@ function coverContent($$: CoverParams) {
   Stack({ alignContent: Alignment.Bottom }) {
     Image($$.art.url).width('100%').height('100%').objectFit(ImageFit.Cover)
       .autoResize(true).draggable(false).id('home-card-cover-image-' + $$.art.id)
-      .onComplete(() => $$.loaded($$.art.url))
+      .onComplete(() => { $$.loadState.ready = true; })
     if ($$.art.count >= 0) {
       Stack({ alignContent: Alignment.Bottom }) {
         Column().width('100%').height(36)
@@ -41,10 +45,11 @@ function coverContent($$: CoverParams) {
 export class CoverFlight extends NodeController {
   private away: boolean = false;
   private detaching: boolean = false;
-  private ready: boolean = false;
+  private loadState: CoverLoadState = new CoverLoadState();
   private badge: number = 1;
-  private node: BuilderNode<[CoverParams]>;
-  private home: CoverHomeHost;
+  private node?: BuilderNode<[CoverParams]>;
+  private home?: CoverHomeHost;
+  private playbackOwners: number = 0;
   readonly art: CoverArtwork;
 
   constructor(ui: UIContext, home: CoverHomeHost, art: CoverArtwork) {
@@ -56,28 +61,44 @@ export class CoverFlight extends NodeController {
   }
 
   private params(): CoverParams {
-    return { art: this.art, badge: this.badge, loaded: (url: string) => {
-      if (url === this.art.url) this.ready = true;
-    } };
+    return { art: this.art, badge: this.badge, loadState: this.loadState };
+  }
+
+  retainForPlayback(): void { this.playbackOwners++; }
+
+  releaseFromPlayback(): void {
+    this.playbackOwners--;
+    this.disposeIfUnused();
+  }
+
+  detachHome(): void {
+    this.home = undefined;
+    this.disposeIfUnused();
+  }
+
+  private disposeIfUnused(): void {
+    if (this.home || this.playbackOwners > 0) return;
+    this.node?.dispose();
+    this.node = undefined;
   }
 
   setBadge(value: number): void {
     if (this.art.count < 0 || value === this.badge) return;
     this.badge = value;
-    this.node.update(this.params());
+    this.node?.update(this.params());
   }
 
-  available(id: string): boolean { return this.ready && !this.away && this.art.id === id; }
+  available(id: string): boolean { return this.loadState.ready && !this.away && this.art.id === id; }
 
-  homeNode(): FrameNode | null { return this.away ? null : this.node.getFrameNode(); }
+  homeNode(): FrameNode | null { return this.away ? null : this.node?.getFrameNode() ?? null; }
 
   makeNode(_ui: UIContext): FrameNode | null {
     if (this.detaching) return null;
     if (!this.away) {
       this.away = true;
-      this.home.refresh(this);
+      this.home?.refresh(this);
     }
-    return this.node.getFrameNode();
+    return this.node?.getFrameNode() ?? null;
   }
 
   restore(): void {
@@ -88,7 +109,7 @@ export class CoverFlight extends NodeController {
     this.rebuild();
     this.detaching = false;
     this.setBadge(1);
-    this.home.refresh(this);
+    this.home?.refresh(this);
   }
 
 }
@@ -110,7 +131,11 @@ export class CoverHomeHost extends NodeController {
     return this.current?.homeNode() ?? null;
   }
 
-  aboutToDisappear(): void { this.mounted = false; this.current = undefined; }
+  aboutToDisappear(): void {
+    this.mounted = false;
+    this.current?.detachHome();
+    this.current = undefined;
+  }
 
   refresh(expected?: CoverFlight): void {
     if (this.mounted && (!expected || this.current === expected)) this.rebuild();

@@ -1356,12 +1356,12 @@ export struct HomePage {
   }
 
   private armHomeCardMorph(item: RecommendItem, rect: HomeCardMorphRect | undefined,
-    coverPixel: image.PixelMap | undefined): boolean {
+    coverPixel: image.PixelMap | undefined, flight?: CoverFlight): boolean {
     if (!HomeCardMorph.enabled() || rect === undefined) return false;
     try {
       const armed = HomeCardMorph.arm(HomeCardMorph.sharedId(item.id),
         resizeImageUrl(item.coverUrl, this.cardCoverWidth()), rect,
-        item.playCount, item.duration, coverPixel, 2);
+        item.playCount, item.duration, coverPixel, 2, flight);
       if (armed) {
         HomeCardMorph.cardElementId = HomeCardMorph.cardCoverId(item.id);
         HomeCardMorph.checkRotatedTarget = this.rotatedCardTargetCheck(item.id);
@@ -1426,7 +1426,7 @@ export struct HomePage {
       HomeCardMorph.enabled() ? this.readCardCoverRect(item) : undefined;
     const coverPixel: image.PixelMap | undefined = !flight && rect !== undefined && HomeCardMorph.enabled()
       ? this.captureCardCoverPixel(item) : undefined;
-    if (this.armHomeCardMorph(item, rect, coverPixel)) HomeCardMorph.liveCover = flight;
+    this.armHomeCardMorph(item, rect, coverPixel, flight);
     this.openVideoPage(item);
   }
 

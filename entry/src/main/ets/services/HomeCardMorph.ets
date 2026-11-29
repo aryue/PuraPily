@@ -99,7 +99,7 @@ export class HomeCardMorph {
   static readonly ID_PREFIX: string = 'home-cover-morph-';
 
   /** 本次跳转是否已登记封面（首页 arm 后置 true，播放页 consume 后置 false） */
-  static liveCover?: CoverFlight;
+  private static liveCover?: CoverFlight;
   static armed: boolean = false;
   /** 首页 pageTransition 用的开关快照 */
   static exitInstant: boolean = false;
@@ -159,7 +159,8 @@ export class HomeCardMorph {
 
   /** 首页在 push 前调用。 */
   static arm(id: string, cover: string, from: HomeCardMorphRect,
-    playCount: number, durationSec: number, coverPixel?: image.PixelMap, sourceChannel: number = -1): boolean {
+    playCount: number, durationSec: number, coverPixel?: image.PixelMap, sourceChannel: number = -1,
+    flight?: CoverFlight): boolean {
     if (!HomeCardMorph.enabled() || !HomeCardMorph.exitInstant) {
       logInfo(`[HomeCardMorph] skip enabled=${HomeCardMorph.enabled()} exitInstant=${HomeCardMorph.exitInstant}`);
       return false;
@@ -168,7 +169,9 @@ export class HomeCardMorph {
       logWarn('[HomeCardMorph] skip empty id/cover');
       return false;
     }
-    HomeCardMorph.liveCover = undefined;
+    flight?.retainForPlayback();
+    HomeCardMorph.takeLiveCover()?.releaseFromPlayback();
+    HomeCardMorph.liveCover = flight;
     HomeCardMorph.checkRotatedTarget = undefined;
     HomeCardMorph.releaseCoverPixel();
     HomeCardMorph.armed = true;
@@ -203,7 +206,7 @@ export class HomeCardMorph {
       HomeCardMorph.id = '';
       HomeCardMorph.cardElementId = '';
       HomeCardMorph.cover = '';
-      HomeCardMorph.liveCover = undefined;
+      HomeCardMorph.takeLiveCover()?.releaseFromPlayback();
       HomeCardMorph.checkRotatedTarget = undefined;
       HomeCardMorph.releaseCoverPixel();
     }
@@ -212,6 +215,14 @@ export class HomeCardMorph {
 
   static clear(): void {
     HomeCardMorph.armed = false;
+    HomeCardMorph.takeLiveCover()?.releaseFromPlayback();
+  }
+
+  /** Transfer the reference acquired at click time through the end of the return animation. */
+  static takeLiveCover(): CoverFlight | undefined {
+    const flight = HomeCardMorph.liveCover;
+    HomeCardMorph.liveCover = undefined;
+    return flight;
   }
 
   /** 播放页取走 PixelMap 的所有权；之后由页面 dispose 时释放。 */
@@ -235,8 +246,8 @@ export class HomeCardMorph {
     HomeCardMorph.id = '';
     HomeCardMorph.cardElementId = '';
     HomeCardMorph.cover = '';
-    HomeCardMorph.liveCover = undefined;
     HomeCardMorph.checkRotatedTarget = undefined;
+    HomeCardMorph.takeLiveCover()?.releaseFromPlayback();
     HomeCardMorph.releaseCoverPixel();
     HomeCardMorph.from = undefined;
     HomeCardMorph.playCount = 0;

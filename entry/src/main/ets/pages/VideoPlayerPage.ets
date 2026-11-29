@@ -3343,6 +3343,7 @@ export struct VideoPlayerPage {
     }
     this.liveCover?.restore();
     this.showHomeCover(true);
+    this.liveCover?.releaseFromPlayback();
     this.liveCover = undefined;
     this.coverFramePending = false;
     this.coverMorphDirectFrame = false;
@@ -5148,8 +5149,7 @@ export struct VideoPlayerPage {
       HomeCardMorph.checkRotatedTarget = undefined;
       this.morphWindowRotated = false;
       this.morphGeneration = HomeCardMorph.generation;
-      this.liveCover = HomeCardMorph.liveCover;
-      HomeCardMorph.liveCover = undefined;
+      this.liveCover = HomeCardMorph.takeLiveCover();
       this.coverMorphDirectFrame = this.liveCover !== undefined || this.coverMorphPixel !== undefined;
       this.coverMorphPlayCount = HomeCardMorph.playCount;
       this.coverMorphDuration = HomeCardMorph.durationSec;

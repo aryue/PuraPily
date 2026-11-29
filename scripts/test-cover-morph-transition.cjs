@@ -49,7 +49,7 @@ assert.match(morph, /static primeExitInstant\(\): boolean \{\s*\n\s*HomeCardMorp
 assert.match(morph, /HomeCardMorph\.armed = true;\s*\n\s*HomeCardMorph\.id = id;/,
   'arm 必须同时置 armed / id');
 assert.ok(!/static enterInstant/.test(morph), '不得保留进程级 enterInstant（会被相关推荐页继承）');
-assert.match(morph, /playCount: number, durationSec: number, coverPixel\?: image\.PixelMap, sourceChannel: number = -1\): boolean \{/,
+assert.match(morph, /playCount: number, durationSec: number, coverPixel\?: image\.PixelMap, sourceChannel: number = -1,\s*flight\?: CoverFlight\): boolean \{/,
   'arm 必须接收点击时同步截下的封面快照');
 assert.match(morph, /static coverPixel: image\.PixelMap \| undefined = undefined;/,
   '服务层必须跨页携带封面 PixelMap');
@@ -81,7 +81,7 @@ assert.match(source, /if \(x > winW - margin \|\| y > winH - margin \|\| x \+ w 
   '卡片矩形必须校验与可视区有交集');
 assert.match(home, /const rect: HomeCardMorphRect \| undefined =\s*\n\s*HomeCardMorph\.enabled\(\) \? this\.readCardCoverRect\(item\) : undefined;/,
   '矩形必须在点击同步段取');
-assert.match(home, /if \(this\.armHomeCardMorph\(item, rect, coverPixel\)\) HomeCardMorph\.liveCover = flight;/,
+assert.match(home, /this\.armHomeCardMorph\(item, rect, coverPixel, flight\);/,
   '取到矩形和快照后必须同步登记');
 assert.match(home, /this\.openVideoPage\(item\);/, '登记后必须跳转');
 assert.ok(!/const timer = setTimeout|const use = \(base/.test(home), '不得保留截图竞态逻辑');

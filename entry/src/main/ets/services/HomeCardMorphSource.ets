@@ -70,11 +70,10 @@ export function armChannelCover(ui: UIContext, channel: number, elementId: strin
       pixel = ui.getComponentSnapshot().getSync(elementId);
     } catch (_e) { }
   }
-  if (!HomeCardMorph.arm(HomeCardMorph.sharedId(elementId), url, rect, -1, 0, pixel, channel)) {
+  if (!HomeCardMorph.arm(HomeCardMorph.sharedId(elementId), url, rect, -1, 0, pixel, channel, flight)) {
     pixel?.release().catch(() => {});
     return false;
   }
-  HomeCardMorph.liveCover = flight;
   HomeCardMorph.cardElementId = elementId;
   HomeCardMorph.checkRotatedTarget = (width: number, height: number, card?: HomeCardMorphRect): boolean => {
     if (!card || AppStorage.get<number>('homeChannelIndex') !== channel) return false;
