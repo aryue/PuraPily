@@ -1,3 +1,5 @@
+import { HomeChannelReadingPosition } from '../utils/HomeChannelReadingPosition';
+import { HomeEntranceRows } from '../utils/HomeEntranceRows';
 import { HomeChannelCover } from '../components/HomeChannelCover';
 import { AppNavigation } from '../services/AppNavigation';
 import { HomeInitialLoading } from '../components/HomeInitialLoading';
@@ -18,7 +20,7 @@ import { publishHomeScrollOffset } from '../utils/HomeScrollOffset';
  * - 点击卡片 → VideoPlayerPage（传 mediaId，复用搜索页 PGC 跳转方式）
  */
 import { curves, display, mediaquery, LazyColumnLayout, LazyColumnLayoutAttribute,
-  LazyVWaterFlowLayout, LazyVWaterFlowLayoutAttribute, LengthMetrics } from '@kit.ArkUI';
+  LengthMetrics } from '@kit.ArkUI';
 import { common } from '@kit.AbilityKit';
 import { preferences } from '@kit.ArkData';
 import { logError } from '../utils/Logger';
@@ -35,6 +37,8 @@ import { resizeImageUrl } from '../utils/ImageUrl';
 
 @Component({ freezeWhenInactive: true })
 export struct PgcChannelPage {
+  private entranceRows: HomeEntranceRows = new HomeEntranceRows();
+  private readingPosition: HomeChannelReadingPosition = new HomeChannelReadingPosition();
   private revealedCardIds: Set<string> = new Set<string>();
   @StorageLink('pageWallpaperEnabled') pageWallpaperEnabled: boolean = false;
   /** 频道类型：1=番剧 2=影视 */
@@ -145,6 +149,7 @@ export struct PgcChannelPage {
   }
 
   aboutToDisappear() {
+    this.readingPosition.reset();
     if (this.landscapeListener) {
       this.landscapeListener.off('change');
       this.landscapeListener = null;
@@ -163,9 +168,8 @@ export struct PgcChannelPage {
   }
 
   /** Use the actual grid width, including when the filter panel takes part of the window. */
-  private getColumnTemplate(): string {
-    const columns = Math.max(3, Math.floor((this.gridWidth - 24 + this.cardListMargin) / (128 + this.cardListMargin)));
-    return '1fr '.repeat(columns).trim();
+  private gridColumns(width: number = this.gridWidth): number {
+    return Math.max(3, Math.floor((width - 24 + this.cardListMargin) / (128 + this.cardListMargin)));
   }
 
   private onRefreshFlagChange(): void {
@@ -173,6 +177,7 @@ export struct PgcChannelPage {
   }
 
   private onScrollToTop(): void {
+    this.readingPosition.reset();
     if (!AppStorage.get<boolean>('homeFeedActive') || AppStorage.get<number>('homeChannelIndex') !== this.channelIndex) return;
     if (this.scroller) {
       this.scroller.scrollTo({ xOffset: 0, yOffset: 0, animation: { duration: this.da ? 0 : 300 } });
@@ -185,6 +190,7 @@ export struct PgcChannelPage {
   private async loadData(isRefresh: boolean, silent: boolean = false): Promise<void> {
     if (isRefresh) {
       if (this.isLoadingData) return; // ⭐ 防重入：丢弃并发重复加载
+      this.readingPosition.reset();
       this.isLoadingData = true;
       // ⭐ silent：面板筛选/显隐触发时不设 isRefreshing，
       // 避免 Refresh 组件 onStateChange 回调再次触发 onRefresh 导致重复加载（信息流重置）
@@ -204,7 +210,7 @@ export struct PgcChannelPage {
         return;
       }
       if (isRefresh) {
-        this.dataSource.replaceForViewport(list, 2, this.getUIContext());
+        this.dataSource.replaceForViewport(list, this.gridColumns(), this.getUIContext());
       } else {
         this.dataSource.addItems(list);
       }
@@ -917,20 +923,23 @@ export struct PgcChannelPage {
       .height(240)
       .justifyContent(FlexAlign.Center)
     } else {
-      LazyVWaterFlowLayout() {
+      LazyVGridLayout() {
         LazyForEach(this.dataSource, (item: PgcSeason, index: number) => {
           HomeChannelCardEntrance({
             cardKey: String(item.seasonId), gridId: `home-pgc-grid-${this.channelIndex}`,
-            channelIndex: this.channelIndex, revealedCardIds: this.revealedCardIds
+            channelIndex: this.channelIndex, entranceRows: this.entranceRows, cellIndex: index, rowColumns: this.gridColumns(),
+            rowWidth: this.gridWidth - 24, columnGap: this.cardListMargin,
+            readingPosition: this.readingPosition,
+            revealedCardIds: this.revealedCardIds
           }) {
             this.PgcCard(item)
           }
         }, (item: PgcSeason, index: number) => `${item.seasonId}_${index}`)
       }
       // Recalculate equal-width columns from the measured container.
-      .columnsTemplate(this.getColumnTemplate())
+      .width(this.gridWidth)
+      .columnsTemplate('1fr '.repeat(this.gridColumns()).trim())
       .id(`home-pgc-grid-${this.channelIndex}`)
-      .onSizeChange((_old: SizeOptions, size: SizeOptions) => { this.gridWidth = Number(size.width); })
       .columnsGap(LengthMetrics.vp(this.cardListMargin)).rowsGap(LengthMetrics.vp(this.cardListMargin))
       .padding({
         left: 12,
@@ -1003,13 +1012,13 @@ export struct PgcChannelPage {
     return Math.max(100, screenH - topPad - 100);
   }
 
-  /** ⭐ 信息流滚动主体（Refresh + Scroll + infoFlowBody），showPanel=true 时顶部内嵌索引面板（竖屏）；false 时不内嵌（横屏分栏左侧） */
+  /** 横竖屏共用滚动容器，竖屏索引面板随信息流滚动。 */
   @Builder
-  mainScrollBody(showPanel: boolean) {
+  mainScrollBody() {
     Refresh({ refreshing: $$this.isRefreshing, builder: this.customRefreshComponent() }) {
       Scroll(this.scroller) {
         LazyColumnLayout() {
-          if (showPanel && this.isIndexPanelExpanded && !(this.isLoading && this.dataSource.totalCount() === 0)) {
+          if (!this.isLandscape && this.isIndexPanelExpanded && !(this.isLoading && this.dataSource.totalCount() === 0)) {
             // ⭐ 竖屏顶部内嵌面板：四周各 cardListMargin 边距，与信息流卡片对齐
             //    ⚠️ 用 padding（组件内收缩）而非 calc+margin（百分比基准易致左右不对称）
             Column() {
@@ -1031,7 +1040,12 @@ export struct PgcChannelPage {
         .padding({ top: homeHeaderTopInset(this.statusBarHeight, this.hideStatusBar, this.homeSearchRowHeight) + (this.isLoading && this.dataSource.totalCount() === 0 ? 0 : this.cardListMargin / 2) })
       }
       .scrollBar(BarState.Off).edgeEffect(EdgeEffect.Spring).backgroundColor('transparent')
+      .onScrollStop(() => {
+        this.readingPosition.remember(this.getUIContext(), this.scroller,
+          homeHeaderTopInset(this.statusBarHeight, this.hideStatusBar, this.homeSearchRowHeight));
+      })
       .onWillScroll((_, yOffset: number, _state: ScrollState, source: ScrollSource) => {
+        this.readingPosition.onScroll(source);
         if (!AppStorage.get<boolean>('homeFeedActive') || yOffset === 0 || AppStorage.get<number>('homeChannelIndex') !== this.channelIndex) return;
         const absoluteOffset = this.scroller.currentOffset().yOffset;
         publishHomeScrollOffset(absoluteOffset);
@@ -1044,6 +1058,17 @@ export struct PgcChannelPage {
         this.loadMore();
       })
     }
+    .onSizeChange((_old: SizeOptions, size: SizeOptions) => {
+      const width = Number(size.width);
+      if (!(width > 0) || width === this.gridWidth) return;
+      const columns = this.gridColumns(width);
+      if (AppStorage.get<number>('homeChannelIndex') === this.channelIndex && AppStorage.get<boolean>('homeFeedActive')) {
+        this.readingPosition.resize(this.getUIContext(), this.scroller,
+          homeHeaderTopInset(this.statusBarHeight, this.hideStatusBar, this.homeSearchRowHeight), columns,
+          (width - 24 - (columns - 1) * this.cardListMargin) / columns, this.cardListMargin);
+      }
+      this.gridWidth = width;
+    })
     .onStateChange((refreshStatus: RefreshStatus) => {
       this.refreshReady = refreshStatus === RefreshStatus.OverDrag;
       // 长按下拉跳搜索暂不启用，只做普通刷新
@@ -1058,9 +1083,8 @@ export struct PgcChannelPage {
 
   build() {
     Stack() {
-      if (this.isLandscape) {
-        // ⭐ 横屏分栏常驻：左面板宽度动画（0↔屏宽*0.33），右信息流 layoutWeight 自动跟随，宽度平滑过渡（不再瞬间跳变）
-        Row() {
+      Row() {
+        if (this.isLandscape) {
           // 左：索引面板（宽度动画驱动 0↔屏宽*0.33，内容可上下滚动）
           Column() {
             this.indexPanelBody(true)
@@ -1075,20 +1099,15 @@ export struct PgcChannelPage {
             top: homeHeaderTopInset(this.statusBarHeight, this.hideStatusBar, this.homeSearchRowHeight) + this.cardListMargin / 2,
             bottom: 100
           })
-
-          // 右：信息流（不含内嵌面板，宽度随左面板动画自动伸缩）
-          Column() {
-            this.mainScrollBody(false)
-          }
-          .layoutWeight(1)
-          .height('100%')
         }
-        .width('100%')
+        Column() {
+          this.mainScrollBody()
+        }
+        .layoutWeight(1)
         .height('100%')
-      } else {
-        // ⭐ 竖屏/横屏未展开：索引面板内嵌信息流顶部，随信息流滚动
-        this.mainScrollBody(true)
       }
+      .width('100%')
+      .height('100%')
     }
     .width('100%')
     .height('100%')

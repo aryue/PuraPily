@@ -1,3 +1,4 @@
+import { HomeEntranceRows } from '../utils/HomeEntranceRows';
 import { CoverFlight } from '../components/HomeCoverNode';
 import { AppNavigation } from '../services/AppNavigation';
 import { HomeInitialLoading } from '../components/HomeInitialLoading';
@@ -13,7 +14,7 @@ import { HomeRefreshIndicator } from '../components/HomeRefreshIndicator';
 import { common } from '@kit.AbilityKit';
 import { logInfo, logWarn, logError, errMsg } from '../utils/Logger';
 import { window, curves, mediaquery, display, LazyColumnLayout, LazyColumnLayoutAttribute,
-  LazyVWaterFlowLayout, LazyVWaterFlowLayoutAttribute, LengthMetrics, UIUtils, IReusableInfo } from '@kit.ArkUI';
+  LengthMetrics, UIUtils, IReusableInfo } from '@kit.ArkUI';
 import { hdsMaterial } from '@kit.UIDesignKit';
 import { getRecommendVideos, blacklistUploader, prefetchVideoPlayback } from '../api/BilibiliApi';
 import { getRecommendVideosOptimized } from '../api/RecommendApiOptimized';
@@ -26,6 +27,7 @@ import { VibrateUtils } from '../utils/VibrateUtils';
 import { WatchHistoryHelper } from '../model/WatchHistoryHelper';
 import { sendDislikeFeedback, sendDislikeUpFeedback } from '../api/FeedbackService';
 import { UserBehaviorService } from '../services/UserBehaviorService';  // ⭐ 用于本地屏蔽过滤
+import { RecommendCardEntrance } from '../components/RecommendCardEntrance';
 import { VideoCardComponent } from '../components/VideoCardComponent';
 import { HomeCardMorph, HomeCardMorphRect } from '../services/HomeCardMorph';
 import { resizeImageUrl } from '../utils/ImageUrl';
@@ -194,6 +196,7 @@ export struct HomePage {
   @State private viewportWidth: number = 360;
   private viewportHeight: number = 0;
   private homeLayoutRevision: number = 0;
+  private columnPreferences?: preferences.Preferences;
   private columnRequestRevision: number = 0;
   private homeLayoutPending: boolean = false;
   private homeAnchorNeedsUpdate: boolean = false;
@@ -201,6 +204,11 @@ export struct HomePage {
   private homeLayoutCallbacks: Set<() => void> = new Set();
   private homeAnchorIndex: number = -1;
   private homeAnchorTop: number = 0;
+  private homeCardDetailHeight: number = 0;
+  private homeAnchorViewportWidth: number = 0;
+  private homeAnchorColumns: number = 0;
+  private homeAnchorScrollOffset: number = 0;
+  private homeSettleTimer: number = -1;
   @State waterFlowKey: number = 0;  // 记录列布局更新
   @State isLandscape: boolean = false;
   @State bottomPadding: number = 0;
@@ -370,6 +378,7 @@ export struct HomePage {
   private playbackVisibleIndexes: Set<number> = new Set();
   private playbackPrefetchScheduled: boolean = false;
   // 懒加载重建时按视频 ID 恢复显示状态。
+  private entranceRows: HomeEntranceRows = new HomeEntranceRows();
   private revealedCardIds: Set<string> = new Set<string>();
   @StorageLink('homeFeedActive') @Watch('syncPlaybackListPrefetch') playbackHomeActive: boolean = false;
   @StorageLink('homeChannelIndex') @Watch('syncPlaybackListPrefetch') playbackHomeChannel: number = 2;
@@ -425,6 +434,7 @@ export struct HomePage {
     this.registerOrientationListener();
   }
   async aboutToDisappear() {
+    this.cancelHomeSettle();
     this.onCardReusePool?.();
     this.isPageActive = false;
     this.homeLayoutRevision++;
@@ -636,15 +646,28 @@ export struct HomePage {
       // Scroll's render transform can lag onDidScroll. Content coordinates plus
       // the controller's offset describe the current reading position exactly.
       const top = origin + node.getPositionToParent().y - offset;
-      const height = ui.px2vp(node.getMeasuredSize().height);
+      const measured = node.getMeasuredSize();
+      const height = ui.px2vp(measured.height);
       if (top + height <= header) continue;
       first = index;
       this.homeAnchorIndex = index;
       this.homeAnchorTop = top - header;
+      this.homeAnchorViewportWidth = this.viewportWidth;
+      this.homeAnchorColumns = this.columnCount;
+      this.homeAnchorScrollOffset = offset;
+      if (measured.width > 0 && this.dataSource.getData(index)?.id !== this.REFRESH_SEPARATOR_ID) {
+        this.homeCardDetailHeight = height - ui.px2vp(measured.width) * 9 / 16;
+      }
     }
   }
 
+  private cancelHomeSettle(): void {
+    clearTimeout(this.homeSettleTimer);
+    this.homeSettleTimer = -1;
+  }
+
   private beginHomeRelayout(): number {
+    this.cancelHomeSettle();
     this.homeLayoutPending = true;
     this.homeAnchorNeedsUpdate = false;
     this.homeUserScrollActive = false;
@@ -658,23 +681,65 @@ export struct HomePage {
       const node = this.getUIContext().getFrameNodeById(`home-recommend-card-${this.homeAnchorIndex}`);
       const flow = this.getUIContext().getFrameNodeById('home-recommend-flow');
       const viewport = this.getUIContext().getFrameNodeById('home-recommend-scroll');
-      if (this.externalScroller && node && flow && viewport) {
-        const left = this.isLandscape && this.showHomeCarouselLandscape ? this.landscapeCarouselWidth : this.sidePadding;
-        const expectedWidth = (this.viewportWidth - left - this.sidePadding - (this.columnCount - 1) * this.cardListMargin) / this.columnCount;
-        const measuredWidth = this.getUIContext().px2vp(node.getMeasuredSize().width);
-        if (Math.abs(measuredWidth - expectedWidth) > 1 && attempt < 4) {
-          this.finishHomeRelayout(revision, attempt + 1);
+      if (this.externalScroller && this.homeAnchorIndex >= 0 && flow && viewport) {
+        const ui = this.getUIContext();
+        const width = this.cardWidthVp();
+        const header = this.headerContentHeight() + (this.hideStatusBar ? 0 : this.statusBarHeight);
+        if (attempt === 0 && this.homeCardDetailHeight > 0) {
+          clearTimeout(this.homeSettleTimer);
+          const index = this.homeAnchorIndex;
+          let corrections = 0;
+          const settle = (): void => {
+            this.homeSettleTimer = -1;
+            if (revision !== this.homeLayoutRevision || columnRequest !== this.columnRequestRevision ||
+              !this.isPageActive || index !== this.homeAnchorIndex || !this.externalScroller) return;
+            const settled = ui.getFrameNodeById(`home-recommend-card-${index}`);
+            if (!settled || Math.abs(ui.px2vp(settled.getMeasuredSize().width) - width) > 1) return;
+            const error = settled.getPositionToWindow().y - header - this.homeAnchorTop;
+            if (Math.abs(error) <= 0.5) return;
+            this.externalScroller.scrollBy(0, error);
+            // 滚入新行本身也会触发测量。只有发生修正时才复查，触摸立即取消。
+            if (++corrections < 4) this.homeSettleTimer = setTimeout(settle, 100);
+          };
+          this.homeSettleTimer = setTimeout(settle, 500);
+        }
+        let cardTop = node?.getPositionToParent().y ?? 0;
+        let estimated = false;
+        if (this.homeCardDetailHeight > 0) {
+          // 离屏锚点有时仍报告上一列布局的位置。先把目标行带回视口，再用实测位置校准。
+          const row = Math.floor(this.homeAnchorIndex / this.columnCount);
+          const paddingTop = this.showHomeCarouselPortrait && !this.isLandscape ? 0 : header;
+          const rowPitch = width * 9 / 16 + this.homeCardDetailHeight + this.cardListMargin;
+          const expectedTop = paddingTop + row * rowPitch;
+          if (!node || Math.abs(ui.px2vp(node.getMeasuredSize().width) - width) > 1 ||
+            Math.abs(cardTop - expectedTop) > rowPitch / 2) {
+            cardTop = expectedTop;
+            estimated = true;
+          }
+        } else if (!node || (Math.abs(ui.px2vp(node.getMeasuredSize().width) - width) > 1 && attempt < 4)) {
+          if (attempt < 4) this.finishHomeRelayout(revision, attempt + 1);
+          else this.homeLayoutPending = false;
           return;
         }
-        const header = this.headerContentHeight() + (this.hideStatusBar ? 0 : this.statusBarHeight);
-        const contentTop = flow.getPositionToParent().y + node.getPositionToParent().y;
-        const target = Math.max(0, contentTop + viewport.getPositionToWindow().y - header - this.homeAnchorTop);
+        const contentTop = flow.getPositionToParent().y + cardTop;
+        // 回到上次主动浏览时的列布局，直接恢复该布局的滚动量。
+        const originalLayout = this.homeCardDetailHeight > 0 && this.viewportWidth === this.homeAnchorViewportWidth &&
+          this.columnCount === this.homeAnchorColumns;
+        const target = originalLayout ? this.homeAnchorScrollOffset :
+          Math.max(0, contentTop + viewport.getPositionToWindow().y - header - this.homeAnchorTop);
         this.externalScroller.scrollTo({ xOffset: 0, yOffset: target, animation: false });
         this.afterHomeLayout(() => {
           if (revision !== this.homeLayoutRevision || columnRequest !== this.columnRequestRevision || !this.isPageActive) return;
           // The lazy layout can expand its estimated extent after the first
           // resized frame. A temporarily clamped Scroll must get the same target.
-          if (this.externalScroller && Math.abs(this.externalScroller.currentOffset().yOffset - target) > 0.5 && attempt < 8) {
+          const actual = ui.getFrameNodeById(`home-recommend-card-${this.homeAnchorIndex}`);
+          if (actual && this.externalScroller && this.homeCardDetailHeight > 0 &&
+            Math.abs(ui.px2vp(actual.getMeasuredSize().width) - width) <= 1) {
+            // 懒网格会更新可视行之前的估算高度，绝对 offset 仍可能指向旧位置。
+            const error = actual.getPositionToWindow().y - header - this.homeAnchorTop;
+            if (Math.abs(error) > 0.5) this.externalScroller.scrollBy(0, error);
+            this.homeLayoutPending = false;
+          } else if ((estimated || (this.externalScroller && Math.abs(this.externalScroller.currentOffset().yOffset - target) > 0.5)) && attempt < 8) {
             this.finishHomeRelayout(revision, attempt + 1);
           } else {
             this.homeLayoutPending = false;
@@ -860,14 +925,15 @@ export struct HomePage {
     const defaultValue = this.viewportWidth >= 600 ? Math.max(3, Math.floor(this.viewportWidth / 230)) : (this.isLandscape ? 3 : 2);
     try {
       const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
-      const pref = await preferences.getPreferences(context, 'my_app_settings');
-      let saved = await pref.get(key, defaultValue) as number;
+      const pref = this.columnPreferences ?? await preferences.getPreferences(context, 'my_app_settings');
+      let saved = pref.getSync(key, defaultValue) as number;
       // 轮播开启时横屏可选 2列/3列（去掉4列）
       if (this.viewportWidth < 600 && this.isLandscape && this.showHomeCarouselLandscape) {
         saved = Math.max(2, Math.min(saved, 3));
       }
       saved = Math.max(2, Math.min(saved, this.maximumColumns()));
       if (request !== this.columnRequestRevision || key !== this.columnPreferenceKey()) return;
+      this.columnPreferences = pref;
       logInfo(`loadColumnCountForOrientation: key=${key}, 保存值=${saved}`);
       if (this.columnCount !== saved) {
         this.columnCount = saved;
@@ -1005,6 +1071,7 @@ export struct HomePage {
   }
 
   async refreshData() {
+    this.cancelHomeSettle();
     // 保持当前卡片可见，数据返回后直接替换列表。
     const generation = ++this.recommendationGeneration;
     const oldItems = this.dataSource.getRawItems();
@@ -1075,7 +1142,7 @@ export struct HomePage {
       this.revealedCardIds.forEach((id: string) => {
         if (!retainedIds.has(id)) this.revealedCardIds.delete(id);
       });
-      this.dataSource.replaceForViewport(combinedItems, Math.min(2, this.columnCount), this.getUIContext());
+      this.dataSource.replaceForViewport(combinedItems, this.columnCount, this.getUIContext());
       this.playbackListStart = 0;
       this.playbackVisibleIndexes.clear();
       this.syncPlaybackListPrefetch();
@@ -1888,16 +1955,17 @@ export struct HomePage {
             } else {
               // 外层 Scroll 提供视口，网格按可见范围创建和回收卡片。
               if (this.waterFlowKey >= 0) {
-                LazyVWaterFlowLayout() {
+                LazyVGridLayout() {
                   LazyForEach(this.dataSource, (item: RecommendItem, index: number) => {
                     Stack() {
                       if (item.id === this.REFRESH_SEPARATOR_ID) {
                         this.RefreshSeparatorCard()
                       } else {
-                        VideoCardComponent({
+                        RecommendCardEntrance({
                           item: item,
                           coverWidth: this.cardCoverWidth(),
                           entranceCenterX: this.cardEntranceCenterX(index),
+                          entranceRows: this.entranceRows, cellIndex: index, rowColumns: this.columnCount,
                           revealedCardIds: this.revealedCardIds,
                           onCardClick: (clicked: RecommendItem, flight?: CoverFlight): void => this.onCardClick(clicked, flight),
                           onLongPress: (pressed: RecommendItem): void => this.showVideoMenu(pressed)
@@ -1924,6 +1992,7 @@ export struct HomePage {
                     })
                 }, (item: RecommendItem, index: number) => `${item.id}_${index}`)
               }
+              .width(this.viewportWidth)
               .columnsTemplate('1fr '.repeat(this.columnCount).trim())
               .id('home-recommend-flow')
               .columnsGap(LengthMetrics.vp(this.cardListMargin)).rowsGap(LengthMetrics.vp(this.cardListMargin))
@@ -1952,10 +2021,15 @@ export struct HomePage {
         .onWillScroll((_, yOffset: number, _state: ScrollState, source: ScrollSource) => {
           // A column change can put earlier videos in the anchor's new row.
           // Only a subsequent user scroll may replace the reading anchor.
-          this.homeAnchorNeedsUpdate = !this.homeLayoutPending &&
-            (source === ScrollSource.DRAG || source === ScrollSource.FLING ||
+          const userScroll = source === ScrollSource.DRAG || source === ScrollSource.FLING ||
               source === ScrollSource.OTHER_USER_INPUT || source === ScrollSource.SCROLL_BAR ||
-              source === ScrollSource.SCROLL_BAR_FLING);
+              source === ScrollSource.SCROLL_BAR_FLING;
+          if (userScroll && this.homeSettleTimer >= 0) {
+            this.cancelHomeSettle();
+            this.homeLayoutRevision++;
+            this.homeLayoutPending = false;
+          }
+          this.homeAnchorNeedsUpdate = !this.homeLayoutPending && userScroll;
           if (this.homeAnchorNeedsUpdate) this.homeUserScrollActive = true;
           if (this.homeAnchorNeedsUpdate && yOffset < 0 && this.showPaginationFooter) {
             this.showPaginationFooter = false;

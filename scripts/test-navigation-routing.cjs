@@ -49,7 +49,7 @@ assert.match(index, /homeEntranceSettleRevision/,
   'returning to a visible home surface must publish an entrance-settle revision');
 assert.match(index, /homeSurfaceInitialized && surfaceActive && !this\.homeSurfaceActive/,
   'settle revision must trigger on every home re-activation, not only the first launch');
-const homeCard = read('entry/src/main/ets/components/VideoCardComponent.ets');
+const homeCard = read('entry/src/main/ets/components/RecommendCardEntrance.ets');
 const channelCard = read('entry/src/main/ets/components/HomeChannelCardEntrance.ets');
 for (const source of [homeCard, channelCard]) {
   assert.match(source, /homeEntranceSettleRevision/, 'card entrance must listen for the settle revision');

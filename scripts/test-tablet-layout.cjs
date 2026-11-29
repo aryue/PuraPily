@@ -16,7 +16,7 @@ function methods(file, names) {
   }).join('\n');
 }
 const values = new Map();
-const pref = { get: async (key, fallback) => values.get(key) ?? fallback,
+const pref = { getSync: (key, fallback) => values.get(key) ?? fallback,
   put: async (key, value) => values.set(key, value), flush: async () => {} };
 const context = { exports: {}, preferences: { getPreferences: async () => pref }, logInfo() {}, logWarn() {}, logError() {} };
 function load(file, names) {
@@ -65,11 +65,11 @@ const drain = () => new Promise(resolve => setImmediate(resolve));
   phone.handlePinch(.8); assert.equal(phone.columnCount, 3, 'carousel landscape pinch adds a column');
   phone.handlePinch(.8); assert.equal(phone.columnCount, 3, 'carousel landscape upper bound');
 
-  const pgc = load('pages/PgcChannelPage', ['getColumnTemplate']);
+  const pgc = load('pages/PgcChannelPage', ['gridColumns']);
   pgc.cardListMargin = 6;
   for (const [width, expected] of [[360, 3], [673, 4], [1077, 7]]) {
     pgc.gridWidth = width;
-    assert.equal(pgc.getColumnTemplate().split(' ').length, expected);
+    assert.equal(pgc.gridColumns(), expected);
   }
   const region = load('pages/RegionChannelPage', ['contentColumns', 'contentItemWidth']);
   region.cardListMargin = 16;

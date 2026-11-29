@@ -4,41 +4,22 @@ import { NativeCardGlass } from './NativeCardGlass';
 import { RecommendItem } from '../model/RecommendItem';
 import { fmtCount } from '../utils/NumberFormat';
 import { VideoCardMoreButton } from './VideoCardMoreButton';
-import { VideoCardFeedback } from '../services/VideoCardFeedback';
 import { resizeImageUrl } from '../utils/ImageUrl';
 import { homeArtworkRetained } from '../utils/HomeArtwork';
 import { HomeCardMorph } from '../services/HomeCardMorph';
-
-const ENTRANCE_FALLBACK_MS: number = 750;
-const ENTRANCE_COMPLETION_MS: number = 520;
-const ENTRANCE_SETTLE_RESTORE_MS: number = 16;
 
 @Reusable
 @Component
 export struct VideoCardComponent {
   @Prop item: RecommendItem = new RecommendItem();
-  /** 封面目标像素宽：卡片实际占宽，由页面按列宽换算后传入（避免直接解码原图） */
   @Prop coverWidth: number = 640;
-  @Prop entranceCenterX: number = 0;
-  revealedCardIds?: Set<string>;
-  onCardClick?: (item: RecommendItem, flight?: CoverFlight) => void;
+  onActivate?: (resolveFlight: () => CoverFlight | undefined) => void;
   onLongPress?: (item: RecommendItem) => void;
   @StorageProp('homeArtworkMask') artworkMask: number = 63;
   @StorageLink('isDarkMode') isDarkMode: boolean = true;
   @State private materialWidth: number = 0;
   @State private materialHeight: number = 0;
-  @State private entranceScale: number = 0.2;
-  private entranceTimer: number = -1;
-  private entranceCompletionTimer: number = -1;
-  private entranceSettleTimer: number = -1;
-  private entranceRevision: number = 0;
-  private entranceRunning: boolean = false;
-  private openAfterEntrance: boolean = false;
   @StorageProp('videoCardEdgeLight') videoCardEdgeLight: boolean = false;
-  @StorageLink('cardFeedbackRevision') feedbackRevision: number = 0;
-  @StorageProp('homeNavCovered') @Watch('onNavCoveredChanged') navCovered: boolean = false;
-  @StorageProp('homeEntranceSettleRevision') @Watch('settleEntrance') settleRevision: number = 0;
-
   @StorageProp('homeMorphFlyingCard') flyingCard: string = '';
   @StorageProp('homeCardMorph') liveMorph: boolean = false;
   private liveHost?: CoverHomeHost;
@@ -54,149 +35,17 @@ export struct VideoCardComponent {
     return host;
   }
 
-  aboutToAppear(): void {
-    this.prepareEntrance();
-  }
-
   aboutToReuse(params: Record<string, Object>): void {
-    if (params.item) this.item = params.item as RecommendItem;
-    if (params.entranceCenterX !== undefined) this.entranceCenterX = Number(params.entranceCenterX);
-    this.prepareEntrance();
+    this.item = params.item as RecommendItem;
+    this.coverWidth = Number(params.coverWidth);
+    this.onActivate = params.onActivate as (resolveFlight: () => CoverFlight | undefined) => void;
+    this.onLongPress = params.onLongPress as (item: RecommendItem) => void;
   }
 
   aboutToRecycle(): void {
-    this.clearEntranceTimers();
-    this.entranceRevision++;
-    this.entranceRunning = false;
-    this.openAfterEntrance = false;
-  }
-
-  aboutToDisappear(): void {
-    this.aboutToRecycle();
-  }
-
-  private clearEntranceTimers(): void {
-    if (this.entranceTimer >= 0) clearTimeout(this.entranceTimer);
-    if (this.entranceCompletionTimer >= 0) clearTimeout(this.entranceCompletionTimer);
-    if (this.entranceSettleTimer >= 0) clearTimeout(this.entranceSettleTimer);
-    this.entranceTimer = -1;
-    this.entranceCompletionTimer = -1;
-    this.entranceSettleTimer = -1;
-  }
-
-  private prepareEntrance(): void {
-    this.entranceRunning = false;
-    this.openAfterEntrance = false;
-    this.entranceScale = this.revealedCardIds && !this.navCovered && !this.revealedCardIds.has(this.item.id) ? 0.2 : 1;
-    if (this.entranceScale === 1) return;
-    // A recycled node may keep its previous visible ratio and miss the new item's callback.
-    this.entranceTimer = setTimeout(() => {
-      this.entranceTimer = -1;
-      this.revealEntrance();
-    }, ENTRANCE_FALLBACK_MS);
-  }
-
-  /**
-   * 首页一旦被 Navigation 覆盖，入场动画就属于不可见表面：立刻收尾。
-   * 否则 tween 会在底层继续跑，随后全屏进出的窗口旋转会取消它，
-   * 冻结帧就停在 0.2（与重新排版无关，是动画生命周期和表面可见性没解耦）。
-   */
-  private onNavCoveredChanged(): void {
-    if (this.navCovered) {
-      this.clearEntranceTimers();
-      if (!this.entranceRunning) return;
-      this.entranceRevision++;
-      this.revealedCardIds?.add(this.item.id);
-      this.entranceRunning = false;
-      this.openAfterEntrance = false;
-      this.entranceScale = 1.0001;
-      this.entranceSettleTimer = setTimeout(() => {
-        this.entranceSettleTimer = -1;
-        this.entranceScale = 1;
-      }, ENTRANCE_SETTLE_RESTORE_MS);
-      return;
-    }
-    // 回到首页：0.2 的卡片补发一次 reveal 机会（visible 回调可能已在覆盖期间发生）。
-    if (this.entranceScale !== 1 && this.entranceTimer < 0 && this.entranceCompletionTimer < 0) {
-      this.entranceTimer = setTimeout(() => {
-        this.entranceTimer = -1;
-        this.revealEntrance();
-      }, ENTRANCE_FALLBACK_MS);
-    }
-  }
-
-  private revealEntrance(): void {
-    const revealed = this.revealedCardIds;
-    if (this.entranceScale === 1 || !revealed) return;
-    this.clearEntranceTimers();
-    if (revealed.has(this.item.id)) {
-      this.entranceScale = 1;
-      return;
-    }
-    revealed.add(this.item.id);
-    const revision = ++this.entranceRevision;
-    this.entranceRunning = true;
-    this.getUIContext().animateToImmediately({
-      duration: 450,
-      curve: Curve.EaseOut,
-      expectedFrameRateRange: { min: 60, max: 120, expected: 120 },
-      onFinish: () => {
-        this.completeEntrance(revision);
-      }
-    }, () => {
-      this.entranceScale = 1;
-    });
-    // ArkUI can cancel the tween while a lazy row is being rebuilt. Completion must still be final.
-    this.entranceCompletionTimer = setTimeout(() => {
-      this.entranceCompletionTimer = -1;
-      this.completeEntrance(revision, true);
-    }, ENTRANCE_COMPLETION_MS);
-  }
-
-  private completeEntrance(revision: number, forceSettle: boolean = false): void {
-    if (revision !== this.entranceRevision) return;
-    this.clearEntranceTimers();
-    if (forceSettle) {
-      // The state target is already 1 during the tween. Change it once to invalidate a frozen frame.
-      this.entranceScale = 1.0001;
-      this.entranceSettleTimer = setTimeout(() => {
-        this.entranceSettleTimer = -1;
-        if (revision === this.entranceRevision) this.entranceScale = 1;
-      }, ENTRANCE_SETTLE_RESTORE_MS);
-    } else {
-      this.entranceScale = 1;
-    }
-    this.entranceRunning = false;
-    if (this.openAfterEntrance) {
-      this.openAfterEntrance = false;
-      this.onCardClick?.(this.item, this.liveHost?.flight(this.item.id));
-    }
-  }
-
-  /** Navigation 返回首页时强制结束被冻结/取消的入场，避免卡片停在 0.2 缩放。 */
-  private settleEntrance(): void {
-    this.clearEntranceTimers();
-    this.entranceRevision++;
-    this.revealedCardIds?.add(this.item.id);
-    this.entranceRunning = false;
-    this.openAfterEntrance = false;
-    // ⚠️ 旋转/转场取消 tween 时目标值通常已是 1，直接赋 1 不会重绘。
-    //    先跳 1.0001 强制失效，再落回 1（与 completeEntrance 的 forceSettle 一致）。
-    this.entranceScale = 1.0001;
-    this.entranceSettleTimer = setTimeout(() => {
-      this.entranceSettleTimer = -1;
-      this.entranceScale = 1;
-    }, ENTRANCE_SETTLE_RESTORE_MS);
-  }
-
-  private openCard(): void {
-    // 一镜到底读取已落位的封面矩形。
-    this.revealEntrance();
-    if (this.entranceRunning) {
-      this.openAfterEntrance = true;
-      return;
-    }
-    this.onCardClick?.(this.item, this.liveHost?.flight(this.item.id));
+    // 入池时释放列表项的回调，避免池中的内容组件持有已经销毁的入场层。
+    this.onActivate = undefined;
+    this.onLongPress = undefined;
   }
 
   /** 转场取矩形用：封面节点稳定 id */
@@ -219,8 +68,7 @@ export struct VideoCardComponent {
       (this.videoCardEdgeLight ? '#363B43' : '#61666D');
   }
 
-  @Builder
-  cardSurface() {
+  build() {
     Stack({ alignContent: Alignment.TopStart }) {
       if (this.videoCardEdgeLight) {
         NativeCardGlass({ surfaceWidth: this.materialWidth, surfaceHeight: this.materialHeight })
@@ -280,24 +128,15 @@ export struct VideoCardComponent {
     }.width('100%').height(LayoutPolicy.fixAtIdealSize).borderRadius(HomeCardMorph.CARD_RADIUS).clip(true)
     .backgroundColor(this.videoCardEdgeLight ? Color.Transparent : ordinaryCardColor(this.isDarkMode))
     .clickEffect({ level: 0, scale: 0.9 })
-    .onClick(() => this.openCard())
+    .onClick(() => {
+      const id = this.item.id;
+      this.onActivate?.(() => this.liveHost?.flight(id));
+    })
     .gesture(LongPressGesture({ repeat: false }).onAction(() => {
       if (this.onLongPress) this.onLongPress(this.item);
     }))
   }
 
-  build() {
-    Stack({ alignContent: Alignment.TopStart }) {
-      Stack({ alignContent: Alignment.TopStart }) {
-        this.cardSurface()
-      }.width('100%').height(LayoutPolicy.fixAtIdealSize)
-      .scale({ x: this.entranceScale, y: this.entranceScale, centerX: this.entranceCenterX, centerY: '50%' })
-    }.width('100%').height(LayoutPolicy.fixAtIdealSize)
-    .visibility(this.feedbackRevision >= 0 && VideoCardFeedback.isDismissed(this.item.id, this.item.ownerMid) ? Visibility.None : Visibility.Visible)
-    .onVisibleAreaChange([0], (visible: boolean) => {
-      if (visible) this.revealEntrance();
-    })
-  }
 }
 
 @Component

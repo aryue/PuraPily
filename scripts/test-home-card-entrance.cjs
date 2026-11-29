@@ -41,9 +41,9 @@ function loadCard(componentName, methodNames) {
   return { source, Card };
 }
 
-const { source, Card } = loadCard('VideoCardComponent',
-  ['aboutToAppear', 'aboutToReuse', 'aboutToRecycle', 'aboutToDisappear', 'prepareEntrance',
-    'clearEntranceTimers', 'revealEntrance', 'completeEntrance', 'openCard', 'settleEntrance']);
+const { source, Card } = loadCard('RecommendCardEntrance',
+  ['aboutToAppear', 'aboutToDisappear', 'prepareEntrance',
+    'clearEntranceTimers', 'revealEntrance', 'startEntrance', 'completeEntrance', 'openCard', 'settleEntrance']);
 const revealedCardIds = new Set();
 const animations = [];
 const animateToImmediately = (options, update) => {
@@ -82,38 +82,50 @@ assert.equal(duplicate.entranceScale, 1, 'an existing compact duplicate still re
 card.revealEntrance();
 assert.equal(animations.length, 1, 'returning to the viewport does not replay');
 
-card.aboutToRecycle();
-card.aboutToReuse({ item: { id: 'second' }, entranceCenterX: -6 });
-assert.equal(card.entranceScale, 0.2, 'a reused card never starts with a full-size flash');
-assert.equal(card.entranceCenterX, -6, 'a recycled card takes its new column pivot');
-runTimer(card.entranceTimer);
-assert.equal(animations.length, 2);
-assert.equal(card.entranceScale, 1, 'a missed visibility edge still reaches full size');
-card.openCard();
-card.aboutToRecycle();
-card.aboutToReuse({ item: { id: 'third' } });
-animations[1].onFinish();
-assert.deepEqual(opened, ['first'], 'a recycled cell clears any queued click');
-assert.equal(card.entranceScale, 0.2, 'a late finish cannot overwrite a reused card');
-const thirdTimer = card.entranceTimer;
 card.aboutToDisappear();
-assert.equal(timers.has(thirdTimer), false);
+const second = Object.assign(new Card(), { item: { id: 'second' }, entranceCenterX: -6, revealedCardIds,
+  getUIContext, entranceRevision: 0, entranceTimer: -1, entranceCompletionTimer: -1, entranceSettleTimer: -1,
+  onCardClick: item => opened.push(item.id) });
+second.aboutToAppear();
+assert.equal(second.entranceScale, 0.2, 'a new video gets a fresh compact entrance');
+runTimer(second.entranceTimer);
+assert.equal(animations.length, 2);
+assert.equal(second.entranceScale, 1, 'a missed visibility edge still reaches full size');
+second.openCard();
+second.aboutToDisappear();
+animations[1].onFinish();
+assert.deepEqual(opened, ['first'], 'a removed list item clears its queued click');
+duplicate.aboutToDisappear();
 assert.equal(animations.length, 2);
 assert.match(source, /Stack\.scale\(\{ x: this\.entranceScale, y: this\.entranceScale, centerX: this\.entranceCenterX/);
+assert.match(source, /observeRecycleComponentCreation\("VideoCardComponent"/,
+  'the entrance must host the reusable card body');
+const body = fs.readFileSync(compiled + 'components/VideoCardComponent.ts', 'utf8');
+assert.doesNotMatch(body, /entranceScale/, 'cross-video reuse must exclude the entrance transform and its state');
 assert.match(source, /Stack\.onVisibleAreaChange\(\[0\], \(visible: boolean\) => \{\s*if \(visible\)\s*this\.revealEntrance\(\)/);
 const home = fs.readFileSync(compiled + 'pages/HomePage.ts', 'utf8');
+assert.match(home, /new RecommendCardEntrance\(this,/);
+assert.doesNotMatch(home, /observeRecycleComponentCreation\("RecommendCardEntrance"/,
+  'each lazy item owns its entrance for its entire lifetime');
 assert.match(home, /revealedCardIds: this\.revealedCardIds/);
 assert.match(home, /entranceCenterX: this\.cardEntranceCenterX\(index\)/);
 
 const { Card: ChannelCard } = loadCard('HomeChannelCardEntrance',
   ['aboutToAppear', 'aboutToDisappear', 'clearEntranceTimers', 'clearEntranceFallback',
-    'updateEntrance', 'reveal', 'completeEntrance', 'anchorId', 'settleEntrance']);
+    'updateEntrance', 'reveal', 'startReveal', 'completeEntrance', 'anchorId', 'entranceCenterX', 'settleEntrance']);
 const channelCard = Object.assign(new ChannelCard(), {
   cardKey: 'channel-card', gridId: 'grid', channelIndex: 3, activeChannel: 2, paneActive: true,
   homeActive: true, visible: false, entranceScale: 1, entranceTimer: -1,
   entranceCompletionTimer: -1, entranceSettleTimer: -1, entranceRevision: 0, revealedCardIds: new Set(),
-  getUIContext: () => ({ animateToImmediately, getComponentUtils: () => ({ getRectangleById: () => null }) })
+  getUIContext: () => ({ animateToImmediately })
 });
+for (const columns of [2, 3, 5, 7]) {
+  const cellWidth = 128, gap = 8, width = columns * cellWidth + (columns - 1) * gap;
+  for (let index = columns; index < columns * 2; index++) {
+    Object.assign(channelCard, { rowWidth: width, columnGap: gap, rowColumns: columns, cellIndex: index });
+    assert.equal((index % columns) * (cellWidth + gap) + channelCard.entranceCenterX(), width / 2);
+  }
+}
 channelCard.aboutToAppear();
 assert.equal(channelCard.entranceScale, 0.2, 'a card waiting for its channel starts compact');
 assert.equal(channelCard.entranceTimer, -1);
@@ -168,4 +180,70 @@ assert.equal(settledChannel.entranceLayer, false);
 runTimer(settledChannel.entranceSettleTimer);
 assert.equal(settledChannel.entranceScale, 1, 'channel cards land at full size on Navigation return');
 assert.equal(timers.size, 0);
+for (const visibleFirst of [true, false]) {
+  const preview = Object.assign(new ChannelCard(), {
+    ...channelCard, cardKey: 'movie', channelIndex: 5, activeChannel: 4,
+    artworkMask: 1 << 4, visible: false, revealedCardIds: new Set()
+  });
+  const before = animations.length;
+  preview.aboutToAppear();
+  const showNeighbor = () => { preview.artworkMask |= 1 << 5; };
+  const showCard = () => { preview.visible = true; };
+  (visibleFirst ? showCard : showNeighbor)();
+  preview.updateEntrance();
+  assert.equal(preview.entranceScale, 0.2);
+  assert.equal(preview.entranceTimer, -1, 'unselected cards do not arm the fallback');
+  (visibleFirst ? showNeighbor : showCard)();
+  preview.updateEntrance();
+  assert.equal(animations.length, before + 1, 'visible neighbor starts before selection changes');
+  animations[before].onFinish();
+  preview.artworkMask = 1 << 4;
+  preview.visible = false;
+  preview.updateEntrance();
+  preview.aboutToAppear();
+  assert.equal(preview.entranceScale, 1, 'after a canceled swipe a seen card reopens full size');
+  preview.activeChannel = 5;
+  preview.visible = true;
+  preview.updateEntrance();
+  assert.equal(animations.length, before + 1);
+}
+assert.equal(timers.size, 0);
 console.log('PASS home card first frame, visibility fallback, pivot and reuse');
+const rowSource = fs.readFileSync(compiled + 'utils/HomeEntranceRows.ts', 'utf8');
+const rowTimers = new Map();
+let rowClock = 1000;
+const rowContext = { exports: {}, Date: { now: () => rowClock },
+  setTimeout(callback) { rowTimers.set(1, callback); return 1; },
+  clearTimeout(id) { rowTimers.delete(id); } };
+vm.runInNewContext(ts.transpileModule(rowSource, {
+  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 }
+}).outputText, rowContext);
+const { HomeEntranceRows, HomeEntranceCell } = rowContext.exports;
+for (const columns of [1, 3, 5, 7]) {
+  const rows = new HomeEntranceRows();
+  const delays = new Map();
+  const cells = Array.from({ length: columns * 4 + 1 }, (_, i) => {
+    const cell = new HomeEntranceCell(() => i, delay => delays.set(i, delay));
+    rows.mount(cell);
+    return cell;
+  });
+  const flush = () => { const callback = rowTimers.get(1); rowTimers.delete(1); callback(); };
+  // Only the rightmost column crosses the viewport edge, bottom row first.
+  [2, 0, 1].forEach(row => rows.request(cells[(row + 1) * columns - 1], columns));
+  flush();
+  for (let i = 0; i < columns * 3; i++) assert.equal(delays.get(i), Math.floor(i / columns) * 36);
+  assert.equal(delays.size, columns * 3);
+  rowClock += 10;
+  rows.request(cells[columns * 3], columns);
+  flush();
+  assert.equal(delays.get(columns * 3), 98, 'the next publication frame continues the row sequence');
+  rowClock += 1000;
+  const last = cells[cells.length - 1];
+  rows.request(last, columns);
+  rows.unmount(last);
+  assert.equal(rowTimers.size, 0, 'an unmounted row leaves no pending work');
+  rows.mount(last);
+  rows.request(last, columns);
+  flush();
+  assert.equal(delays.get(cells.length - 1), 0, 'a later partial row starts promptly');
+}

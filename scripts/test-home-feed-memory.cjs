@@ -99,7 +99,8 @@ for (const page of ['HomePage', 'LivePage', 'PgcChannelPage']) {
   const source = read(`pages/${page}.ets`);
   assert.match(source, /Scroll\(this\.[^)]*Scroller!?\)\s*\{\s*LazyColumnLayout\(\)/i,
     `${page} must forward the outer viewport through a lazy column`);
-  assert.match(source, /LazyVWaterFlowLayout\(\)\s*\{\s*LazyForEach\(this\.dataSource,/,
+  const layout = 'LazyVGridLayout';
+  assert.match(source, new RegExp(layout + String.raw`\(\)\s*\{\s*LazyForEach\(this\.dataSource,`),
     `${page} must create cards on demand within that viewport`);
   assert.doesNotMatch(source, /\bWaterFlow\(\s*(?:\{|\))/,
     `${page} must not put an independently scrolling waterfall inside the outer Scroll`);

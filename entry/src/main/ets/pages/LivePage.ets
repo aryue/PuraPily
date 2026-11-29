@@ -1,3 +1,5 @@
+import { HomeChannelReadingPosition } from '../utils/HomeChannelReadingPosition';
+import { HomeEntranceRows } from '../utils/HomeEntranceRows';
 import { HomeChannelCover } from '../components/HomeChannelCover';
 import { AppNavigation } from '../services/AppNavigation';
 import { HomeInitialLoading } from '../components/HomeInitialLoading';
@@ -20,7 +22,7 @@ import { publishHomeScrollOffset } from '../utils/HomeScrollOffset';
  * - 下拉刷新 + 上拉加载更多
  */
 import { mediaquery, display, LazyColumnLayout, LazyColumnLayoutAttribute,
-  LazyVWaterFlowLayout, LazyVWaterFlowLayoutAttribute, LengthMetrics } from '@kit.ArkUI';
+  LengthMetrics } from '@kit.ArkUI';
 import { logInfo, logWarn, logError } from '../utils/Logger';
 import { common } from '@kit.AbilityKit';
 import { preferences } from '@kit.ArkData';
@@ -48,6 +50,8 @@ interface AreaTab {
 
 @Component({ freezeWhenInactive: true })
 export struct LivePage {
+  private entranceRows: HomeEntranceRows = new HomeEntranceRows();
+  private readingPosition: HomeChannelReadingPosition = new HomeChannelReadingPosition();
   private revealedCardIds: Set<string> = new Set<string>();
   @StorageLink('pageWallpaperEnabled') pageWallpaperEnabled: boolean = false;
   @StorageLink('floatingBottomBar') floatingBottomBar: boolean = true;
@@ -72,6 +76,9 @@ export struct LivePage {
   @StorageLink('cardStyleLiveCategory') cardStyleLiveCategory: boolean = true;
   @StorageLink('livePanelCollapseSignal') @Watch('onCollapseSignal') livePanelCollapseSignal: number = 0;
   @StorageLink('da') da: boolean = false;
+
+  @State private gridColumns: number = 2;
+  @State private gridWidth: number = 360;
 
   // 数据
   @State dataSource: FirstScreenDataSource<LiveFeedRoom> = new FirstScreenDataSource<LiveFeedRoom>();
@@ -163,6 +170,7 @@ export struct LivePage {
   }
 
   aboutToDisappear() {
+    this.readingPosition.reset();
     this.landscapeListener?.off('change');
   }
 
@@ -234,6 +242,7 @@ export struct LivePage {
   private async loadLiveRooms(isRefresh: boolean): Promise<void> {
     try {
       if (isRefresh) {
+        this.readingPosition.reset();
         this.isLoading = true;
         this.pageNum = 1;
         this.roomIdSet.clear();
@@ -257,7 +266,7 @@ export struct LivePage {
       }
 
       if (isRefresh) {
-        this.dataSource.replaceForViewport(uniqueRooms, 2, this.getUIContext());
+        this.dataSource.replaceForViewport(uniqueRooms, this.gridColumns, this.getUIContext());
       } else {
         this.dataSource.addItems(uniqueRooms);
       }
@@ -295,6 +304,7 @@ export struct LivePage {
 
 
   private onScrollToTop(): void {
+    this.readingPosition.reset();
     if (!AppStorage.get<boolean>('homeFeedActive') || AppStorage.get<number>('homeChannelIndex') !== 1) return;
     if (this.scroller) {
       this.scroller.scrollTo({ xOffset: 0, yOffset: 0, animation: { duration: this.da ? 0 : 300 } });
@@ -620,17 +630,21 @@ export struct LivePage {
                 .height(300)
                 .justifyContent(FlexAlign.Center)
               } else {
-                LazyVWaterFlowLayout() {
+                LazyVGridLayout() {
                   LazyForEach(this.dataSource, (room: LiveFeedRoom, index: number) => {
                     HomeChannelCardEntrance({
                       cardKey: String(room.roomId), gridId: 'home-live-grid',
-                      channelIndex: 1, revealedCardIds: this.revealedCardIds
+                      channelIndex: 1, entranceRows: this.entranceRows, cellIndex: index, rowColumns: this.gridColumns,
+                      rowWidth: this.gridWidth - 24, columnGap: this.cardListMargin,
+                      readingPosition: this.readingPosition,
+                      revealedCardIds: this.revealedCardIds
                     }) {
                       this.LiveCard(room)
                     }
                   }, (room: LiveFeedRoom, index: number) => `${room.roomId}_${index}`)
                 }
-                .columnsTemplate({ fillType: PresetFillType.BREAKPOINT_DEFAULT })
+                .width(this.gridWidth)
+                .columnsTemplate('1fr '.repeat(this.gridColumns).trim())
                 .id('home-live-grid')
                 .columnsGap(LengthMetrics.vp(this.cardListMargin)).rowsGap(LengthMetrics.vp(this.cardListMargin))
                 .padding({
@@ -668,7 +682,12 @@ export struct LivePage {
             })
           }
           .scrollBar(BarState.Off).edgeEffect(EdgeEffect.Spring)
+          .onScrollStop(() => {
+            this.readingPosition.remember(this.getUIContext(), this.scroller,
+              homeHeaderTopInset(this.statusBarHeight, this.hideStatusBar, this.homeSearchRowHeight));
+          })
           .onWillScroll((_, yOffset: number, _state: ScrollState, source: ScrollSource) => {
+            this.readingPosition.onScroll(source);
             if (!AppStorage.get<boolean>('homeFeedActive') || yOffset === 0 || AppStorage.get<number>('homeChannelIndex') !== 1) return;
             const absoluteOffset = this.scroller.currentOffset().yOffset;
             publishHomeScrollOffset(absoluteOffset);
@@ -695,6 +714,18 @@ export struct LivePage {
 
     }
   .align(Alignment.Top)
+  .onSizeChange((_old: SizeOptions, size: SizeOptions) => {
+    const width = Number(size.width);
+    if (!(width > 0) || width === this.gridWidth) return;
+    const columns = width >= 840 ? 5 : width >= 600 ? 3 : 2;
+    if (AppStorage.get<number>('homeChannelIndex') === 1 && AppStorage.get<boolean>('homeFeedActive')) {
+      this.readingPosition.resize(this.getUIContext(), this.scroller,
+        homeHeaderTopInset(this.statusBarHeight, this.hideStatusBar, this.homeSearchRowHeight), columns,
+        (width - 24 - (columns - 1) * this.cardListMargin) / columns, this.cardListMargin);
+    }
+    this.gridWidth = width;
+    this.gridColumns = columns;
+  })
   .width('100%')
   .height('100%')
   .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.BOTTOM])

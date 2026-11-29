@@ -8,19 +8,19 @@ const source = fs.readFileSync(file, 'utf8');
 const ast = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true);
 const page = ast.statements.find(n => ts.isClassDeclaration(n) && n.name.text === 'HomePage');
 const frame = ast.statements.find(n => ts.isClassDeclaration(n) && n.name.text === 'HomeLayoutFrameCallback');
-const names = ['rememberHomeAnchor', 'beginHomeRelayout', 'finishHomeRelayout', 'afterHomeLayout',
-  'updateHomeViewport', 'columnPreferenceKey', 'maximumColumns', 'loadColumnCountForOrientation'];
+const names = ['rememberHomeAnchor', 'cancelHomeSettle', 'beginHomeRelayout', 'finishHomeRelayout', 'afterHomeLayout',
+  'updateHomeViewport', 'cardWidthVp', 'columnPreferenceKey', 'maximumColumns', 'loadColumnCountForOrientation'];
 const members = names.map(name => {
   const member = page.members.find(n => ts.isMethodDeclaration(n) && n.name.getText(ast) === name);
   assert.ok(member, `${name} must survive CompileArkTS`);
   return member.getText(ast);
 });
-let prefGet = async (_key, fallback) => fallback;
+let loadPreferences = async () => ({ getSync: (_key, fallback) => fallback });
 const flush = () => new Promise(resolve => setImmediate(resolve));
-const ctx = { exports: {}, FrameCallback: class {}, logInfo() {}, logError() {},
+const ctx = { exports: {}, FrameCallback: class {}, logInfo() {}, logError() {}, clearTimeout, setTimeout,
   ScrollSource: { DRAG: 1, FLING: 2, OTHER_USER_INPUT: 3, SCROLL_BAR: 4, SCROLL_BAR_FLING: 5, SCROLLER: 6 },
   AppStorage: { get: () => false, set() {} },
-  preferences: { getPreferences: async () => ({ get: (...args) => prefGet(...args) }) } };
+  preferences: { getPreferences: () => loadPreferences() } };
 vm.runInNewContext(ts.transpileModule(`${frame.getText(ast)}\nexport class Subject {${members.join('\n')}}`, {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 }
 }).outputText, ctx);
@@ -59,6 +59,7 @@ function subject() {
     }),
     externalScroller: {
       currentOffset: () => ({ yOffset: offset }),
+      scrollBy: (_x, y) => { movements.push(y); offset += y; },
       scrollTo: ({ yOffset }) => { movements.push(yOffset - offset); offset = yOffset; }
     }
   });
@@ -138,6 +139,24 @@ function subject() {
   assert.equal(restoreCalls, 2, 'retry a target clamped by the temporary resized WaterFlow extent');
   assert.equal(extent.p.homeLayoutPending, false);
 
+  const settling = subject();
+  settling.p.sidePadding = 6;
+  settling.p.cardListMargin = 6;
+  settling.p.dataSource = { getData: () => ({ id: 9 }) };
+  const anchor = settling.p.getUIContext().getFrameNodeById('home-recommend-card-9');
+  anchor.getMeasuredSize = () => ({ width: settling.p.cardWidthVp() * 2, height: 400 });
+  let contentY = 618;
+  anchor.getPositionToParent = () => ({ y: contentY });
+  anchor.getPositionToWindow = () => ({ y: contentY - settling.p.externalScroller.currentOffset().yOffset });
+  settling.p.rememberHomeAnchor();
+  settling.p.finishHomeRelayout(settling.p.beginHomeRelayout());
+  settling.frames.shift().onIdle(1);
+  contentY -= 16;
+  for (let i = 0; settling.frames.length && i < 20; i++) settling.frames.shift().onIdle(1);
+  assert.equal(anchor.getPositionToWindow().y, settling.p.homeAnchorTop + 88,
+    'a lazy row measured again after the scroll must return to its original screen position');
+  assert.equal(settling.p.homeLayoutPending, false);
+
   const events = subject(), handlers = ctx.exports.handlers.call(events.p);
   const appStorage = ctx.AppStorage;
   const publishedOffsets = [];
@@ -187,16 +206,15 @@ function subject() {
   // Same preference key, different viewport widths. Complete the newest read first.
   const racing = subject(), reads = [];
   racing.p.rememberHomeAnchor();
-  prefGet = (key, fallback) => new Promise(resolve => reads.push({ key, fallback, resolve }));
+  loadPreferences = () => new Promise(resolve => reads.push(value => resolve({ getSync: () => value })));
   racing.p.updateHomeViewport(1000, 673);
   await flush();
   racing.p.updateHomeViewport(1200, 673);
   await flush();
   assert.equal(reads.length, 2);
-  assert.equal(reads[0].key, reads[1].key);
-  reads[1].resolve(5);
+  reads[1](5);
   await flush();
-  reads[0].resolve(3);
+  reads[0](3);
   await flush();
   assert.equal(racing.p.columnCount, 5, 'late same-key preference read cannot overwrite current columns');
   assert.equal(racing.p.isLandscape, true);
@@ -207,19 +225,53 @@ function subject() {
   racing.p.updateHomeViewport(1200, 673);
   await Promise.resolve();
   assert.equal(reads.length, count, 'duplicate size notifications do not start another layout');
+  racing.p.columnPreferences = { getSync: () => 3 };
+  racing.p.updateHomeViewport(1000, 673);
+  assert.equal(racing.p.columnCount, 3, 'apply cached column preference in the same update as the new width');
+  assert.equal(reads.length, count);
 
   // Portrait -> landscape -> portrait while the landscape preference is still pending.
   const reverse = subject(), turns = [];
   reverse.p.rememberHomeAnchor();
-  prefGet = key => new Promise(resolve => turns.push({ key, resolve }));
+  loadPreferences = () => new Promise(resolve => turns.push(value => resolve({ getSync: () => value })));
   reverse.p.updateHomeViewport(1077, 673); await flush();
   reverse.p.updateHomeViewport(673, 1077); await flush();
-  turns[1].resolve(3); await flush();
-  turns[0].resolve(5); await flush();
+  turns[1](3); await flush();
+  turns[0](5); await flush();
   assert.equal(reverse.p.columnCount, 3);
   assert.equal(reverse.p.isLandscape, false);
   assert.equal(reverse.p.carouselVisible, true);
   reverse.frames.forEach(f => { f.onIdle(1); f.onIdle(1); });
   assert.equal(reverse.movements.length, 1, 'rapid reversal restores once and ignores the old direction');
+  const channelSource = fs.readFileSync(file.replace('pages/HomePage.ts', 'utils/HomeChannelReadingPosition.ts'), 'utf8');
+  const channelContext = { exports: {}, ScrollSource: ctx.ScrollSource, setTimeout, clearTimeout,
+    require: () => ({ PlaybackViewportFrameCallback: class { constructor(callback) { this.onFrame = callback; } } }) };
+  vm.runInNewContext(ts.transpileModule(channelSource, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 }
+  }).outputText, channelContext);
+  const position = new channelContext.exports.HomeChannelReadingPosition();
+  let scrollY = 500, cellWidth = 120, neighborContentY = 640;
+  const callbacks = [], nodes = new Map();
+  const channelUi = { px2vp: px => px / 2, getFrameNodeById: id => nodes.get(id),
+    postFrameCallback: callback => callbacks.push(callback) };
+  const scroller = { currentOffset: () => ({ yOffset: scrollY }), scrollBy: (_x, dy) => { scrollY += dy; } };
+  const node = { getPositionToWindow: () => ({ y: neighborContentY - scrollY }),
+    getMeasuredSize: () => ({ width: cellWidth * 2, height: 220 }) };
+  position.mount('original', () => 9); nodes.set('original', node);
+  position.mount('cached', () => -1);
+  nodes.set('cached', { ...node, getPositionToWindow: () => ({ y: 80 }) });
+  position.remember(channelUi, scroller, 80);
+  position.unmount('original'); nodes.delete('original');
+  position.mount('neighbor', () => 15); nodes.set('neighbor', node);
+  position.resize(channelUi, scroller, 80, 3, 200, 10);
+  callbacks.shift().onFrame();
+  assert.equal(scrollY, 500, 'ignore nodes still measured at the old width');
+  cellWidth = 200; neighborContentY = 900;
+  callbacks.shift().onFrame();
+  assert.equal(scrollY, 520, 'recover an unmounted anchor using the measured pitch of its neighboring rows');
+  position.onScroll(ctx.ScrollSource.DRAG);
+  neighborContentY += 100;
+  while (callbacks.length) callbacks.shift().onFrame();
+  assert.equal(scrollY, 520, 'user drag cancels pending channel scroll corrections');
   console.log('PASS: compiled home rotation anchor, density, header insets, stale frames, exit, top boundary and preference races.');
 })().catch(error => { console.error(error); process.exitCode = 1; });

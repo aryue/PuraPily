@@ -1,3 +1,5 @@
+import { HomeChannelReadingPosition } from '../utils/HomeChannelReadingPosition';
+import { HomeEntranceRows } from '../utils/HomeEntranceRows';
 import { resizeImageUrl } from '../utils/ImageUrl';
 import { HomeInitialLoading } from '../components/HomeInitialLoading';
 import { HomeChannelCardEntrance } from '../components/HomeChannelCardEntrance';
@@ -24,6 +26,8 @@ import { PlaybackViewportFrameCallback } from '../utils/PlaybackViewportFrameCal
 
 @Component({ freezeWhenInactive: true })
 export struct DiscoverPage {
+  private entranceRows: HomeEntranceRows = new HomeEntranceRows();
+  private readingPosition: HomeChannelReadingPosition = new HomeChannelReadingPosition();
   private revealedCardIds: Set<string> = new Set<string>();
   @StorageLink('pageWallpaperEnabled') pageWallpaperEnabled: boolean = false;
   // ★ 由父组件传入，供 Scroll 组件和 HdsNavigation.bindToScrollable 使用
@@ -120,6 +124,7 @@ export struct DiscoverPage {
   }
 
   aboutToDisappear() {
+    this.readingPosition.reset();
     this.playbackListPrefetch.pause();
     // 移除媒体查询监听
     if (this.landscapeListener) {
@@ -162,6 +167,7 @@ export struct DiscoverPage {
   }
 
   private onScrollToTop() {
+    this.readingPosition.reset();
     if (!AppStorage.get<boolean>('homeFeedActive') || AppStorage.get<number>('homeChannelIndex') !== 3) return;
     if (this.externalScroller) {
       this.externalScroller.scrollToIndex(0, !this.da, ScrollAlign.START);
@@ -234,6 +240,7 @@ export struct DiscoverPage {
 
   private async loadData(refresh: boolean = false) {
     if (refresh) {
+      this.readingPosition.reset();
       this.pageNum = 1;
       this.hasMore = true;
       this.isLoading = true;
@@ -492,7 +499,10 @@ export struct DiscoverPage {
             ListItem() {
               HomeChannelCardEntrance({
                 cardKey: item.id, gridId: 'home-popular-grid',
-                channelIndex: 3, revealedCardIds: this.revealedCardIds
+                channelIndex: 3, entranceRows: this.entranceRows, cellIndex: index, rowColumns: this.columnCount,
+                rowWidth: this.contentWidth - 24, columnGap: this.cardListMargin,
+                readingPosition: this.readingPosition,
+                revealedCardIds: this.revealedCardIds
               }) {
                 this.VideoCard(item)
               }
@@ -512,10 +522,15 @@ export struct DiscoverPage {
       .id('home-popular-grid')
       .contentStartOffset(homeHeaderTopInset(this.statusBarHeight, this.hideStatusBar, this.homeSearchRowHeight))
       .padding({ left: 12, right: 12 })
-      .width('100%').height('100%')
+      .width(this.contentWidth).height('100%')
       .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.BOTTOM])
       .scrollBar(BarState.Off).edgeEffect(EdgeEffect.Spring)
+      .onScrollStop(() => {
+        this.readingPosition.remember(this.getUIContext(), this.externalScroller,
+          homeHeaderTopInset(this.statusBarHeight, this.hideStatusBar, this.homeSearchRowHeight));
+      })
       .onWillScroll((yOffset: number, _state: ScrollState, source: ScrollSource) => {
+        this.readingPosition.onScroll(source);
         if (!AppStorage.get<boolean>('homeFeedActive') || yOffset === 0 || AppStorage.get<number>('homeChannelIndex') !== 3) return;
         this.playbackListPrefetch.noteHomeScroll();
         const hidden = this.barScrollTracker.update(yOffset, source);
@@ -538,8 +553,16 @@ export struct DiscoverPage {
     .width('100%')
     .height('100%')
     .onSizeChange((_old: SizeOptions, size: SizeOptions) => {
-      this.contentWidth = Number(size.width);
-      this.columnCount = this.contentWidth >= 600 ? 2 : 1;
+      const width = Number(size.width);
+      if (!(width > 0) || width === this.contentWidth) return;
+      const columns = width >= 600 ? 2 : 1;
+      if (AppStorage.get<number>('homeChannelIndex') === 3 && AppStorage.get<boolean>('homeFeedActive')) {
+        this.readingPosition.resize(this.getUIContext(), this.externalScroller,
+          homeHeaderTopInset(this.statusBarHeight, this.hideStatusBar, this.homeSearchRowHeight), columns,
+          (width - 24 - (columns - 1) * this.cardListMargin) / columns, 0);
+      }
+      this.contentWidth = width;
+      this.columnCount = columns;
     })
     .backgroundColor(this.pageWallpaperEnabled ? Color.Transparent : pageBackgroundColor(this.isDarkMode))
     .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])

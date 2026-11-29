@@ -1,3 +1,5 @@
+import { HomeChannelReadingPosition } from '../utils/HomeChannelReadingPosition';
+import { HomeEntranceRows } from '../utils/HomeEntranceRows';
 import { resizeImageUrl } from '../utils/ImageUrl';
 import { AppNavigation } from '../services/AppNavigation';
 import { HomeInitialLoading } from '../components/HomeInitialLoading';
@@ -28,6 +30,8 @@ class RegionContentState {
 /** 首页分区：完整左侧列表，右侧展示对应的视频或节目索引。 */
 @Component
 export struct RegionChannelPage {
+  private entranceRows: HomeEntranceRows[] = [new HomeEntranceRows(), new HomeEntranceRows()];
+  private readingPositions: HomeChannelReadingPosition[] = [new HomeChannelReadingPosition(), new HomeChannelReadingPosition()];
   private revealedCardIds: Set<string> = new Set<string>();
   @StorageLink('pageWallpaperEnabled') pageWallpaperEnabled: boolean = false;
   @StorageLink('isDarkMode') isDarkMode: boolean = true;
@@ -76,7 +80,11 @@ export struct RegionChannelPage {
   private barScrollTracker: HomeBarScrollTracker = new HomeBarScrollTracker(20);
 
   aboutToAppear(): void { this.disposed = false; void this.loadRanking(true, true); }
-  aboutToDisappear(): void { this.disposed = true; this.generation++; }
+  aboutToDisappear(): void {
+    this.disposed = true;
+    this.generation++;
+    this.readingPositions.forEach((position: HomeChannelReadingPosition) => position.reset());
+  }
   private isActive(): boolean {
     return (AppStorage.get<boolean>('homeFeedActive') ?? false) && AppStorage.get<number>('homeChannelIndex') === 0;
   }
@@ -90,6 +98,7 @@ export struct RegionChannelPage {
   }
   private onRefreshFlagChange(): void { if (this.isActive()) void this.loadRanking(true); }
   private onScrollToTop(): void {
+    this.readingPositions[this.activePane].reset();
     if (this.isActive()) this.currentScroller().scrollToIndex(0, true, ScrollAlign.START);
   }
 
@@ -164,6 +173,7 @@ export struct RegionChannelPage {
   }
 
   private async loadRanking(refresh: boolean, initial: boolean = false): Promise<void> {
+    if (refresh) this.readingPositions[this.activePane].reset();
     if (!refresh && (!this.hasMore || this.isLoading || this.loadingMore)) return;
     const state = this.regionState(this.selectedRid);
     if (initial && state.loaded) { this.restoreRegion(state); return; }
@@ -224,6 +234,7 @@ export struct RegionChannelPage {
   }
 
   private async onRegionSelect(rid: number): Promise<void> {
+    this.readingPositions.forEach((position: HomeChannelReadingPosition) => position.reset());
     if (this.transitionActive) { this.queuedRid = rid; return; }
     if (rid === this.selectedRid) return;
     const from = REGION_TABS.findIndex(tab => tab.rid === this.selectedRid);
@@ -329,11 +340,14 @@ export struct RegionChannelPage {
             }.width('100%').height(220).justifyContent(FlexAlign.Center)
           }
         }
-        LazyForEach(this.paneDataSources[pane], (item: RecommendItem) => {
+        LazyForEach(this.paneDataSources[pane], (item: RecommendItem, index: number) => {
           ListItem() {
             HomeChannelCardEntrance({
               cardKey: `${this.paneRids[pane]}:${item.id}`, gridId: `home-region-grid-${pane}`,
-              channelIndex: 0, paneActive: pane === this.activePane, revealedCardIds: this.revealedCardIds
+              channelIndex: 0, paneActive: pane === this.activePane, entranceRows: this.entranceRows[pane], cellIndex: index, rowColumns: this.contentColumns(),
+              rowWidth: this.contentWidth - 16, columnGap: this.cardListMargin,
+              readingPosition: this.readingPositions[pane],
+              revealedCardIds: this.revealedCardIds
             }) {
               VideoListItem({ title: item.title, cover: resizeImageUrl(item.coverUrl, 640), homeChannel: 0, duration: item.duration, owner: item.ownerName,
                 showDivider: false,
@@ -346,7 +360,7 @@ export struct RegionChannelPage {
           }.width(this.contentItemWidth())
         }, (item: RecommendItem) => `${this.paneRids[pane]}:${item.id}`)
         if (pane === this.activePane && this.loadingMore) { ListItem() { LoadingProgress().width(24).height(32).color(this.customThemeColor) } }
-      }.width('100%').height('100%').scrollBar(BarState.Off).cachedCount(8)
+      }.width(this.contentWidth).height('100%').scrollBar(BarState.Off).cachedCount(8)
       .lanes(this.paneCounts[pane] > 0 ? this.contentColumns() : 1, this.cardListMargin)
       .id(`home-region-grid-${pane}`)
       .padding({ left: 8, right: 8 })
@@ -363,7 +377,12 @@ export struct RegionChannelPage {
         if (state.offset !== offset) state.offset = offset;
         publishHomeScrollOffset(offset);
       })
+      .onScrollStop(() => {
+        this.readingPositions[pane].remember(this.getUIContext(), this.paneScrollers[pane],
+          homeHeaderTopInset(this.statusBarHeight, this.hideStatusBar, this.homeSearchRowHeight));
+      })
       .onWillScroll((yOffset: number, _state: ScrollState, source: ScrollSource) => {
+        this.readingPositions[pane].onScroll(source);
         if (pane !== this.activePane || !this.isActive() || yOffset === 0) return;
         if (this.transitionActive) return;
         const hidden = this.barScrollTracker.update(yOffset, source);
@@ -389,7 +408,17 @@ export struct RegionChannelPage {
           .hitTestBehavior(this.activePane === 1 && !this.transitionActive ? HitTestMode.Default : HitTestMode.None)
           .accessibilityLevel(this.activePane === 1 && !this.transitionActive ? 'auto' : 'no-hide-descendants')
       }.width('100%').height('100%').clip(true)
-      .onAreaChange((_old, area) => { this.contentWidth = Number(area.width); })
+      .onAreaChange((_old, area) => {
+        const width = Number(area.width);
+        if (!(width > 0) || width === this.contentWidth) return;
+        const columns = width >= 560 ? 2 : 1;
+        if (AppStorage.get<number>('homeChannelIndex') === 0 && AppStorage.get<boolean>('homeFeedActive')) {
+          this.readingPositions[this.activePane].resize(this.getUIContext(), this.currentScroller(),
+            homeHeaderTopInset(this.statusBarHeight, this.hideStatusBar, this.homeSearchRowHeight), columns,
+            (width - 16 - (columns - 1) * this.cardListMargin) / columns, 0);
+        }
+        this.contentWidth = width;
+      })
       }.layoutWeight(1).height('100%')
       .onStateChange((state: RefreshStatus) => { this.refreshReady = state === RefreshStatus.OverDrag; })
       .onRefreshing(() => {

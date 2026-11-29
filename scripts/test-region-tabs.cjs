@@ -54,6 +54,7 @@ async function main() {
   const scroller = () => ({ currentOffset: () => ({ yOffset: 120 }), scrollTo(args) { p.lastOffset = args.yOffset; } });
   Object.assign(p, { generation: 0, selectedRid: 0, ids: new Set(), regionStates: new Map(), page: 1, itemCount: 0,
     activePane: 0, paneRids: [0,0], paneCounts: [0,0], paneLoaded: [false,false],
+    readingPositions: [{ reset() {} }, { reset() {} }],
     paneDataSources: [source(), source()], paneScrollers: [scroller(), scroller()],
     paneItemSets: [[], []],
     waitForPaneLayout: async () => {},
