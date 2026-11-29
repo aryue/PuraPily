@@ -6,6 +6,7 @@ const ts = require('D:/Program Files/Huawei/DevEco Studio/sdk/default/openharmon
 const compiled = 'entry/build/default/cache/default/default@CompileArkTS/esmodule/debug/entry/src/main/ets/';
 const timers = new Map();
 let nextTimer = 1;
+let returnScrollChannel = -1;
 function setTimer(callback, delay) {
   assert.ok(delay === 750 || delay === 520 || delay === 16, `unexpected entrance timer ${delay}`);
   const id = nextTimer++;
@@ -36,6 +37,7 @@ function loadCard(componentName, methodNames) {
     compilerOptions: { target: ts.ScriptTarget.ES2020 }
   }).outputText;
   const Card = vm.runInNewContext(output, {
+    AppNavigation: { isChannelReturnScrolling: channel => channel === returnScrollChannel },
     Curve: { EaseOut: 0 }, setTimeout: setTimer, clearTimeout: id => timers.delete(id)
   });
   return { source, Card };
@@ -174,6 +176,27 @@ const settledChannel = Object.assign(new ChannelCard(), {
   entranceCompletionTimer: -1, entranceSettleTimer: -1, entranceRevision: 0,
   revealedCardIds: new Set(), entranceLayer: true
 });
+for (const channel of [0, 1, 3, 4, 5]) {
+  returnScrollChannel = channel;
+  const returningCard = Object.assign(new ChannelCard(), {
+    ...settledChannel, channelIndex: channel, activeChannel: channel,
+    cardKey: 'new-card', entranceLayer: false, revealedCardIds: new Set()
+  });
+  returningCard.startReveal(0);
+  assert.equal(returningCard.entranceScale, 1);
+  assert.equal(returningCard.entranceLayer, false);
+  assert.ok(returningCard.revealedCardIds.has(returningCard.cardKey));
+}
+returnScrollChannel = 2;
+const returningRecommendation = Object.assign(new Card(), {
+  ...settledCard, item: { id: 'new-recommendation' }, entranceScale: 0.2,
+  revealedCardIds: new Set(), onCardClick: item => opened.push(item.id)
+});
+returningRecommendation.openCard();
+assert.equal(returningRecommendation.entranceScale, 1);
+assert.ok(returningRecommendation.revealedCardIds.has('new-recommendation'));
+assert.equal(opened.at(-1), 'new-recommendation');
+returnScrollChannel = -1;
 settledChannel.settleEntrance();
 assert.equal(settledChannel.entranceScale, 1.0001, 'channel cards also invalidate a frozen tween target');
 assert.equal(settledChannel.entranceLayer, false);

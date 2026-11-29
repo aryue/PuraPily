@@ -43,6 +43,8 @@ export struct VideoListItem {
   @Prop title: string = '';
   @Prop cover: string = '';
   @Prop homeChannel: number = -1;
+  @Prop coverElementId: string = '';
+  @StorageProp('homeMorphFlyingCard') flyingCard: string = '';
   @StorageProp('homeArtworkMask') artworkMask: number = 63;
   @Prop duration: number = 0;
   @Prop owner: string = '';
@@ -145,6 +147,8 @@ export struct VideoListItem {
                 // .backgroundColor('#66000000').borderRadius(2).margin(4)
             }
           }.width(this.coverWidth()).height(this.rowHeight()).flexShrink(0)
+            .id(this.coverElementId)
+            .visibility(this.coverElementId && this.flyingCard === this.coverElementId ? Visibility.Hidden : Visibility.Visible)
             .borderRadius(this.radius).clip(true).backgroundColor(this.isDarkMode ? '#242628' : '#E3E5E7')
           Column() {
             Text(this.title).fontSize(16).maxFontScale(1).lineHeight(21).maxLines(2).flexShrink(0)

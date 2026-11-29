@@ -162,8 +162,8 @@ const pgcStart = pgcSource.indexOf('onScrollToTop()');
 const pgcEnd = pgcSource.indexOf('\n    private ', pgcStart + 1);
 assert.ok(pgcSource.slice(pgcStart, pgcEnd).includes('this.channelIndex'),
   'PgcChannelPage must only return its own season channel to top');
-assert.ok(pgcSource.slice(pgcStart, pgcEnd).includes('scrollTo({ xOffset: 0, yOffset: 0'),
-  'PgcChannelPage uses a Scroll and must return its padding origin to zero');
+assert.ok(pgcSource.slice(pgcStart, pgcEnd).includes('scrollToIndex(0, !this.da, ScrollAlign.START)'),
+  'return to the first group with the list header clearance visible');
 
 const regionSource = fs.readFileSync(`${cache}/pages/RegionChannelPage.ts`, 'utf8');
 const regionStart = regionSource.indexOf('onScrollToTop()');

@@ -21,6 +21,7 @@ const flush = () => new Promise(resolve => setImmediate(resolve));
 const ctx = { exports: {}, FrameCallback: class {}, logInfo() {}, logError() {}, clearTimeout, setTimeout,
   ScrollSource: { DRAG: 1, FLING: 2, OTHER_USER_INPUT: 3, SCROLL_BAR: 4, SCROLL_BAR_FLING: 5, SCROLLER: 6 },
   AppStorage: { get: () => false, set() {} },
+  AppNavigation: { setChannelScrolling(channel, scrolling) { assert.equal(channel, 2); return scrolling; } },
   preferences: { getPreferences: () => loadPreferences() } };
 vm.runInNewContext(ts.transpileModule(`${frame.getText(ast)}\nexport class Subject {${members.join('\n')}}`, {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 }

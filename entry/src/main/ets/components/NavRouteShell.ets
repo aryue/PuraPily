@@ -37,6 +37,7 @@ export struct NavRouteShell {
   routeName: string = '';
   routeParam: Object | null = null;
   private host: NavPageHost = new NavPageHost();
+  @State private playerRemoved: boolean = false;
 
   aboutToDisappear(): void {
     AppNavigation.unregisterHost(this.host);
@@ -103,10 +104,13 @@ export struct NavRouteShell {
         navParams: this.routeParam as Record<string, Object> | null
       })
     } else if (this.routeName === 'VideoPlayerPage') {
-      VideoPlayerPage({
-        navHost: this.host,
-        navParams: this.routeParam as Record<string, Object> | null
-      })
+      if (!this.playerRemoved) {
+        VideoPlayerPage({
+          navHost: this.host,
+          navParams: this.routeParam as Record<string, Object> | null,
+          removeCoveredPlayer: () => { this.playerRemoved = true; }
+        })
+      }
     } else if (this.routeName === 'WatchHistoryPage') {
       WatchHistoryPage({ navHost: this.host })
     } else if (this.routeName === 'WhisperDetailPage') {

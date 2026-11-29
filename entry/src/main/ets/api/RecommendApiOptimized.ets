@@ -10,7 +10,7 @@
  * - 签名方式: appkey + appsec MD5（非 WBI）
  * - 返回内容和官方 App 完全一致（含竖屏视频/Story）
  */
-import { http } from '@kit.NetworkKit';
+import { getFeed } from './FeedHttp';
 import { logInfo, logWarn, logError, errMsg } from '../utils/Logger';
 import { RecommendItem } from '../model/RecommendItem';
 import { WbiSign, AppSign } from '../utils/SignUtils';
@@ -237,15 +237,7 @@ export async function getRecommendVideosOptimized(
     };
 
     // ⭐ 5. 发起请求
-    const httpRequest = http.createHttp();
-    const response = await httpRequest.request(url, {
-      method: http.RequestMethod.GET,
-      header: headers,
-      connectTimeout: 10000,
-      readTimeout: 15000
-    });
-
-    httpRequest.destroy();
+    const response = await getFeed(url, headers, 15000);
 
     if (response.responseCode !== 200) {
       logWarn(`[App推荐] HTTP错误: ${response.responseCode}`);

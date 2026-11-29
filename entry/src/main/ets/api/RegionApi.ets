@@ -8,7 +8,7 @@
  * 数据源：/x/web-interface/ranking/v2?rid=X（无需登录）
  * 分区列表为 B 站主分区硬编码（rid 稳定不变）
  */
-import { http } from '@kit.NetworkKit';
+import { getFeed } from './FeedHttp';
 import { logInfo, logWarn, logError } from '../utils/Logger';
 import { RecommendItem } from '../model/RecommendItem';
 import { fetchPgcSeasonsByParams } from './PgcApi';
@@ -91,17 +91,11 @@ function getHeaders(): Record<string, string> {
  * @param rid 分区 id（0=全站，其余见 REGION_TABS）
  */
 export async function fetchRegionRanking(rid: number = 0): Promise<RecommendItem[]> {
-  const httpRequest = http.createHttp();
   try {
     const url = `${WEB_BASE}/x/web-interface/ranking/v2?rid=${rid}&type=all`;
     logInfo(`[RegionApi] 请求分区排行: rid=${rid}`);
 
-    const response = await httpRequest.request(url, {
-      method: http.RequestMethod.GET,
-      header: getHeaders(),
-      connectTimeout: 10000,
-      readTimeout: 10000
-    });
+    const response = await getFeed(url, getHeaders());
 
     if (response.responseCode !== 200) {
       logWarn(`[RegionApi] HTTP ${response.responseCode}`);
@@ -149,7 +143,5 @@ export async function fetchRegionRanking(rid: number = 0): Promise<RecommendItem
   } catch (err) {
     logError(`[RegionApi] 异常: ${err}`);
     return [];
-  } finally {
-    httpRequest.destroy();
   }
 }

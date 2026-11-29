@@ -65,11 +65,17 @@ const drain = () => new Promise(resolve => setImmediate(resolve));
   phone.handlePinch(.8); assert.equal(phone.columnCount, 3, 'carousel landscape pinch adds a column');
   phone.handlePinch(.8); assert.equal(phone.columnCount, 3, 'carousel landscape upper bound');
 
-  const pgc = load('pages/PgcChannelPage', ['gridColumns']);
+  const pgc = load('pages/PgcChannelPage', ['gridColumns', 'posterUrl']);
   pgc.cardListMargin = 6;
   for (const [width, expected] of [[360, 3], [673, 4], [1077, 7]]) {
     pgc.gridWidth = width;
     assert.equal(pgc.gridColumns(), expected);
+  }
+  pgc.gridWidth = 440;
+  context.resizeImageUrl = (_url, width) => width;
+  for (const [density, pixels] of [[1, 192], [3, 384], [6, 640]]) {
+    pgc.getUIContext = () => ({ vp2px: value => value * density });
+    assert.equal(pgc.posterUrl({ cover: 'poster' }), pixels);
   }
   const region = load('pages/RegionChannelPage', ['contentColumns', 'contentItemWidth']);
   region.cardListMargin = 16;

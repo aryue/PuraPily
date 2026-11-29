@@ -62,9 +62,96 @@ const nav = read('entry/src/main/ets/services/AppNavigation.ets');
 assert.ok(!/@ohos\.router/.test(nav), 'AppNavigation must be stack-only');
 assert.match(nav, /pushPathByName\(/, 'push must go through NavPathStack');
 assert.match(nav, /replacePathByName\(/, 'replace must go through NavPathStack');
-assert.match(nav, /this\.stack\.pop\(true\)/, 'back must pop the navigation stack');
-assert.match(nav, /this\.stack\.clear\(true\)/, 'back to Index must clear the stack');
-assert.match(nav, /requestPopHold\(\)/, 'player returns must be able to hold the exiting destination');
+assert.match(nav, /const animated = options\?\.animated \?\? true;/, 'ordinary back keeps the system transition');
+assert.match(nav, /this\.stack\.pop\(animated\)/, 'back must honor the selected transition');
+assert.match(nav, /this\.stack\.clear\(animated\)/, 'back to Index must honor the selected transition');
+assert.match(nav, /requestPopHold\(scrollChannel: number = -1, leavePlayer/, 'player returns must be able to hold the exiting destination');
+// Execute the production hold/settle methods against an owned navigation proxy.
+const timers = new Map();
+let nextTimer = 0;
+const hold = { popTouches: new Set(), popIdleTimer: -1 };
+const touchTypes = { Down: 0, Move: 1, Up: 2, Cancel: 3 };
+for (const [method, args] of [
+  ['requestPopHold', ['scrollChannel = -1', 'leavePlayer']], ['settlePopCover', ['retirePlayer']],
+  ['setChannelScrolling', ['channel', 'scrolling']], ['isChannelReturnScrolling', ['channel']],
+  ['finishPopHold', []], ['resetPopHold', []],
+  ['cancelPopIdle', []], ['schedulePopIdle', []], ['onChannelTouch', ['channel', 'event']]
+]) {
+  const body = nav.match(new RegExp('  (?:private )?' + method + '\\([^\n]*?\\): (?:void|boolean) \\{([\\s\\S]*?)\\n  \\}'))[1];
+  const make = new Function('setTimeout', 'clearTimeout', 'TouchType', `return function(${args.join(',')}){${body}}`);
+  hold[method] = make(fn => { timers.set(++nextTimer, fn); return nextTimer; }, id => timers.delete(id), touchTypes);
+}
+function idle() {
+  assert.equal(timers.size, 1);
+  const [id, fn] = timers.entries().next().value;
+  timers.delete(id);
+  fn();
+}
+let releases = 0;
+for (const channel of [0, 2, 3, 4, 5]) {
+  const before = releases;
+  hold.requestPopHold(channel);
+  hold.popProxy = { finishTransition() { releases++; } };
+  assert.equal(hold.setChannelScrolling(channel === 4 ? 5 : 4, true), false);
+  assert.equal(hold.setChannelScrolling(channel, true), true);
+  assert.equal(hold.isChannelReturnScrolling(channel), true);
+  assert.equal(hold.isChannelReturnScrolling(channel === 4 ? 5 : 4), false);
+  let removed;
+  assert.equal(hold.settlePopCover(done => { removed = done; }), true);
+  hold.setChannelScrolling(channel === 4 ? 5 : 4, false);
+  assert.equal(timers.size, 0, 'another tab cannot release a scrolling return');
+  hold.setChannelScrolling(channel, false);
+  assert.equal(hold.isChannelReturnScrolling(channel), false);
+  hold.setChannelScrolling(channel, false);
+  assert.equal(releases, before, 'stop must not synchronously dispose either tree');
+  const touch = (type, id) => hold.onChannelTouch(channel, { type, changedTouches: [{ id }] });
+  touch(touchTypes.Down, 0);
+  touch(touchTypes.Down, 1);
+  touch(touchTypes.Up, 0);
+  assert.equal(timers.size, 0, 'one finger is still down');
+  touch(touchTypes.Up, 1);
+  hold.setChannelScrolling(channel, true);
+  assert.equal(timers.size, 0, 'the next fling cancels pending destruction');
+  hold.setChannelScrolling(channel, false);
+  idle();
+  assert.equal(typeof removed, 'function');
+  assert.equal(timers.size, 0, 'wait for the actual disappearance of the player');
+  removed();
+  touch(touchTypes.Down, 0);
+  assert.equal(timers.size, 0, 'new input can also interrupt navigation cleanup');
+  touch(touchTypes.Cancel, 0);
+  idle();
+  removed();
+  assert.equal(timers.size, 0, 'late lifecycle notification from the old route is harmless');
+  assert.equal(releases, before + 1, 'exactly one release after both quiet periods');
+}
+hold.requestPopHold(1);
+hold.popProxy = { finishTransition() { releases++; } };
+hold.setChannelScrolling(1, true);
+assert.equal(hold.settlePopCover(), true);
+assert.equal(timers.size, 0, 'live teardown must also wait for the fling');
+hold.setChannelScrolling(1, false);
+idle();
+assert.equal(releases, 6);
+hold.requestPopHold();
+hold.popProxy = { finishTransition() { releases++; } };
+assert.equal(hold.setChannelScrolling(4, true), false);
+assert.equal(hold.settlePopCover(), false);
+assert.equal(releases, 7, 'ordinary returns finish with the animation');
+hold.requestPopHold(4);
+hold.popProxy = { finishTransition() { releases++; } };
+let oldRemoval;
+assert.equal(hold.settlePopCover(done => { oldRemoval = done; }), true);
+idle();
+hold.finishPopHold(); // A new route is pushed before the old subtree reports disappearance.
+hold.requestPopHold(5);
+hold.popProxy = { finishTransition() { releases++; } };
+oldRemoval();
+assert.equal(timers.size, 0);
+assert.equal(releases, 8, 'a late callback cannot finish a newer transition');
+assert.equal(hold.settlePopCover(), true);
+hold.finishPopHold();
+assert.equal(timers.size, 0, 'explicit navigation cancels the pending timeout');
 assert.match(nav, /finishTransition\(\)/, 'held player returns must finish the navigation transition');
 assert.match(nav, /HomeCardMorph\.peekArmed\(\)/, 'cover morph must arm the player push');
 assert.match(nav, /FloatingVideoTransition\.active\(\)/, 'floating restore pushes must stay instant');

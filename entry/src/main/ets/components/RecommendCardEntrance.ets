@@ -1,6 +1,7 @@
 import { HomeEntranceRows, HomeEntranceCell } from '../utils/HomeEntranceRows';
 import { RecommendItem } from '../model/RecommendItem';
 import { VideoCardFeedback } from '../services/VideoCardFeedback';
+import { AppNavigation } from '../services/AppNavigation';
 import { CoverFlight } from './HomeCoverNode';
 import { VideoCardComponent } from './VideoCardComponent';
 
@@ -107,7 +108,8 @@ export struct RecommendCardEntrance {
     const revealed = this.revealedCardIds;
     if (this.entranceScale === 1 || !revealed) return;
     this.clearEntranceTimers();
-    if (revealed.has(this.item.id)) {
+    if (AppNavigation.isChannelReturnScrolling(2) || revealed.has(this.item.id)) {
+      revealed.add(this.item.id);
       this.entranceScale = 1;
       return;
     }

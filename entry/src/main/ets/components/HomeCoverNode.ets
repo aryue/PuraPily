@@ -20,18 +20,20 @@ function coverContent($$: CoverParams) {
     Image($$.art.url).width('100%').height('100%').objectFit(ImageFit.Cover)
       .autoResize(true).draggable(false).id('home-card-cover-image-' + $$.art.id)
       .onComplete(() => $$.loaded($$.art.url))
-    Stack({ alignContent: Alignment.Bottom }) {
-      Column().width('100%').height(36)
-        .linearGradient({ angle: 180, colors: [['#00000000', 0], ['#99000000', 1]] })
-      Row({ space: 8 }) {
-        Row({ space: 3 }) {
-          Image($r('app.media.ref_play')).width(14).height(14).fillColor('#FFFFFF')
-          Text(fmtCount($$.art.count)).fontSize(10).fontColor('#FFFFFF')
-        }
-        Blank()
-        Text($$.art.duration).fontSize(10).fontColor('#FFFFFF')
-      }.width('100%').padding({ left: 6, right: 6, bottom: 6 })
-    }.width('100%').height('100%').opacity($$.badge)
+    if ($$.art.count >= 0) {
+      Stack({ alignContent: Alignment.Bottom }) {
+        Column().width('100%').height(36)
+          .linearGradient({ angle: 180, colors: [['#00000000', 0], ['#99000000', 1]] })
+        Row({ space: 8 }) {
+          Row({ space: 3 }) {
+            Image($r('app.media.ref_play')).width(14).height(14).fillColor('#FFFFFF')
+            Text(fmtCount($$.art.count)).fontSize(10).fontColor('#FFFFFF')
+          }
+          Blank()
+          Text($$.art.duration).fontSize(10).fontColor('#FFFFFF')
+        }.width('100%').padding({ left: 6, right: 6, bottom: 6 })
+      }.width('100%').height('100%').opacity($$.badge)
+    }
   }.width('100%').height('100%').clip(true)
 }
 
@@ -60,7 +62,7 @@ export class CoverFlight extends NodeController {
   }
 
   setBadge(value: number): void {
-    if (value === this.badge) return;
+    if (this.art.count < 0 || value === this.badge) return;
     this.badge = value;
     this.node.update(this.params());
   }

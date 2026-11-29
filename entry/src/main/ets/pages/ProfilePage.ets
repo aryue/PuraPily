@@ -1152,7 +1152,7 @@ export struct ProfilePage {
             Row({ space: 12 }) {
               Column({ space: 4 }) {
                 Text('封面一镜到底').fontSize(15).fontColor(this.isDarkMode ? '#E7E9EB' : '#18191C')
-                Text('首页卡片封面放大进入播放页，替代加载黑屏 · 重启后生效')
+                Text('首页各频道的封面展开进入播放页，返回时收回 · 重启后生效')
                   .fontSize(12)
                   .fontColor(this.pageWallpaperEnabled ? (this.isDarkMode ? '#C9CDD3' : '#50545A') : '#757A81')
               }.layoutWeight(1).alignItems(HorizontalAlign.Start)

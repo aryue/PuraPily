@@ -107,6 +107,7 @@ export class HomeCardMorph {
   static id: string = '';
   /** 首页卡片封面节点 id（返回收缩期间按它实时取最新窗口矩形） */
   static cardElementId: string = '';
+  static sourceChannel: number = -1;
   static cover: string = '';
   /** 点击时截取的卡片封面 PixelMap；播放页直接上屏，不再等网络图 decode。 */
   static coverPixel: image.PixelMap | undefined = undefined;
@@ -158,7 +159,7 @@ export class HomeCardMorph {
 
   /** 首页在 push 前调用。 */
   static arm(id: string, cover: string, from: HomeCardMorphRect,
-    playCount: number, durationSec: number, coverPixel?: image.PixelMap): boolean {
+    playCount: number, durationSec: number, coverPixel?: image.PixelMap, sourceChannel: number = -1): boolean {
     if (!HomeCardMorph.enabled() || !HomeCardMorph.exitInstant) {
       logInfo(`[HomeCardMorph] skip enabled=${HomeCardMorph.enabled()} exitInstant=${HomeCardMorph.exitInstant}`);
       return false;
@@ -172,6 +173,7 @@ export class HomeCardMorph {
     HomeCardMorph.releaseCoverPixel();
     HomeCardMorph.armed = true;
     HomeCardMorph.id = id;
+    HomeCardMorph.sourceChannel = sourceChannel;
     HomeCardMorph.cardElementId = '';
     HomeCardMorph.cover = cover;
     HomeCardMorph.coverPixel = coverPixel;
@@ -229,6 +231,7 @@ export class HomeCardMorph {
 
   static dispose(): void {
     HomeCardMorph.armed = false;
+    HomeCardMorph.sourceChannel = -1;
     HomeCardMorph.id = '';
     HomeCardMorph.cardElementId = '';
     HomeCardMorph.cover = '';

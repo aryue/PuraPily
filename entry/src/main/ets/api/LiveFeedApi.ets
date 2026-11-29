@@ -6,6 +6,7 @@
  * LiveFeedApi.ets — 直播信息流API v2
  * 使用 room/v3/Area/getRoomList 接口（无需登录）
  */
+import { getFeed } from './FeedHttp';
 import { http } from '@kit.NetworkKit';
 import { logInfo, logWarn, logError } from '../utils/Logger';
 
@@ -72,17 +73,11 @@ export async function fetchLiveRoomsByArea(
   page: number = 1,
   pageSize: number = 30
 ): Promise<LiveFeedRoom[]> {
-  const httpRequest = http.createHttp();
   try {
     const url = `${LIVE_BASE}/room/v3/Area/getRoomList?area_id=${subAreaId}&page=${page}&page_size=${pageSize}`;
     logInfo(`[LiveFeedApi] 请求直播列表: area_id=${subAreaId}, page=${page}`);
 
-    const response = await httpRequest.request(url, {
-      method: http.RequestMethod.GET,
-      header: getHeaders(),
-      connectTimeout: 10000,
-      readTimeout: 10000
-    });
+    const response = await getFeed(url, getHeaders());
 
     if (response.responseCode !== 200) {
       logWarn(`[LiveFeedApi] HTTP ${response.responseCode}`);
@@ -115,8 +110,6 @@ export async function fetchLiveRoomsByArea(
   } catch (err) {
     logError(`[LiveFeedApi] 异常: ${err}`);
     return [];
-  } finally {
-    httpRequest.destroy();
   }
 }
 

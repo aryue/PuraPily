@@ -1,3 +1,4 @@
+import { readHomeCoverRect } from '../services/HomeCardMorphSource';
 import { HomeEntranceRows } from '../utils/HomeEntranceRows';
 import { CoverFlight } from '../components/HomeCoverNode';
 import { AppNavigation } from '../services/AppNavigation';
@@ -1339,60 +1340,8 @@ export struct HomePage {
     return '#999999';
   }
 
-  /**
-   * 取卡片封面的窗口矩形（vp），必须在点击的同步段调用。
-   * 另外做一次可视区校验：列表重建瞬间 getRectangleById 可能给 (0,0) 或屏幕外的旧值，
-   * 这种矩形宁可不做转场，也不能拿去当落点。
-   */
   private readCardCoverRect(item: RecommendItem): HomeCardMorphRect | undefined {
-    try {
-      const ui = this.getUIContext();
-      const utils = ui.getComponentUtils();
-      const info = utils.getRectangleById(HomeCardMorph.cardCoverId(item.id));
-      if (!info) {
-        logWarn('[HomeCardMorph] 取不到封面矩形，回退原转场');
-        return undefined;
-      }
-      const w = ui.px2vp(Number(info.size.width));
-      const h = ui.px2vp(Number(info.size.height));
-      if (!(w > 8) || !(h > 8)) {
-        logWarn(`[HomeCardMorph] 封面矩形过小 ${w.toFixed(1)}x${h.toFixed(1)}，回退原转场`);
-        return undefined;
-      }
-      // 首页根节点矩形 = 可视区；取不到就退回屏幕尺寸
-      let winW = 0;
-      let winH = 0;
-      try {
-        const root = utils.getRectangleById('home-morph-root');
-        if (root && Number(root.size.width) > 0) {
-          winW = ui.px2vp(Number(root.size.width));
-          winH = ui.px2vp(Number(root.size.height));
-        }
-      } catch (e) { }
-      if (!(winW > 0) || !(winH > 0)) {
-        const disp = display.getDefaultDisplaySync();
-        winW = ui.px2vp(disp.width);
-        winH = ui.px2vp(disp.height);
-      }
-      const x = ui.px2vp(Number(info.windowOffset.x));
-      const y = ui.px2vp(Number(info.windowOffset.y));
-      // ⚠️ 不要因为「卡片没完全显示」就放弃接管：首页滚动时半露卡片很常见，
-      //    一旦 return undefined 就 arm 不上，播放页走默认导航转场 = 用户看到的
-      //    「打开未完全显示的卡片变成推拉动画」。只要与可视区有交集就照常做，
-      //    越界那部分由窗口自然裁掉；完全不可见（点不到，防脏数据）才回退。
-      const margin = 4;
-      if (x > winW - margin || y > winH - margin || x + w < margin || y + h < margin) {
-        logWarn(`[HomeCardMorph] 卡片完全不可见 (${x.toFixed(1)},${y.toFixed(1)}) ` +
-          `${w.toFixed(1)}x${h.toFixed(1)} win=${winW.toFixed(1)}x${winH.toFixed(1)}，回退原转场`);
-        return undefined;
-      }
-      HomeCardMorph.windowW = winW;
-      HomeCardMorph.windowH = winH;
-      return { x, y, width: w, height: h, radius: HomeCardMorph.CARD_RADIUS };
-    } catch (e) {
-      logWarn(`[HomeCardMorph] 取封面矩形失败，回退原转场: ${errMsg(e)}`);
-      return undefined;
-    }
+    return readHomeCoverRect(this.getUIContext(), HomeCardMorph.cardCoverId(item.id), true);
   }
 
   /** 同步快照已渲染的封面图节点；成功即不再依赖网络图 decode。 */
@@ -1412,7 +1361,7 @@ export struct HomePage {
     try {
       const armed = HomeCardMorph.arm(HomeCardMorph.sharedId(item.id),
         resizeImageUrl(item.coverUrl, this.cardCoverWidth()), rect,
-        item.playCount, item.duration, coverPixel);
+        item.playCount, item.duration, coverPixel, 2);
       if (armed) {
         HomeCardMorph.cardElementId = HomeCardMorph.cardCoverId(item.id);
         HomeCardMorph.checkRotatedTarget = this.rotatedCardTargetCheck(item.id);
@@ -2091,7 +2040,10 @@ export struct HomePage {
           else if (this.homeAnchorNeedsUpdate) this.rememberHomeAnchor(offset);
           this.homeAnchorNeedsUpdate = false;
         })
+        .onTouch((event: TouchEvent) => AppNavigation.onChannelTouch(2, event))
+        .onScrollStart(() => { AppNavigation.setChannelScrolling(2, true); })
         .onScrollStop(() => {
+          AppNavigation.setChannelScrolling(2, false);
           if (!this.homeUserScrollActive) return;
           this.homeUserScrollActive = false;
           const revision = this.homeLayoutRevision;

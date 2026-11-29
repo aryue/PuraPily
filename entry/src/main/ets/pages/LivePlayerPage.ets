@@ -1,3 +1,7 @@
+import { HomeCardMorph, HomeCardMorphRect, HomeCardTargetCheck } from '../services/HomeCardMorph';
+import { readHomeCoverRect } from '../services/HomeCardMorphSource';
+import { PlaybackViewportFrameCallback } from '../utils/PlaybackViewportFrameCallback';
+import { image } from '@kit.ImageKit';
 import { setBackgroundPlayback } from '../services/BackgroundPlaybackPreference';
 import { SplitPaneLayout } from '../components/SplitPaneLayout';
 import { SPLIT_DEFAULT_RATIO, SPLIT_EXPAND_THRESHOLD, clampSplitWidth, splitPrimaryWidth, splitResize,
@@ -20,7 +24,7 @@ import { VideoListItem } from '../components/VideoListItem';
 import { AppContinuation, ContinuationPage } from '../services/AppContinuation';
 import { AppNavigation, NavPageHost } from '../services/AppNavigation';
 import { HOME_CHANNEL_CURVE, HOME_CHANNEL_DURATION } from '../utils/HomeChannelMotion';
-import { window, display, LengthMetrics } from '@kit.ArkUI';
+import { window, display, LengthMetrics, curves } from '@kit.ArkUI';
 import { FullscreenDeviceOrientation } from '../utils/FullscreenDeviceOrientation';
 import { logInfo, logWarn, logError } from '../utils/Logger';
 import { audio } from '@kit.AudioKit';
@@ -46,6 +50,22 @@ interface QualityOption {
 export struct LivePlayerPage {
   navHost: NavPageHost | null = null;
   navParams: Record<string, Object> | null = null;
+  private morphCard?: HomeCardMorphRect;
+  private checkMorphTarget?: HomeCardTargetCheck;
+  private morphCardId: string = '';
+  private morphRoomId: number = 0;
+  private morphPixel?: image.PixelMap;
+  private morphCover: string = '';
+  private morphViewportMeasured: boolean = false;
+  private morphOriginX: number = 0;
+  private morphOriginY: number = 0;
+  private morphPageWidth: number = 0;
+  private morphPageHeight: number = 0;
+  @State private morphMoving: boolean = false;
+  @State private morphReturning: boolean = false;
+  @State private morphReturnSettled: boolean = false;
+  @State private morphSize: number = 1;
+  @State private morphCenter: number = 1;
   // ========== 直播状态 ==========
   @State roomId: number = 0;
   @State title: string = '';
@@ -137,6 +157,12 @@ export struct LivePlayerPage {
   private roomPage: number = 0;
   private switchingRoom: boolean = false;
   private disposed: boolean = false;
+  private exitResourcesReleased: boolean = false;
+  private leaveForNextPlayer = (): void => {
+    this.navHost?.notifyHidden();
+    this.morphReturnSettled = true;
+    this.releasePageResources();
+  };
   private playGeneration: number = 0;
   private lastDx: number = 0;
   private lastDy: number = 0;
@@ -1008,6 +1034,7 @@ export struct LivePlayerPage {
     // ⭐ 注册系统音量变化监听（音量键调节时同步 app 内滑块/手势起点）
     this.registerVolumeListener();
     const params = this.navParams;
+    this.prepareCoverMorph(params);
     // 比例只在实例内：重新进入分栏界面重置 2/3，只有不同分栏页跳转继承（普通页口径）
     this.landscapeRatio = this.initialLandscapeRatio(params ?? undefined);
     if (params && params['roomId']) {
@@ -1102,6 +1129,21 @@ export struct LivePlayerPage {
   }
 
   aboutToDisappear() {
+    this.releasePageResources();
+  }
+
+  private releasePageResources(): void {
+    if (this.exitResourcesReleased) return;
+    this.exitResourcesReleased = true;
+    if (this.morphCard) {
+      if (this.morphMoving && !this.morphReturning) AppNavigation.finishPushHold();
+      if (this.morphReturning && !this.morphReturnSettled) AppNavigation.finishPopHold();
+      this.showMorphCard(true);
+      this.morphPixel?.release().catch(() => {});
+      this.morphPixel = undefined;
+      this.morphCard = undefined;
+      this.checkMorphTarget = undefined;
+    }
     if (this.navHost) this.navHost.detach();
     this.fullscreenDeviceOrientation.stop();
     clearTimeout(this.fullscreenExitTimer);
@@ -1533,7 +1575,100 @@ export struct LivePlayerPage {
     this.startPlay(true);
   }
 
+  private prepareCoverMorph(params: Record<string, Object> | null): void {
+    if (!params || !params['homeCoverGeneration'] || params['homeCoverGeneration'] !== HomeCardMorph.generation ||
+      !HomeCardMorph.consume() || !HomeCardMorph.from) return;
+    this.morphCard = HomeCardMorph.from;
+    this.checkMorphTarget = HomeCardMorph.checkRotatedTarget;
+    this.morphCardId = HomeCardMorph.cardElementId;
+    this.morphRoomId = Number(params['roomId']);
+    this.morphPixel = HomeCardMorph.takeCoverPixel();
+    this.morphCover = HomeCardMorph.cover;
+    this.morphPageWidth = HomeCardMorph.windowW;
+    this.morphPageHeight = HomeCardMorph.windowH;
+    HomeCardMorph.dispose();
+    this.morphMoving = true;
+    this.morphSize = 0;
+    this.morphCenter = 0;
+    this.getUIContext().postFrameCallback(new PlaybackViewportFrameCallback(() => {
+      if (!this.morphCard || this.morphReturning) return;
+      this.showMorphCard(false);
+      this.animateCoverMorph(false);
+    }));
+  }
+
+  private showMorphCard(visible: boolean): void {
+    if (visible && AppStorage.get<string>('homeMorphFlyingCard') !== this.morphCardId) return;
+    AppStorage.setOrCreate('homeMorphFlyingCard', visible ? '' : this.morphCardId);
+  }
+
+  private animateCoverMorph(returning: boolean): void {
+    const size = returning ? HomeCardMorph.CLOSE_SIZE_CURVE : HomeCardMorph.OPEN_SIZE_CURVE;
+    const center = returning ? HomeCardMorph.CLOSE_CENTER_CURVE : HomeCardMorph.OPEN_CENTER_CURVE;
+    const duration = AppStorage.get<boolean>('da') ? 0 :
+      (returning ? HomeCardMorph.RETURN_DURATION : HomeCardMorph.OPEN_DURATION);
+    const ui = this.getUIContext();
+    ui.animateTo({ duration, curve: curves.cubicBezierCurve(size.x1, size.y1, size.x2, size.y2),
+      expectedFrameRateRange: { min: 60, max: 120, expected: 120 },
+      onFinish: () => {
+        if (!this.morphCard || this.morphReturning !== returning) return;
+        this.showMorphCard(true);
+        logInfo('[HomeCardMorph] live ' + (returning ? 'return' : 'open') + ' settled ' + this.morphCardId);
+        if (returning) {
+          this.morphReturnSettled = true;
+          if (AppNavigation.settlePopCover()) {
+            this.disposed = true;
+            this.playGeneration++;
+            clearTimeout(this.retryTimer);
+            this.releasePlayer();
+            this.navHost?.notifyHidden();
+            LiveViewHelper.end();
+          }
+        } else {
+          this.morphMoving = false;
+          AppNavigation.cardEntryEnded(Number(this.navParams?.['homeCoverGeneration']));
+          AppNavigation.finishPushHold();
+        }
+      }
+    }, () => { this.morphSize = returning ? 0 : 1; });
+    ui.animateTo({ duration, curve: curves.cubicBezierCurve(center.x1, center.y1, center.x2, center.y2),
+      expectedFrameRateRange: { min: 60, max: 120, expected: 120 }
+    }, () => { this.morphCenter = returning ? 0 : 1; });
+  }
+
+  private returnCoverMorph(): boolean {
+    if (this.morphReturning) return true;
+    if (!this.morphCard || this.roomId !== this.morphRoomId || this.liveFullscreen) return false;
+    const measured = readHomeCoverRect(this.getUIContext(), this.morphCardId);
+    const width = this.viewportWidth || this.morphPageWidth;
+    const height = this.viewportHeight || this.morphPageHeight;
+    // A hidden channel may still report portrait coordinates after rotation.
+    if (Math.abs(width - this.morphPageWidth) > 2 || Math.abs(height - this.morphPageHeight) > 2) {
+      if (!measured || !this.checkMorphTarget?.(width, height, measured)) return false;
+      this.morphPageWidth = width;
+      this.morphPageHeight = height;
+    }
+    this.morphCard = measured ?? this.morphCard;
+    const interrupting = this.morphMoving;
+    if (interrupting) AppNavigation.finishPushHold();
+    this.morphMoving = true;
+    this.morphReturning = true;
+    this.showMorphCard(false);
+    AppNavigation.requestPopHold(1, this.leaveForNextPlayer);
+    AppNavigation.back();
+    if (interrupting) {
+      // The moving nodes already exist. Reverse them before another opening frame is committed.
+      this.animateCoverMorph(true);
+    } else {
+      this.getUIContext().postFrameCallback(new PlaybackViewportFrameCallback(() => {
+        if (this.morphCard) this.animateCoverMorph(true);
+      }));
+    }
+    return true;
+  }
+
   private goBack(): void {
+    if (this.returnCoverMorph()) return;
     this.disposed = true;
     this.playGeneration++;
     this.releasePlayer();
@@ -1559,7 +1694,7 @@ export struct LivePlayerPage {
       this.toggleLandscapeFullscreen();
       return true;
     }
-    return false;
+    return this.morphCard ? this.returnCoverMorph() : false;
   }
 
   /** 后台播放开关：持久化设置并同步媒体会话。 */
@@ -2570,6 +2705,10 @@ export struct LivePlayerPage {
           .hitTestBehavior(HitTestMode.None)
       }
       if (slot === this.activeSlot) {
+        if (this.morphCard && this.roomId === this.morphRoomId && !this.activeFrameReady && !this.errorMsg) {
+          Image(this.morphCover).width(this.videoW()).height(this.videoH()).objectFit(ImageFit.Cover)
+            .position({ x: this.videoLeft(), y: this.videoTop() }).hitTestBehavior(HitTestMode.None)
+        }
         this.LiveRoomViewport()
       } else if (!this.slotHasCurrentFrame(slot)) {
         Column({ space: 14 }) {
@@ -2585,7 +2724,8 @@ export struct LivePlayerPage {
 
 
 
-  build() {
+  @Builder
+  private LiveContent() {
     Stack() {
       this.LiveVideoSlot(0)
       this.LiveVideoSlot(1)
@@ -2650,9 +2790,56 @@ export struct LivePlayerPage {
     .height('100%')
     .backgroundColor('#000000')
     .clip(true)
+  }
+
+  private morphLength(from: number, to: number, progress: number): number {
+    return from + (to - from) * progress;
+  }
+
+  build() {
+    Stack({ alignContent: Alignment.TopStart }) {
+      Stack({ alignContent: Alignment.TopStart }) {
+        Stack() {
+          this.LiveContent()
+        }
+        .width(this.morphMoving ? this.morphPageWidth : '100%')
+        .height(this.morphMoving ? this.morphPageHeight : '100%')
+        .scale({ x: this.morphScale(), y: this.morphScale(), centerX: 0, centerY: 0 })
+        .position({ x: 0, y: this.morphMoving && this.morphCard ?
+          (1 - this.morphSize) * (this.morphCard.height / 2 -
+            (this.videoTop() + this.videoH() / 2) * this.morphCard.width / this.morphPageWidth) : 0 })
+        if (this.morphMoving && this.morphCard && this.roomId === this.morphRoomId) {
+          Image(this.morphPixel ?? this.morphCover)
+          .objectFit(ImageFit.Cover).syncLoad(true)
+          .width(this.morphLength(this.morphCard.width, this.videoW(), this.morphSize))
+          .height(this.morphLength(this.morphCard.height, this.videoH(), this.morphSize))
+          .position({ x: this.videoLeft() * this.morphSize, y: this.videoTop() * this.morphSize })
+          .opacity(this.activeFrameReady || this.errorMsg ? 1 - this.morphSize : 1)
+          .hitTestBehavior(HitTestMode.None)
+        }
+      }
+      .width(this.morphMoving && this.morphCard ? this.morphLength(this.morphCard.width, this.morphPageWidth, this.morphSize) : '100%')
+      .height(this.morphMoving && this.morphCard ? this.morphLength(this.morphCard.height, this.morphPageHeight, this.morphSize) : '100%')
+      .borderRadius(this.morphMoving && this.morphCard ? this.morphCard.radius * (1 - this.morphSize) : 0)
+      .clip(true)
+      .markAnchor({ x: '50%', y: '50%' })
+      .position({ x: this.morphMoving && this.morphCard ?
+        this.morphLength(this.morphCard.x - this.morphOriginX + this.morphCard.width / 2, this.morphPageWidth / 2, this.morphCenter) : '50%',
+        y: this.morphMoving && this.morphCard ?
+        this.morphLength(this.morphCard.y - this.morphOriginY + this.morphCard.height / 2, this.morphPageHeight / 2, this.morphCenter) : '50%' })
+    }.width('100%').height('100%')
     .onAreaChange((_old, area) => {
       const width = Number(area.width);
       const height = Number(area.height);
+      if (this.morphCard && width > 0 && height > 0) {
+        this.morphOriginX = Number(area.globalPosition.x);
+        this.morphOriginY = Number(area.globalPosition.y);
+        if (!this.morphViewportMeasured) {
+          this.morphPageWidth = width;
+          this.morphPageHeight = height;
+          this.morphViewportMeasured = true;
+        }
+      }
       const wasLandscape = this.landscapeLayout();
       // 全屏横向锁定期间不跟随物理旋转换布局：方向锁只会在两个横屏之间切换，
       // 手机转到竖屏方向不应把全屏页重置成竖屏。系统若仍短暂下发竖屏视口
@@ -2691,6 +2878,13 @@ export struct LivePlayerPage {
         this.applySystemBars();
       }
     })
+    .opacity(this.morphReturnSettled ? 0 : 1)
+    .hitTestBehavior(this.morphReturning ? HitTestMode.None : HitTestMode.Default)
     .onTouch(this.onVT)
+  }
+
+  private morphScale(): number {
+    if (!this.morphMoving || !this.morphCard) return 1;
+    return this.morphLength(this.morphCard.width / this.morphPageWidth, 1, this.morphSize);
   }
 }

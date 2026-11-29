@@ -1,3 +1,4 @@
+import { armChannelCover } from '../services/HomeCardMorphSource';
 import { HomeChannelReadingPosition } from '../utils/HomeChannelReadingPosition';
 import { HomeEntranceRows } from '../utils/HomeEntranceRows';
 import { resizeImageUrl } from '../utils/ImageUrl';
@@ -77,6 +78,7 @@ export struct RegionChannelPage {
   private incomingDataSource(): FirstScreenDataSource<RecommendItem> { return this.paneDataSources[1 - this.activePane]; }
   private incomingScroller(): Scroller { return this.paneScrollers[1 - this.activePane]; }
   private sidebarScroller: Scroller = new Scroller();
+  private returnScroller?: Scroller;
   private barScrollTracker: HomeBarScrollTracker = new HomeBarScrollTracker(20);
 
   aboutToAppear(): void { this.disposed = false; void this.loadRanking(true, true); }
@@ -267,7 +269,11 @@ export struct RegionChannelPage {
     if (queued !== null && queued !== rid) void this.onRegionSelect(queued);
   }
 
-  private onCardClick(item: RecommendItem): void {
+  private coverElementId(item: RecommendItem, pane: number): string {
+    return `region-cover-${pane}-${this.paneRids[pane]}-${item.id}`;
+  }
+
+  private onCardClick(item: RecommendItem, pane: number): void {
     const params: Record<string, Object> = {};
     params['title'] = item.title;
     params['coverUrl'] = item.coverUrl;
@@ -282,10 +288,21 @@ export struct RegionChannelPage {
       prefetchVideoPlayback(item.id || String(item.aid), item.cid || 0,
         AppStorage.get<number>('defaultVideoQn') ?? 116);
     }
+    armChannelCover(this.getUIContext(), 0, this.coverElementId(item, pane), resizeImageUrl(item.coverUrl, 640));
     AppNavigation.pushUrl({
       url: 'pages/VideoPlayerPage',
       params
     }).catch((error: Error) => logError('[RegionChannelPage] 跳转失败', error));
+  }
+
+  private startReturnScroll(scroller: Scroller): void {
+    if (AppNavigation.setChannelScrolling(0, true)) this.returnScroller = scroller;
+  }
+
+  private stopReturnScroll(scroller: Scroller): void {
+    if (this.returnScroller !== scroller) return;
+    this.returnScroller = undefined;
+    AppNavigation.setChannelScrolling(0, false);
   }
 
   @Builder
@@ -309,6 +326,8 @@ export struct RegionChannelPage {
       })
     }.width(60).height('100%').align(Alignment.TopStart)
       .scrollable(ScrollDirection.Vertical).scrollBar(BarState.Off).edgeEffect(EdgeEffect.Spring)
+      .onScrollStart(() => this.startReturnScroll(this.sidebarScroller))
+      .onScrollStop(() => this.stopReturnScroll(this.sidebarScroller))
   }
 
   @Builder
@@ -349,12 +368,12 @@ export struct RegionChannelPage {
               readingPosition: this.readingPositions[pane],
               revealedCardIds: this.revealedCardIds
             }) {
-              VideoListItem({ title: item.title, cover: resizeImageUrl(item.coverUrl, 640), homeChannel: 0, duration: item.duration, owner: item.ownerName,
+              VideoListItem({ title: item.title, cover: resizeImageUrl(item.coverUrl, 640), homeChannel: 0, coverElementId: this.coverElementId(item, pane), duration: item.duration, owner: item.ownerName,
                 showDivider: false,
                 videoId: item.pgcSeasonId > 0 ? '' : item.id, ownerMid: item.ownerMid,
                 playCount: item.pgcSeasonId > 0 ? -1 : item.playCount,
                 dateText: videoListPublished(item.pubdate), detailText: item.rcmdReason,
-                onActivate: () => this.onCardClick(item) })
+                onActivate: () => this.onCardClick(item, pane) })
                 .clickEffect({ level: 0, scale: 0.9 })
             }
           }.width(this.contentItemWidth())
@@ -377,7 +396,11 @@ export struct RegionChannelPage {
         if (state.offset !== offset) state.offset = offset;
         publishHomeScrollOffset(offset);
       })
+      .onScrollStart(() => {
+        if (pane === this.activePane) this.startReturnScroll(this.paneScrollers[pane]);
+      })
       .onScrollStop(() => {
+        this.stopReturnScroll(this.paneScrollers[pane]);
         this.readingPositions[pane].remember(this.getUIContext(), this.paneScrollers[pane],
           homeHeaderTopInset(this.statusBarHeight, this.hideStatusBar, this.homeSearchRowHeight));
       })
@@ -427,5 +450,6 @@ export struct RegionChannelPage {
       })
     }.width('100%').height('100%').alignItems(VerticalAlign.Top)
     .padding({ right: 12 })
+    .onTouch((event: TouchEvent) => AppNavigation.onChannelTouch(0, event))
   }
 }

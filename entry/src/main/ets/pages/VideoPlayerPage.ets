@@ -1,3 +1,4 @@
+import { PgcCoverBadges } from '../components/PgcCoverBadges';
 import { CoverFlight } from '../components/HomeCoverNode';
 import { setBackgroundPlayback } from '../services/BackgroundPlaybackPreference';
 import { createSentDanmaku } from '../services/DanmakuService';
@@ -277,6 +278,19 @@ function imageUrlResize(url: string, width: number): string {
 @Component
 export struct VideoPlayerPage {
   navHost: NavPageHost | null = null;
+  removeCoveredPlayer?: () => void;
+  private afterPlayerRemoved?: () => void;
+  private exitResourcesReleased: boolean = false;
+  private leaveForNextPlayer = (): void => {
+    this.navHost?.notifyHidden();
+    this.releasePageResources();
+    this.coverMorphActive = false;
+    this.coverMorphReturnEarlyHide = true;
+  };
+  private retireCoveredPlayer = (removed: () => void): void => {
+    this.afterPlayerRemoved = removed;
+    this.removeCoveredPlayer?.();
+  };
   navParams: Record<string, Object> | null = null;
   @State fullscreenVideoScale: number = 1
   @State fullscreenVideoAngle: number = 0
@@ -832,6 +846,10 @@ export struct VideoPlayerPage {
   /** 点击时同步截下的封面图；有它就不等网络图 decode */
   @State private coverFramePending: boolean = false;
   private liveCover?: CoverFlight;
+  private pgcSourceChannel: number = -1;
+  private morphSourceChannel: number = -1;
+  private pgcEpisodeCover: string = '';
+  @State private pgcEpisodeCoverReady: boolean = false;
   private morphCardId: string = '';
   private checkRotatedTarget?: HomeCardTargetCheck;
   private morphWindowRotated: boolean = false;
@@ -848,6 +866,8 @@ export struct VideoPlayerPage {
   /** 快照直出首帧：快照层保留到首帧就绪，不再经过页内 poster */
   private coverMorphDirectFrame: boolean = false;
   @State private coverMorphRevealDone: boolean = false;
+  @State private pgcContentDeferred: boolean = false;
+  private coverMorphRevealStartedAt: number = 0;
   private coverMorphOverlayFading: boolean = false;
   private coverMorphFramePollTimer: number = -1;
   /**
@@ -2568,7 +2588,7 @@ export struct VideoPlayerPage {
   private tryStartCoverMorph(): void {
     if (!this.coverMorphActive || this.coverMorphReturning) return;
     if (!this.coverMorphCoverReady) return;
-    if (!this.coverMorphStarted && !this.morphAspectReady) {
+    if (!this.coverMorphStarted && !this.morphAspectReady && !this.isPgc_) {
       this.holdMorphForAspect();
       return;
     }
@@ -2682,6 +2702,7 @@ export struct VideoPlayerPage {
    * 尺寸通道写 coverMorphReveal（fw），中心通道写 coverMorphRevealCenter（u=1-s）。
    */
   private animateCoverMorphReveal(onFinish: () => void): void {
+    this.coverMorphRevealStartedAt = Date.now();
     if (this.da) {
       this.coverMorphReveal = 1;
       this.coverMorphRevealCenter = 1;
@@ -2696,6 +2717,7 @@ export struct VideoPlayerPage {
         HomeCardMorph.OPEN_SIZE_CURVE.y2),
       onFinish: () => {
         // 中心与尺寸同长；若末帧差一帧没落定，这里补到端点，避免整页停在半途。
+        if (!this.referenceAlive || this.coverMorphReturning) return;
         if (this.coverMorphRevealCenter < 1) this.coverMorphRevealCenter = 1;
         onFinish();
       }
@@ -2745,9 +2767,15 @@ export struct VideoPlayerPage {
     //    主线程这一下会阻塞上百毫秒；同一拍里起的动画会在这段阻塞里直接跑到终点。
     //    setTimeout 在阻塞结束后才执行，正好让 300ms 展开全程有帧。
     setTimeout(() => {
+      if (this.pgcContentDeferred) {
+        // 此拍提交轻量封面的展开，下一帧再建播放 Surface、控件和详情，避免它们阻塞首次可见响应。
+        this.getUIContext().postFrameCallback(new PlaybackViewportFrameCallback(() => {
+          if (this.referenceAlive && !this.coverMorphReturning) this.pgcContentDeferred = false;
+        }));
+      }
       if (!this.coverMorphActive || !this.coverMorphSwitching || this.coverMorphReturning) return;
       this.animateCoverMorphReveal(() => {
-        if (this.coverMorphReturning) return;
+        if (!this.referenceAlive || this.coverMorphReturning) return;
         this.coverMorphRevealDone = true;
         logInfo(`[HomeCardMorph] reveal done size=${this.coverMorphReveal.toFixed(3)} ` +
           `center=${this.coverMorphRevealCenter.toFixed(3)} progress=${this.coverMorphProgress.toFixed(3)} ` +
@@ -2789,7 +2817,7 @@ export struct VideoPlayerPage {
         this.coverMorphOverlayFading = false;
         logInfo(`[HomeCardMorph] fade done reveal=${this.coverMorphReveal.toFixed(3)} ` +
           `revealDone=${this.coverMorphRevealDone} progress=${this.coverMorphProgress.toFixed(3)}`);
-        if (this.coverMorphReturning) return;
+        if (!this.referenceAlive || this.coverMorphReturning) return;
         this.finishCoverMorphEnter();
       }
     }, () => {
@@ -2815,6 +2843,7 @@ export struct VideoPlayerPage {
     this.liveCover?.restore();
     this.coverMorphActive = false;
     this.showHomeCover(true);
+    AppNavigation.cardEntryEnded(this.morphGeneration);
     AppNavigation.finishPushHold();
   }
 
@@ -2890,6 +2919,7 @@ export struct VideoPlayerPage {
     this.coverMorphActive = false;
     this.showHomeCover(true);
     HomeCardMorph.clear();
+    AppNavigation.cardEntryEnded(this.morphGeneration);
     AppNavigation.finishPushHold();
     logInfo('[HomeCardMorph] enter complete');
   }
@@ -2971,8 +3001,8 @@ export struct VideoPlayerPage {
           `dur=${dur}`);
         this.startCoverMorphReturnFollow();
         this.animateCoverMorphReturn(dur, () => {
+          if (!this.referenceAlive || !this.coverMorphReturning) return;
           this.restoreSettledCover();
-          AppNavigation.finishPopHold();
           logInfo(`[HomeCardMorph] rotated shrink settled at ` +
             `${this.morphWinW().toFixed(1)}x${this.morphWinH().toFixed(1)} ` +
             `(${this.morphWinX().toFixed(1)},${this.morphWinY().toFixed(1)})`);
@@ -2989,7 +3019,7 @@ export struct VideoPlayerPage {
           expectedFrameRateRange: { min: 60, max: 120, expected: 120 },
           duration: this.da ? 0 : HomeCardMorph.ROTATED_RETURN_FALLBACK_MS,
           curve: Curve.FastOutSlowIn,
-          onFinish: (): void => { AppNavigation.finishPopHold(); }
+          onFinish: (): void => { if (this.coverMorphReturning) AppNavigation.finishPopHold(); }
         }, () => {
           this.coverMorphFallbackExitProgress = 1;
         });
@@ -3083,6 +3113,33 @@ export struct VideoPlayerPage {
     return { x, y, width: f.width, height: f.height, radius: f.radius };
   }
 
+  private reverseOpeningCover(target: HomeCardMorphRect, backUrl: string): void {
+    if (this.coverMorphFallbackTimer >= 0) {
+      clearTimeout(this.coverMorphFallbackTimer);
+      this.coverMorphFallbackTimer = -1;
+    }
+    // Re-target the existing render nodes in one animation transaction. A layout read
+    // can already describe the full page while its on-screen scale is still changing.
+    this.getUIContext().animateToImmediately({
+      duration: HomeCardMorph.RETURN_DURATION, curve: Curve.Linear,
+      expectedFrameRateRange: { min: 60, max: 120, expected: 120 },
+      onFinish: () => {
+        if (this.referenceAlive && this.coverMorphReturning) this.restoreSettledCover();
+      }
+    }, () => {
+      this.coverMorphReturning = true;
+      this.coverMorphReturnTarget = target;
+      this.coverMorphTo = this.coverMorphVideoRect();
+      this.coverMorphReturnCoverInstant = true;
+      this.coverMorphProgress = 0;
+    });
+    logInfo('[HomeCardMorph] reverse opening to ' + this.morphCardId);
+    AppNavigation.finishPushHold();
+    AppNavigation.requestPopHold(this.morphSourceChannel, this.leaveForNextPlayer);
+    AppNavigation.back({ url: backUrl });
+    this.startCoverMorphReturnFollow();
+  }
+
   private beginReturnCoverMorph(backUrl: string = ''): boolean {
     // ⚠️ 只认本页自己消费过的转场。全局 enterInstant / from 会被相关推荐 push 出的
     //    第二个播放页继承：它没有卡片起点，却会朝上一个播放页记下的卡片位置收缩。
@@ -3101,15 +3158,27 @@ export struct VideoPlayerPage {
       this.coverMorphFramePollTimer = -1;
     }
     if (this.coverMorphActive && !this.coverMorphStarted) {
-      // 封面还没开始 morph，页面仍是透明的，直接 pop；不要动半成品几何。
-      logInfo('[HomeCardMorph] return before morph start, plain back');
-      this.morphAspectReady = true;
-      if (backUrl.length > 0) AppNavigation.back({ url: backUrl }); else AppNavigation.back();
+      // 原卡片仍在原位。先终止等待中的进入，再撤页，防止迟到的画幅/封面回调在退场时展开播放器。
+      this.coverMorphReturning = true;
+      this.coverMorphReturnEarlyHide = true;
+      this.coverMorphActive = false;
+      if (this.coverMorphStartFallbackTimer >= 0) {
+        clearTimeout(this.coverMorphStartFallbackTimer);
+        this.coverMorphStartFallbackTimer = -1;
+      }
+      AppNavigation.finishPushHold();
+      logInfo('[HomeCardMorph] cancelled before flight');
+      AppNavigation.back({ url: backUrl, animated: false });
       return true;
     }
     // 跨方向时旧卡片只作展开帧占位；旧坐标的边界校验不能否决新网格里的落点。
     const to = rotatedReturn ? this.coverMorphFrom : this.coverMorphReturnRect();
     if (to === undefined) return false;
+    if (!rotatedReturn && this.coverMorphSwitching && !this.coverMorphRevealDone &&
+      this.coverMorphActive && !this.da) {
+      this.reverseOpeningCover(this.readCoverMorphCardRect() ?? to, backUrl);
+      return true;
+    }
     // 进入动画中途返回：从**实际渲染矩形**接上，不能只看 reveal 状态量。
     // 模拟器/系统动画缩放会把状态值提前写成 1，但窗口仍在半途；
     // 用窗口宽度估算返回进度，起始几何则直接承接当前渲染窗口。
@@ -3126,23 +3195,34 @@ export struct VideoPlayerPage {
       }
     } catch (_e) { }
     const spanW = Math.max(1, this.morphPageW - to.width);
-    const measuredP = actualWinW > 0
+    let measuredP = actualWinW > 0
       ? Math.max(0, Math.min(1, (actualWinW - to.width) / spanW))
       : Math.max(0, Math.min(1, this.coverMorphReveal));
     // 宽度只能反推尺寸通道 fw；中心通道 u 从实际窗口中心反推（两轴取值平均）。
-    const measuredCenter = actualWindow ? this.coverMorphCenterFromWindow(actualWindow)
+    let measuredCenter = actualWindow ? this.coverMorphCenterFromWindow(actualWindow)
       : this.coverMorphRevealCenter;
+    // 布局查询有时在展开首帧就返回最终整页。此时窗口和子封面都只能取同一拍的展开曲线。
+    const useOpeningCurve = this.coverMorphActive && !this.coverMorphRevealDone && !this.da &&
+      (!actualWindow || measuredP >= 0.999);
+    if (useOpeningCurve) {
+      const elapsed = this.coverMorphRevealStartedAt > 0 ? Date.now() - this.coverMorphRevealStartedAt : 0;
+      const t = elapsed / HomeCardMorph.OPEN_DURATION;
+      const size = HomeCardMorph.OPEN_SIZE_CURVE;
+      const center = HomeCardMorph.OPEN_CENTER_CURVE;
+      measuredP = this.coverMorphBezier(size.x1, size.y1, size.x2, size.y2, t);
+      measuredCenter = this.coverMorphBezier(center.x1, center.y1, center.x2, center.y2, t);
+    }
     const quickReturn = this.coverMorphActive && measuredP < 0.999;
     const startP = quickReturn ? Math.max(0.0001, measuredP) : 1;
     let quickWindow: HomeCardMorphRect | undefined;
     let quickCover: HomeCardMorphRect = { x: to.x, y: to.y, width: to.width, height: to.height, radius: to.radius };
     if (quickReturn) {
       const estimatedWindow = this.coverMorphEnterWindowRect(measuredP, measuredCenter);
-      quickWindow = actualWindow ?? estimatedWindow;
+      quickWindow = useOpeningCurve ? estimatedWindow : (actualWindow ?? estimatedWindow);
       quickWindow.radius = estimatedWindow.radius;
       const estimatedCover = this.coverMorphEnterCoverRect(measuredP, measuredCenter);
       try {
-        const coverInfo = utils.getRectangleById('home-morph-cover');
+        const coverInfo = useOpeningCurve ? undefined : utils.getRectangleById('home-morph-cover');
         if (coverInfo && Number(coverInfo.size.width) > 0) {
           quickCover = {
             x: this.getUIContext().px2vp(Number(coverInfo.windowOffset.x)),
@@ -3213,18 +3293,19 @@ export struct VideoPlayerPage {
     setTimeout(() => {
       if (!this.coverMorphReturning) return;
       logInfo(`[HomeCardMorph] back after settle frame, exit duration=${dur}`);
+      AppNavigation.finishPushHold();
       if (rotatedReturn) {
-        AppNavigation.requestPopHold();
+        AppNavigation.requestPopHold(this.morphSourceChannel, this.leaveForNextPlayer);
         if (backUrl.length > 0) AppNavigation.back({ url: backUrl }); else AppNavigation.back();
         this.startCoverMorphRotatedReturn();
         return;
       }
-      AppNavigation.requestPopHold();
+      AppNavigation.requestPopHold(this.morphSourceChannel, this.leaveForNextPlayer);
       if (backUrl.length > 0) AppNavigation.back({ url: backUrl }); else AppNavigation.back();
       this.startCoverMorphReturnFollow();
       this.animateCoverMorphReturn(dur, () => {
+        if (!this.referenceAlive || !this.coverMorphReturning) return;
         this.restoreSettledCover();
-        AppNavigation.finishPopHold();
         logInfo(`[HomeCardMorph] shrink settled at ${this.morphWinW().toFixed(1)}x${this.morphWinH().toFixed(1)} ` +
           `(${this.morphWinX().toFixed(1)},${this.morphWinY().toFixed(1)})`);
       });
@@ -3237,6 +3318,11 @@ export struct VideoPlayerPage {
     this.liveCover?.restore();
     this.showHomeCover(true);
     this.stopCoverMorphReturnFollow();
+    if (AppNavigation.settlePopCover(this.removeCoveredPlayer ? this.retireCoveredPlayer : undefined)) {
+      // 封面交回列表后就保存进度、释放播放器；页面树等列表空闲再拆。
+      this.navHost?.notifyHidden();
+      this.release().catch(() => {});
+    }
   }
 
   private disposeCoverMorph(): void {
@@ -3269,7 +3355,7 @@ export struct VideoPlayerPage {
       this.coverMorphFallbackTimer = -1;
     }
     // 只有真正持有本次转场的页面才能清服务态；否则相关推荐页 B 退出会把 A 的起点清掉。
-    if (this.coverMorphOwned) {
+    if (this.coverMorphOwned && this.morphGeneration === HomeCardMorph.generation) {
       HomeCardMorph.dispose();
       this.coverMorphOwned = false;
     }
@@ -3310,6 +3396,12 @@ export struct VideoPlayerPage {
               .width('100%').height('100%')
               .objectFit(ImageFit.Cover)
               .syncLoad(true)
+            if (this.coverMorphPlayCount < 0) {
+              // 频道快照自带时长或评分。离开卡片后用原图接棒，避免把角标一起放大。
+              Image(this.coverMorphCover).width('100%').height('100%')
+                .objectFit(ImageFit.Cover).syncLoad(true)
+                .opacity(1 - this.coverMorphBadgeOpacity())
+            }
           } else {
           Image(this.coverMorphCover)
             .width('100%').height('100%')
@@ -3330,7 +3422,20 @@ export struct VideoPlayerPage {
               setTimeout(() => this.tryStartCoverMorph(), 16);
             })
           }
-          if (!this.liveCover) {
+          if (this.pgcSourceChannel >= 0) {
+            if (this.pgcEpisodeCover) {
+              Image(this.pgcEpisodeCover).width('100%').height('100%').objectFit(ImageFit.Contain)
+                .backgroundColor(Color.Black)
+                .onComplete((event) => {
+                  if (event?.loadingStatus === 1) this.pgcEpisodeCoverReady = true;
+                })
+                .opacity(this.pgcEpisodeCoverReady ? 1 - this.coverMorphBadgeOpacity() : 0.01)
+            }
+            Stack() {
+              PgcCoverBadges(this.vi.badge || '', this.vi.indexShow || '', this.vi.score || '')
+            }.width('100%').height('100%').opacity(this.coverMorphCoverPaintable ? this.coverMorphBadgeOpacity() : 0)
+          }
+          if (!this.liveCover && this.coverMorphPlayCount >= 0) {
             Stack({ alignContent: Alignment.Bottom }) {
               Column().width('100%').height(36)
                 .linearGradient({ angle: 180, colors: [['#00000000', 0], ['#99000000', 1]] })
@@ -5038,6 +5143,7 @@ export struct VideoPlayerPage {
       this.coverMorphCover = HomeCardMorph.cover;
       this.coverMorphPixel = HomeCardMorph.takeCoverPixel();
       this.morphCardId = HomeCardMorph.cardElementId;
+      this.morphSourceChannel = HomeCardMorph.sourceChannel;
       this.checkRotatedTarget = HomeCardMorph.checkRotatedTarget;
       HomeCardMorph.checkRotatedTarget = undefined;
       this.morphWindowRotated = false;
@@ -5122,6 +5228,7 @@ export struct VideoPlayerPage {
         this.coverMorphPosterOpacity = 0;
         this.coverMorphActive = false;
         HomeCardMorph.clear();
+        AppNavigation.cardEntryEnded(this.morphGeneration);
       }, 1200);
       }
       logInfo(`[HomeCardMorph] consume from=(${this.coverMorphFrom.x.toFixed(1)},${this.coverMorphFrom.y.toFixed(1)}) ` +
@@ -5251,6 +5358,8 @@ export struct VideoPlayerPage {
     }
 
     const p = this.navParams;
+    this.pgcSourceChannel = typeof p?.['pgcChannelIndex'] === 'number' ? p['pgcChannelIndex'] as number : -1;
+    this.pgcEpisodeCover = p?.['episodeCoverUrl'] as string || '';
     if (p?.['openComments'] === true) {
       this.at = 1;
       this.tabSelIdx = [1];
@@ -5312,6 +5421,12 @@ export struct VideoPlayerPage {
       const epIdParam = typeof p['epId'] === 'number' ? p['epId'] : parseInt(p['epId'] as string, 10) || 0;
       // ⭐ seasonId 可随 epId 一起传：省掉一次季接口反查，也避免 PGC 心跳缺 sid（会被 B 站静默丢弃）
       const seasonIdParam = typeof p['seasonId'] === 'number' ? p['seasonId'] : parseInt(p['seasonId'] as string, 10) || 0;
+      // 番剧海报的比例与正片无关。先用已排好的播放器区域展开，真实画幅到达时由 applyMorphSafeAspect 接手。
+      if (this.isPgc_ && this.coverMorphDirectFrame && this.cw > 1 && this.ch > 1) {
+        this.pgcContentDeferred = !this.da;
+        this.tryStartCoverMorph();
+      }
+      const entryGeneration = this.referenceSwitchGeneration;
       if (epIdParam > 0) {
         this.epId_ = epIdParam;
         this.isPgc_ = true;
@@ -5319,9 +5434,8 @@ export struct VideoPlayerPage {
           this.seasonId_ = seasonIdParam;
         }
         if (!this.vi.cid || this.vi.cid <= 0) {
-          const generation = this.referenceSwitchGeneration;
           const entry = await resolvePgcEpisodeEntry(epIdParam);
-          if (!this.referenceAlive || this.referenceSwitchGeneration !== generation || this.epId_ !== epIdParam) return;
+          if (!this.referenceAlive || this.coverMorphReturning || this.referenceSwitchGeneration !== entryGeneration || this.epId_ !== epIdParam) return;
           if (entry.cid > 0) this.setPlaybackCid(entry.cid);
           if (entry.season && entry.episode) {
             const season = entry.season;
@@ -5339,6 +5453,7 @@ export struct VideoPlayerPage {
         this.isPgc_ = true;
         logInfo(`[VPP] step3: getPgcSeasonInfo(mediaId=${mediaIdParam}) 开始`);
         const pgcInfo: PgcSeasonInfo | null = await getPgcSeasonInfo(mediaIdParam);
+        if (!this.referenceAlive || this.coverMorphReturning || this.referenceSwitchGeneration !== entryGeneration) return;
         logInfo(`[VPP] step3: getPgcSeasonInfo 完成`);
         if (pgcInfo && pgcInfo.episodes.length > 0) {
           const firstEp = pgcInfo.episodes[0];
@@ -5370,6 +5485,7 @@ export struct VideoPlayerPage {
         if (this.epId_ > 0 && (!this.vi.cid || this.vi.cid <= 0)) {
           logInfo(`[VPP] step4: getPgcEpisodeInfo 兜底(epId=${this.epId_}) 开始`);
           const epInfo = await getPgcEpisodeInfo(this.epId_);
+          if (!this.referenceAlive || this.coverMorphReturning || this.referenceSwitchGeneration !== entryGeneration) return;
           logInfo(`[VPP] step4: getPgcEpisodeInfo 兜底完成`);
           if (epInfo && epInfo.cid && epInfo.cid > 0) {
             this.setPlaybackCid(epInfo.cid);
@@ -5384,11 +5500,13 @@ export struct VideoPlayerPage {
       //   走了分集接口快路就把 seasonId 漏掉了，所以这里统一兜底。
       if (this.isPgc_ && this.epId_ > 0) {
         await this.ensurePgcContext();
+        if (!this.referenceAlive || this.coverMorphReturning || this.referenceSwitchGeneration !== entryGeneration) return;
         // ⭐⭐ PGC 详情卡片 + 评论：必须在上面那个反查块【之外】、无条件调用。
         //   反查块被 `!cid || cid<=0` 守卫，来源页把 cid 一起带进来时（观看历史）整块被跳过，
         //   vd / pendingCommentAid 就永远填不上 —— 表现为"点番剧进去只有播放器，没有详情卡和评论"。
         //   这里的季信息刚刚被 ensurePgcContext 缓存，调用是零网络的纯同步填充。
         await this.fillPgcDetailFromSeason();
+        if (!this.referenceAlive || this.coverMorphReturning || this.referenceSwitchGeneration !== entryGeneration) return;
       }
       // ⭐ 获取初始播放进度（从历史记录恢复）
       this.initialProgress_ = typeof p['initialProgress'] === 'number' ? p['initialProgress'] : 0;
@@ -5795,7 +5913,7 @@ export struct VideoPlayerPage {
   private pagePlaybackAllowed(): boolean {
     // ⭐ 页面被其它路由页覆盖时，一律不允许启动/恢复播放：
     //    appInBackground 只能证明「应用切后台」，不能证明「播放器仍是最上层页面」。
-    return this.referenceAlive && !this.pageCoveredByRoute_ &&
+    return this.referenceAlive && !this.coverMorphReturning && !this.pageCoveredByRoute_ &&
       (this.playerPageVisible || (this.bgp && this.appInBackground));
   }
 
@@ -6120,6 +6238,14 @@ export struct VideoPlayerPage {
   }
 
   aboutToDisappear() {
+    this.releasePageResources();
+    this.afterPlayerRemoved?.();
+    this.afterPlayerRemoved = undefined;
+  }
+
+  private releasePageResources(): void {
+    if (this.exitResourcesReleased) return;
+    this.exitResourcesReleased = true;
     // 本页 NodeContainer 销毁前先把持久 Surface 摘走：它可能正被相关推荐 push 出的
     // 另一个播放页持有，若跟着本页一起被回收，返回下层播放页后只剩声音、画面全黑。
     this.surfaceNode.detachIfOwnedBy(this.videoSurfaceHost.root());
@@ -6128,7 +6254,7 @@ export struct VideoPlayerPage {
       clearTimeout(this.floatingRestoreFallbackTimer_);
       this.floatingRestoreFallbackTimer_ = -1;
     }
-    AppNavigation.finishPushHold();
+    if (!this.coverMorphOwned || this.morphGeneration === HomeCardMorph.generation) AppNavigation.finishPushHold();
     this.disposeCoverMorph();
     this.playbackWindow_.cancelBarsRefresh();
     IjkWarmPool.get().releaseScene(this.pageInstanceId_);
@@ -7616,7 +7742,7 @@ export struct VideoPlayerPage {
   }
 
   async initP() {
-    if (this.playbackResources_.video || !this.referenceAlive) return;
+    if (this.playbackResources_.video || !this.referenceAlive || this.coverMorphReturning) return;
     const deadline = this.playbackStartupSlot_.begin();
     if (!deadline) return;
     const profile = this.playbackProfile;
@@ -8331,8 +8457,10 @@ export struct VideoPlayerPage {
         this.startRenderFrameResolve_ = null;
       }
       // ⭐ 首帧后：1080w 封面预解码挪到这里，不再与起播抢网络/解码线程
-      this.predecodeCover();
-      this.referenceWarmUpcomingFrames();
+      if (!this.coverMorphReturning) {
+        this.predecodeCover();
+        this.referenceWarmUpcomingFrames();
+      }
     });
     this.playbackResources_.video.on('timeUpdate', (t: number) => {
       if (this.playbackResources_.video !== player || (this.referenceFeed && generation !== this.referenceSwitchGeneration)) return;
@@ -8412,7 +8540,7 @@ export struct VideoPlayerPage {
   private updatePlaybackTimeline(player: PlaybackPlayer, t: number): void {
     // 抽屉开合动画期间进度条与字幕层都被盖住：不写这些 state，
     // 否则每次 timeUpdate 都要带着整块不可见 UI 重新布局，动画就会被切成几段。
-    const uiFrozen = this.referencePortraitSettingsAnimating;
+    const uiFrozen = this.referencePortraitSettingsAnimating || this.coverMorphReturning;
     // ⭐「seek 在途」标志的兜底：seek 收尾只在自己拿到 seekDone 时清 seekProgressPending，
     //    超时分支（videoSeekPosition 仍是 -1）会把它留在 true —— 而 saveWatchHistory /
     //    saveLocalPlaybackProgress 都靠它挡「seek 中的旧 ct」。于是一次没等到回调的 seek
@@ -10919,10 +11047,10 @@ export struct VideoPlayerPage {
       //    否则切换帧一淡出封面就会露出黑板 + 加载圈，就是用户看到的闪黑屏。
       //    首帧到达后由 onWaitingFirstFrameChanged 淡出，露出的正好是真实画面。
       if (this.coverMorphPosterOpacity > 0 && this.coverMorphCover.length > 0) {
-        Image(this.coverMorphCover)
+        Image(this.pgcEpisodeCoverReady ? this.pgcEpisodeCover : this.coverMorphCover)
           .width(this.ovVideoW())
           .height(this.ovVideoH())
-          .objectFit(ImageFit.Cover)
+          .objectFit(this.pgcEpisodeCoverReady ? ImageFit.Contain : ImageFit.Cover)
           .syncLoad(true)
           .position({
             x: (this.ovRectW() - this.ovVideoW()) / 2,
@@ -10970,7 +11098,7 @@ export struct VideoPlayerPage {
           aid: this.vd?.aid || 0,
           duration: this.dur * 1000,
           currentTime: this.ct * 1000,
-          isPlaying: this.play,
+          isPlaying: this.play && !this.coverMorphReturning,
           visible: this.isDanmakuEnabled && !this.isVidShrunk(),
           isFullscreen: this.fs || this.isLs,
           // 逻辑视口（几何口径）跟着分栏实时变；画布像素尺寸恒为窗口宽（拖动零重建，见 dmSurfaceW）
@@ -11583,6 +11711,7 @@ export struct VideoPlayerPage {
       // 内容按整页尺寸排好、被这个容器裁开，所以是「展开」而不是整页缩放。
       Stack() {
     Stack() {
+      if (!this.pgcContentDeferred) {
       // ⭐ 关灯背景：当前封面/壁纸 + 模糊 + 黑色压暗（仿 FullImagePreview rgba(0,0,0,0.72)）
       // 常驻渲染（opacity 控制显隐），避免关灯时首次插入 Image 解码导致最后一帧闪烁
       if (this.videoBgMode === 'wallpaper' || this.vi.cover) {
@@ -12149,6 +12278,7 @@ export struct VideoPlayerPage {
           }
         }
       }
+      }
     }.width(this.coverMorphActive ? this.morphPageW : '100%')
     .height(this.coverMorphActive ? this.morphPageH : '100%')
     // ⭐ 整页内容按最终尺寸排版后整体等比缩放（左上角锚点），跟着容器一起放大。
@@ -12197,6 +12327,7 @@ export struct VideoPlayerPage {
       // 首页滑动导致目标卡片离开视口：整页退出窗口提前消失，避免继续往屏幕外收缩。
       .opacity(this.coverMorphReturnEarlyHide ? 0 :
         (1 - this.coverMorphFallbackExitProgress * 0.08))
+      .hitTestBehavior(this.coverMorphReturning ? HitTestMode.None : HitTestMode.Default)
   }
 
   // ⭐ 选集弹窗内容

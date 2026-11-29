@@ -1,3 +1,4 @@
+import { armChannelCover } from '../services/HomeCardMorphSource';
 import { HomeChannelReadingPosition } from '../utils/HomeChannelReadingPosition';
 import { HomeEntranceRows } from '../utils/HomeEntranceRows';
 import { resizeImageUrl } from '../utils/ImageUrl';
@@ -289,10 +290,15 @@ export struct DiscoverPage {
     }
   }
 
+  private coverElementId(item: RecommendItem): string {
+    return `popular-cover-${item.id}`;
+  }
+
   private onCardClick(item: RecommendItem) {
     // ⭐ 预热详情（fire-and-forget）：把加载详情的 RTT 藏在转场+播放器初始化期间
     prefetchVideoPlayback(item.id.startsWith('BV') ? item.id : (item.aid > 0 ? String(item.aid) : item.id), item.cid || 0,
       AppStorage.get<number>('defaultVideoQn') ?? 116);
+    armChannelCover(this.getUIContext(), 3, this.coverElementId(item), resizeImageUrl(item.coverUrl, 640));
     AppNavigation.pushUrl({
       url: 'pages/VideoPlayerPage',
       params: {
@@ -448,7 +454,7 @@ export struct DiscoverPage {
   VideoCard(item: RecommendItem) {
     VideoListItem({
       availableWidth: this.cardWidth(), showDivider: false,
-      title: item.title, cover: resizeImageUrl(item.coverUrl, 640), homeChannel: 3, duration: item.duration,
+      title: item.title, cover: resizeImageUrl(item.coverUrl, 640), homeChannel: 3, coverElementId: this.coverElementId(item), duration: item.duration,
       videoId: item.pgcSeasonId > 0 ? '' : item.id, ownerMid: item.ownerMid,
       owner: item.ownerName, playCount: item.playCount,
       dateText: videoListPublished(item.pubdate), tag: item.rcmdReason,
@@ -525,7 +531,10 @@ export struct DiscoverPage {
       .width(this.contentWidth).height('100%')
       .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.BOTTOM])
       .scrollBar(BarState.Off).edgeEffect(EdgeEffect.Spring)
+      .onTouch((event: TouchEvent) => AppNavigation.onChannelTouch(3, event))
+      .onScrollStart(() => { AppNavigation.setChannelScrolling(3, true); })
       .onScrollStop(() => {
+        AppNavigation.setChannelScrolling(3, false);
         this.readingPosition.remember(this.getUIContext(), this.externalScroller,
           homeHeaderTopInset(this.statusBarHeight, this.hideStatusBar, this.homeSearchRowHeight));
       })

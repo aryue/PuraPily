@@ -32,6 +32,8 @@ assert.ok(!page.includes('private get '), 'ArkUI component accessors must not be
 compile('export ' + section(page, 'class RegionContentState', '/** 首页分区'), ctx);
 ctx.RegionContentState = ctx.exports.RegionContentState;
 ctx.VideoCardFeedback = { isDismissed: () => false };
+ctx.resizeImageUrl = url => url;
+ctx.armChannelCover = (_ui, channel, id) => { assert.equal(channel, 0); ctx.coverId = id; };
 ctx.prefetchVideoPlayback = () => Promise.resolve();
 const compiledPath = 'entry/build/default/cache/default/default@CompileArkTS/esmodule/debug/entry/src/main/ets/pages/RegionChannelPage.ts';
 const compiled = process.argv.includes('--compiled') ? fs.readFileSync(compiledPath, 'utf8') : null;
@@ -140,8 +142,9 @@ async function main() {
   ctx.fetchRegionContent = async () => [{ id: 'new' }, { id: 'more' }];
   await p.loadRanking(false);
   assert.deepEqual(p.currentDataSource().items.map(r => r.id), ['new', 'more']);
-  p.onCardClick(mapped[0]); assert.equal(ctx.routed.params.mediaId, 123);
-  p.onCardClick({ pgcSeasonId: 0, id: 'BV1', aid: 42 }); assert.equal(ctx.routed.params.bvid, 'BV1');
+  p.onCardClick(mapped[0], p.activePane); assert.equal(ctx.routed.params.mediaId, 123);
+  assert.equal(ctx.coverId, 'region-cover-' + p.activePane + '-' + p.paneRids[p.activePane] + '-ss123');
+  p.onCardClick({ pgcSeasonId: 0, id: 'BV1', aid: 42 }, p.activePane); assert.equal(ctx.routed.params.bvid, 'BV1');
   p.selectedRid = 188;
   ctx.fetchRegionContent = async () => { throw new Error('network unavailable'); };
   await p.loadRanking(true, true);

@@ -6,6 +6,7 @@ const root = path.join(__dirname, '..');
 const read = (p) => fs.readFileSync(path.join(root, p), 'utf8');
 
 const morph = read('entry/src/main/ets/services/HomeCardMorph.ets');
+const source = read('entry/src/main/ets/services/HomeCardMorphSource.ets');
 const home = read('entry/src/main/ets/pages/HomePage.ets');
 const card = read('entry/src/main/ets/components/VideoCardComponent.ets');
 const index = read('entry/src/main/ets/pages/Index.ets');
@@ -20,7 +21,7 @@ assert.match(morph, /static cardCoverId\(itemId: string\): string \{\s*\n\s*retu
 assert.match(card, /private coverMorphId\(\): string \{\s*\n\s*return HomeCardMorph\.cardCoverId\(this\.item\.id\);/,
   '卡片封面必须带可查询的 id');
 assert.match(card, /\.id\(this\.coverMorphId\(\)\)/, '封面节点必须挂上该 id');
-assert.match(card, /private coverMorphImageId\(\): string \{\s*\n\s*return `home-card-cover-image-\$\{this\.item\.id\}`;/, 
+assert.match(card, /private coverMorphImageId\(\): string \{\s*\n\s*return `home-card-cover-image-\$\{this\.item\.id\}`;/,
   '封面 Image 必须有独立 id 供同步快照');
 assert.match(card, /\.id\(this\.coverMorphImageId\(\)\)/, 'Image 节点必须挂封面图 id');
 assert.ok(!/\.sharedTransition\(/.test(card), '卡片封面不得用 sharedTransition（目标矩形会取到 1x1）');
@@ -35,35 +36,35 @@ assert.ok(returnDuration >= 250, '同方向返回可见收缩不得低于平台�
 assert.ok(returnHold >= returnDuration, '退出转场必须覆盖完整返回收缩');
 assert.match(morph, /static readonly ROTATED_RETURN_MIN_MS: number = 250;/, '换方向返回不得低于平台 250ms 下限');
 assert.match(morph, /static readonly ROTATED_RETURN_FALLBACK_MS: number = 250;/, '推拉兜底也必须满足 250ms 下限');
-assert.match(morph, /static readonly ASPECT_PROGRESS: number = 0\.42;/, 
+assert.match(morph, /static readonly ASPECT_PROGRESS: number = 0\.42;/,
   '卡片裁切画幅必须在飞行前 42% 内变成视频真实画幅');
-assert.match(morph, /static readonly HANDOFF_SCALE: number = 0\.88;/, 
+assert.match(morph, /static readonly HANDOFF_SCALE: number = 0\.88;/,
   '路径终点必须存在（只决定飞向哪里，不决定切换时刻）');
-assert.match(morph, /static readonly LIVE_BACKDROP_MS: number = 2500;/, 
+assert.match(morph, /static readonly LIVE_BACKDROP_MS: number = 2500;/,
   '首页 Exit 必须保留足够长的 live 下层，覆盖封面解码等待');
-assert.match(morph, /static enabled\(\): boolean \{\s*\n\s*return AppStorage\.get<boolean>\(HomeCardMorph\.SWITCH_KEY\) === true;/, 
+assert.match(morph, /static enabled\(\): boolean \{\s*\n\s*return AppStorage\.get<boolean>\(HomeCardMorph\.SWITCH_KEY\) === true;/,
   '开关必须从 AppStorage 实时读取');
-assert.match(morph, /static primeExitInstant\(\): boolean \{\s*\n\s*HomeCardMorph\.exitInstant = HomeCardMorph\.enabled\(\);/, 
+assert.match(morph, /static primeExitInstant\(\): boolean \{\s*\n\s*HomeCardMorph\.exitInstant = HomeCardMorph\.enabled\(\);/,
   '首页转场快照必须在字段初始化时落定');
-assert.match(morph, /HomeCardMorph\.armed = true;\s*\n\s*HomeCardMorph\.id = id;/, 
+assert.match(morph, /HomeCardMorph\.armed = true;\s*\n\s*HomeCardMorph\.id = id;/,
   'arm 必须同时置 armed / id');
 assert.ok(!/static enterInstant/.test(morph), '不得保留进程级 enterInstant（会被相关推荐页继承）');
-assert.match(morph, /playCount: number, durationSec: number, coverPixel\?: image\.PixelMap\): boolean \{/, 
+assert.match(morph, /playCount: number, durationSec: number, coverPixel\?: image\.PixelMap, sourceChannel: number = -1\): boolean \{/,
   'arm 必须接收点击时同步截下的封面快照');
-assert.match(morph, /static coverPixel: image\.PixelMap \| undefined = undefined;/, 
+assert.match(morph, /static coverPixel: image\.PixelMap \| undefined = undefined;/,
   '服务层必须跨页携带封面 PixelMap');
-assert.match(morph, /static takeCoverPixel\(\): image\.PixelMap \| undefined/, 
+assert.match(morph, /static takeCoverPixel\(\): image\.PixelMap \| undefined/,
   '播放页必须能取走 PixelMap 所有权');
 assert.ok(!/takeBase|dropBase|static base/.test(morph), '服务层不得保留截图底板交接');
-assert.match(morph, /HomeCardMorph\.playCount = playCount;\s*\n\s*HomeCardMorph\.durationSec = durationSec;/, 
+assert.match(morph, /HomeCardMorph\.playCount = playCount;\s*\n\s*HomeCardMorph\.durationSec = durationSec;/,
   '角标数据必须跨页交接');
 assert.match(morph, /static windowW: number = 0;/, '必须记录首页可视区宽度');
 assert.match(morph, /static armedAt: number = 0;/, 'arm 必须记录时刻，才能作废残留');
 
 // ── 3) 首页：同步取矩形 + 直接跳转，不再等待截图 ─────────────────────────────
 assert.match(index, /\.id\('home-morph-root'\)/, '首页根节点必须挂可视区测量 id');
-assert.match(home, /getRectangleById\('home-morph-root'\)/, '首页尺寸必须读取真实根节点矩形');
-assert.match(home, /getComponentSnapshot\(\)\s*\n?\s*\.getSync\(`home-card-cover-image-\$\{item\.id\}`\)/, 
+assert.match(source, /getRectangleById\('home-morph-root'\)/, '首页尺寸必须读取真实根节点矩形');
+assert.match(home, /getComponentSnapshot\(\)\s*\n?\s*\.getSync\(`home-card-cover-image-\$\{item\.id\}`\)/,
   '首页点击必须同步快照已渲染的封面图');
 assert.match(card, /ForEach\(\[this\.coverArtwork\(\)\][\s\S]{0,190}?NodeContainer\(this\.hostFor\(art\)\)[\s\S]{0,120}?JSON\.stringify\(art\)/,
   '列表复用到另一条视频时必须更换封面宿主');
@@ -73,11 +74,12 @@ assert.match(page, /@State private coverMorphStarted: boolean = false;/,
 assert.match(page, /NodeContainer\(this\.liveCover\)/, '播放页挂载卡片提供的控制器');
 assert.match(page, /this\.coverMorphReturnEarlyHide = true;\s*this\.liveCover\?\.restore\(\);\s*this\.showHomeCover\(true\);/, '返回落位时立即归还封面');
 assert.ok(!/captureMorphBase|home-morph-snapshot/.test(home), '首页不得再维护整页截图底板');
-assert.match(home, /const info = utils\.getRectangleById\(HomeCardMorph\.cardCoverId\(item\.id\)\);/,
+assert.match(source, /const info = utils\.getRectangleById\(elementId\);/, '按传入的封面节点取矩形');
+assert.match(home, /readHomeCoverRect\(this\.getUIContext\(\), HomeCardMorph\.cardCoverId\(item\.id\), true\)/,
   '点击时必须取封面窗口矩形');
-assert.match(home, /if \(x > winW - margin \|\| y > winH - margin \|\| x \+ w < margin \|\| y \+ h < margin\) \{/, 
+assert.match(source, /if \(x > winW - margin \|\| y > winH - margin \|\| x \+ w < margin \|\| y \+ h < margin\) \{/,
   '卡片矩形必须校验与可视区有交集');
-assert.match(home, /const rect: HomeCardMorphRect \| undefined =\s*\n\s*HomeCardMorph\.enabled\(\) \? this\.readCardCoverRect\(item\) : undefined;/, 
+assert.match(home, /const rect: HomeCardMorphRect \| undefined =\s*\n\s*HomeCardMorph\.enabled\(\) \? this\.readCardCoverRect\(item\) : undefined;/,
   '矩形必须在点击同步段取');
 assert.match(home, /if \(this\.armHomeCardMorph\(item, rect, coverPixel\)\) HomeCardMorph\.liveCover = flight;/,
   '取到矩形和快照后必须同步登记');
@@ -85,81 +87,128 @@ assert.match(home, /this\.openVideoPage\(item\);/, '登记后必须跳转');
 assert.ok(!/const timer = setTimeout|const use = \(base/.test(home), '不得保留截图竞态逻辑');
 assert.match(home, /private openVideoPage\(item: RecommendItem\)/, '跳转参数与原逻辑必须保留');
 
+// Each channel must measure the same node that its card renders. Region keeps two
+// simultaneously mounted panes, and a PGC title can appear in both channel grids.
+for (const [name, key, channel] of [
+  ['DiscoverPage', 'popular-cover-', '3'],
+  ['RegionChannelPage', 'region-cover-', '0'],
+  ['PgcChannelPage', 'pgc-cover-', 'this.channelIndex'],
+  ['LivePage', 'live-cover-', '1']
+]) {
+  const channelPage = read('entry/src/main/ets/pages/' + name + '.ets');
+  assert.ok(channelPage.includes(key));
+  assert.ok(channelPage.includes('armChannelCover(this.getUIContext(), ' + channel + ', this.coverElementId('));
+  assert.match(channelPage, /(?:coverElementId: |\.id\()this\.coverElementId\(/);
+}
+assert.match(source, /if \(!HomeCardMorph\.enabled\(\) \|\| !HomeCardMorph\.exitInstant \|\| !url\) return false;\s*const rect = readHomeCoverRect/,
+  'disabled switch skips measurement and snapshot');
+const pgcCards = read('entry/src/main/ets/pages/PgcChannelPage.ets');
+const pgcCell = read('entry/src/main/ets/components/PgcSeasonCard.ets');
+assert.match(pgcCards, /poolAccepts: \[PgcSeasonCard\]/);
+assert.match(pgcCell, /@Reusable\s+@Component/);
+assert.match(pgcCell, /this\.onActivate\?\.\(this\.item, this\.liveHost\?\.flight\(this\.coverElementId\)\)/);
+const restoreCoverBody = page.match(/private restoreSettledCover\(\): void \{([\s\S]*?)\r?\n  \}/)[1];
+const restoreCover = new Function('AppNavigation', restoreCoverBody);
+for (const held of [false, true]) {
+  const calls = [];
+  const player = {
+    liveCover: { restore: () => calls.push('restore') },
+    showHomeCover: visible => calls.push(visible),
+    stopCoverMorphReturnFollow: () => calls.push('stop following'),
+    navHost: { notifyHidden: () => calls.push('hide') },
+    release: async () => { calls.push('release'); }
+  };
+  restoreCover.call(player, { settlePopCover: () => held });
+  assert.equal(player.coverMorphReturnEarlyHide, true);
+  assert.deepEqual(calls, held ? ['restore', true, 'stop following', 'hide', 'release']
+    : ['restore', true, 'stop following']);
+}
+assert.match(source, /if \(!resolveFlight\) \{\s*try \{\s*pixel = ui\.getComponentSnapshot\(\)\.getSync/);
+assert.match(pgcCards, /coverUrl: item\.episodeCover \|\| item\.cover/);
+assert.match(page, /Image\(this\.pgcEpisodeCover\)[^\n]*objectFit\(ImageFit\.Contain\)/);
+assert.match(source, /getSync\(elementId\)/, 'snapshot includes the actual channel badges');
+assert.match(page, /if \(!this\.liveCover && this\.coverMorphPlayCount >= 0\)/,
+  'channel snapshots must not get a second set of recommendation badges');
+const livePage = read('entry/src/main/ets/pages/LivePlayerPage.ets');
+assert.match(livePage, /params\['homeCoverGeneration'\] !== HomeCardMorph\.generation/);
+assert.match(livePage, /this\.roomId !== this\.morphRoomId \|\| this\.liveFullscreen/);
+assert.match(livePage, /AppNavigation\.requestPopHold\(1, this\.leaveForNextPlayer\);\s*AppNavigation\.back\(\)/);
+
 // ── 4) 播放页：布局后插值，首帧直接由 live 叠层/飞行封面承接 ────────────────────
 assert.ok(!/coverMorphBase|morphBaseScale|HomeCardMorph\.takeBase\(\)/.test(page),
   '播放页不得再维护截图底板');
-assert.match(page, /private startCoverMorph\(\): void \{[\s\S]{0,2200}?this\.coverMorphTo = this\.coverMorphHandoffRect\(\);/, 
+assert.match(page, /private startCoverMorph\(\): void \{[\s\S]{0,2200}?this\.coverMorphTo = this\.coverMorphHandoffRect\(\);/,
   '飞行路径终点必须在布局完成后取');
 assert.ok(!/coverMorphEnterDone/.test(page),
   '切换不得再等飞行 onFinish（固定飞满 380ms 才切就是用户反馈的「飞那么远」）');
-assert.match(page, /private trySwitchCoverMorph\(\): void \{[\s\S]{0,400}?if \(!this\.coverMorphCoverReady \|\| !this\.coverMorphStarted\) return;[\s\S]{0,120}?this\.switchCoverMorphToPlayer\(\);/, 
+assert.match(page, /private trySwitchCoverMorph\(\): void \{[\s\S]{0,400}?if \(!this\.coverMorphCoverReady \|\| !this\.coverMorphStarted\) return;[\s\S]{0,120}?this\.switchCoverMorphToPlayer\(\);/,
   '封面就绪后切换：不等首帧、不等飞行跑完');
-assert.match(page, /this\.trySwitchCoverMorph\(\);[\s\S]{0,700}?this\.coverMorphProgress = 1;/, 
+assert.match(page, /this\.trySwitchCoverMorph\(\);[\s\S]{0,700}?this\.coverMorphProgress = 1;/,
   '必须先切再起 progress，避免主线程延迟时切换帧取到手递矩形');
-assert.match(page, /private switchCoverMorphToPlayer\(\): void \{[\s\S]{0,600}?this\.coverMorphSwitchRect = \{ x: q\.x, y: q\.y, width: q\.width, height: q\.height, radius: q\.radius \};/, 
+assert.match(page, /private switchCoverMorphToPlayer\(\): void \{[\s\S]{0,600}?this\.coverMorphSwitchRect = \{ x: q\.x, y: q\.y, width: q\.width, height: q\.height, radius: q\.radius \};/,
   '切换帧必须冻结当前封面矩形，播放页几何从这一帧接过');
 assert.match(page, /private coverMorphFlyRect\([^)]*\): HomeCardMorphRect \{[\s\S]{0,900}?const aspect = Math\.max\(0\.05, cardAspect \+ \(mediaAspect - cardAspect\) \* a\);/,
   '封面飞行矩形必须按 ASPECT_DURATION 变成视频真实画幅');
-assert.match(page, /private coverMorphLayerRect\(\): HomeCardMorphRect \{[\s\S]{0,900}?if \(!this\.coverMorphSwitching\) return this\.coverMorphFlyRect\(\);/, 
+assert.match(page, /private coverMorphLayerRect\(\): HomeCardMorphRect \{[\s\S]{0,900}?if \(!this\.coverMorphSwitching\) return this\.coverMorphFlyRect\(\);/,
   '切换前封面层必须用飞行矩形');
-assert.match(page, /private morphWinFrom: HomeCardMorphRect[\s\S]{0,240}?private morphWinTo: HomeCardMorphRect/, 
+assert.match(page, /private morphWinFrom: HomeCardMorphRect[\s\S]{0,240}?private morphWinTo: HomeCardMorphRect/,
   '窗口必须有起止矩形');
 assert.match(page, /private coverMorphEnterWindowRect\([^)]*\): HomeCardMorphRect \{[\s\S]{0,900}?card\.width \+ \(pageW - card\.width\) \* fw/,
   '进入段窗口宽度必须按尺寸通道从卡片宽展开到整页宽');
 assert.match(page, /private coverMorphEnterWindowRect\([^)]*\): HomeCardMorphRect \{[\s\S]{0,900}?card\.height \/ Math\.max\(1, card\.width\)[\s\S]{0,300}?pageH \/ pageW[\s\S]{0,200}?w \* aspect/,
   '进入段窗口高度必须由宽度 × 卡片→整页的宽高比形变推出');
-assert.match(page, /private coverMorphEnterWindowRect\([^)]*\): HomeCardMorphRect \{[\s\S]*?const s = 1 - u;[\s\S]*?cardCx - pageW \/ 2\) \* s/, 
+assert.match(page, /private coverMorphEnterWindowRect\([^)]*\): HomeCardMorphRect \{[\s\S]*?const s = 1 - u;[\s\S]*?cardCx - pageW \/ 2\) \* s/,
   '进入段窗口中心必须由独立中心通道从卡片中心滑到整页中心');
-assert.match(page, /private coverMorphEnterWindowRect\([^)]*\): HomeCardMorphRect \{[\s\S]*?radius: Math\.max\(0, card\.radius \* \(1 - fw\)\)/, 
+assert.match(page, /private coverMorphEnterWindowRect\([^)]*\): HomeCardMorphRect \{[\s\S]*?radius: Math\.max\(0, card\.radius \* \(1 - fw\)\)/,
   '进入段圆角必须从卡片圆角收到整页 0');
-assert.match(page, /const s0 = this\.morphHandoffScale\(\);[\s\S]{0,160}?return s0 \+ \(1 - s0\) \* Math\.max\(0, Math\.min\(1, size\)\);/, 
+assert.match(page, /const s0 = this\.morphHandoffScale\(\);[\s\S]{0,160}?return s0 \+ \(1 - s0\) \* Math\.max\(0, Math\.min\(1, size\)\);/,
   '进入段页面缩放必须从切换帧的动态 s0 放大到 1');
-assert.match(page, /private morphHandoffScale\(\): number \{[\s\S]{0,300}?Math\.max\(1, q\.width\) \/ Math\.max\(1, this\.morphPageW\)/, 
+assert.match(page, /private morphHandoffScale\(\): number \{[\s\S]{0,300}?Math\.max\(1, q\.width\) \/ Math\.max\(1, this\.morphPageW\)/,
   '切换帧页面缩放必须让整页宽度与卡片同宽');
 assert.match(page, /private morphContentPosX\([^)]*\): number \{[\s\S]{0,400}?this\.morphHandoffWinX\(\) - this\.coverMorphSwitchRect\.x/,
   '内容水平偏移必须按切换帧视频居中量收拢到 0');
 assert.match(page, /private morphContentPosY\([^)]*\): number \{[\s\S]{0,400}?this\.morphHandoffWinY\(\) - this\.coverMorphSwitchRect\.y/,
   '内容纵向偏移必须按切换帧视频居中量收拢到 0');
-assert.match(page, /private coverMorphHandoffRect\(\): HomeCardMorphRect \{/, 
+assert.match(page, /private coverMorphHandoffRect\(\): HomeCardMorphRect \{/,
   '必须有手递矩形计算');
 assert.match(page, /x: winX \+ media\.x \* s,/, '手递矩形 x 必须按页面缩放后的画面位置');
 assert.match(page, /width: Math\.max\(1, media\.width \* s\),/, '手递矩形宽必须 = 最终画面宽 × s0');
 assert.match(page, /height: Math\.max\(1, media\.height \* s\),/, '手递矩形高必须 = 最终画面高 × s0');
-assert.match(page, /private morphPageW: number = 0;\s*\n\s*private morphPageH: number = 0;/, 
+assert.match(page, /private morphPageW: number = 0;\s*\n\s*private morphPageH: number = 0;/,
   '内容必须先按整页尺寸排版');
-assert.match(page, /if \(this\.cw > 1 && this\.ch > 1 &&\s*\n\s*\(Math\.abs\(this\.cw - this\.morphPageW\) > 1 \|\| Math\.abs\(this\.ch - this\.morphPageH\) > 1\)\) \{/, 
+assert.match(page, /if \(this\.cw > 1 && this\.ch > 1 &&\s*\n\s*\(Math\.abs\(this\.cw - this\.morphPageW\) > 1 \|\| Math\.abs\(this\.ch - this\.morphPageH\) > 1\)\) \{/,
   '布局后必须用 cw/ch 修正整页尺寸');
-assert.match(page, /private snapMorphToFullPage\(\): void \{[\s\S]{0,300}?this\.coverMorphProgress = 1;/, 
+assert.match(page, /private snapMorphToFullPage\(\): void \{[\s\S]{0,300}?this\.coverMorphProgress = 1;/,
   '必须有几何归位方法');
-assert.match(page, /\.width\(this\.coverMorphActive \? this\.morphWinW\(\) : '100%'\)/, 
+assert.match(page, /\.width\(this\.coverMorphActive \? this\.morphWinW\(\) : '100%'\)/,
   '窗口宽度必须可补间');
-assert.match(page, /\.width\(this\.coverMorphActive \? this\.morphPageW : '100%'\)/, 
+assert.match(page, /\.width\(this\.coverMorphActive \? this\.morphPageW : '100%'\)/,
   '内容宽度必须固定为整页');
 assert.match(page, /\.opacity\(this\.morphContentOpacity\(\)\)/, '内容层必须由统一 opacity 控制');
-assert.match(page, /private morphContentOpacity\(\): number \{[\s\S]{0,400}?if \(!this\.coverMorphCoverReady\) return 0;[\s\S]{0,200}?return this\.coverMorphSwitching \? 1 : 0;/, 
+assert.match(page, /private morphContentOpacity\(\): number \{[\s\S]{0,400}?if \(!this\.coverMorphCoverReady\) return 0;[\s\S]{0,200}?return this\.coverMorphSwitching \? 1 : 0;/,
   '封面未解码/首帧未切前播放页内容必须隐藏；切换帧一次性不透明');
-assert.match(page, /@State coverMorphPosterOpacity: number = 0;/, 
+assert.match(page, /@State coverMorphPosterOpacity: number = 0;/,
   '首帧未到时视频区必须有封面替身，不能露黑板/加载页');
-assert.match(page, /this\.coverMorphPosterOpacity = !this\.coverMorphDirectFrame && this\.waitingForFirstFrame \? 1 : 0;/, 
+assert.match(page, /this\.coverMorphPosterOpacity = !this\.coverMorphDirectFrame && this\.waitingForFirstFrame \? 1 : 0;/,
   '快照直出首帧时不得再铺页内 poster');
-assert.match(page, /private coverMorphPixel: image\.PixelMap \| undefined = undefined;/, 
+assert.match(page, /private coverMorphPixel: image\.PixelMap \| undefined = undefined;/,
   '播放页必须持有点击时快照');
-assert.match(page, /this\.coverMorphPixel = HomeCardMorph\.takeCoverPixel\(\);/, 
+assert.match(page, /this\.coverMorphPixel = HomeCardMorph\.takeCoverPixel\(\);/,
   '播放页必须取走快照 PixelMap');
 assert.match(page, /Image\(this\.coverMorphPixel\)/, '封面层必须优先渲染 PixelMap 快照');
 assert.match(page, /if \(this\.coverFramePending\) \{[\s\S]{0,240}?snapshot holds until first frame/,
   '首帧未到必须保持快照，不能退回页内封面');
 assert.match(page, /if \(this\.coverMorphSwitching && \(this\.coverMorphDirectFrame \|\| this\.coverMorphRevealDone\)\) \{[\s\S]{0,160}?scheduleCoverMorphFirstFrameFade\(\)/,
   '首帧提前就绪时必须调度快照提前淡出');
-assert.match(page, /private scheduleCoverMorphFirstFrameFade\(\): void \{[\s\S]{0,700}?this\.fadeCoverMorphOverlay\(\);/, 
+assert.match(page, /private scheduleCoverMorphFirstFrameFade\(\): void \{[\s\S]{0,700}?this\.fadeCoverMorphOverlay\(\);/,
   '首帧可以在窗口移动途中交接，不能等 reveal 完全结束才淡');
 assert.ok(!/coverMorphReveal >= 0\.75/.test(page),
   '不得再用 coverMorphReveal >= 0.75 判断展开进度（状态值在动画开始时就是 1）');
-assert.match(page, /private finishCoverMorphEnter\(\): void \{[\s\S]{0,500}?if \(!this\.coverMorphRevealDone\)[\s\S]{0,180}?return;[\s\S]{0,500}?this\.coverMorphActive = false;/, 
+assert.match(page, /private finishCoverMorphEnter\(\): void \{[\s\S]{0,500}?if \(!this\.coverMorphRevealDone\)[\s\S]{0,180}?return;[\s\S]{0,500}?this\.coverMorphActive = false;/,
   '封面可提前淡，但窗口 active 必须等 reveal 真实 onFinish 后才收口');
-assert.match(page, /if \(this\.coverMorphPosterOpacity > 0 && this\.coverMorphCover\.length > 0\) \{[\s\S]{0,400}?Image\(this\.coverMorphCover\)/, 
+assert.match(page, /if \(this\.coverMorphPosterOpacity > 0 && this\.coverMorphCover\.length > 0\) \{[\s\S]{0,400}?Image\(this\.pgcEpisodeCoverReady \? this\.pgcEpisodeCover : this\.coverMorphCover\)/,
   '播放页视频区必须渲染与飞行封面同源的替身图');
-assert.match(page, /this\.coverMorphPosterOpacity <= 0\.01 && !\(this\.coverMorphDirectFrame && this\.coverMorphActive\) &&[\s\S]{0,80}?!this\.err/, 
+assert.match(page, /this\.coverMorphPosterOpacity <= 0\.01 && !\(this\.coverMorphDirectFrame && this\.coverMorphActive\) &&[\s\S]{0,80}?!this\.err/,
   '封面替身在场时必须收起加载页');
 const waitingLoading = page.slice(page.indexOf('if (this.referenceLayout && (this.waitingForFirstFrame'),
   page.indexOf('if (this.referenceLayout && this.err'));
@@ -167,30 +216,30 @@ assert.match(waitingLoading, /LoadingProgress\(\)\.width\(28\)\.height\(28\)\.co
   '推拉进入的加载页必须使用纯白 28vp 转圈');
 assert.doesNotMatch(waitingLoading, /\bText\(/,
   '推拉进入的加载页不得再显示加载文案');
-assert.match(page, /Image\(this\.coverMorphCover\)[\s\S]{0,180}?\.syncLoad\(true\)/, 
+assert.match(page, /Image\(this\.coverMorphCover\)[\s\S]{0,180}?\.syncLoad\(true\)/,
   '封面必须同步加载，避免首帧空白');
-assert.match(page, /if \(!this\.coverMorphCoverReady\) \{\s*\n\s*this\.coverMorphCoverReady = true;\s*\n\s*logInfo\('\[HomeCardMorph\] cover ready, start flight'\);/, 
+assert.match(page, /if \(!this\.coverMorphCoverReady\) \{\s*\n\s*this\.coverMorphCoverReady = true;\s*\n\s*logInfo\('\[HomeCardMorph\] cover ready, start flight'\);/,
   '封面解码完成必须触发飞行');
-assert.match(page, /this\.coverMorphCoverPaintable = true;[\s\S]{0,180}?if \(!this\.coverMorphCoverReady\)/, 
+assert.match(page, /this\.coverMorphCoverPaintable = true;[\s\S]{0,180}?if \(!this\.coverMorphCoverReady\)/,
   '封面解码完成必须在同一拍打开图片上屏门控');
-assert.match(page, /\.onComplete\(\(\) => \{[\s\S]{0,500}?setTimeout\(\(\) => this\.tryStartCoverMorph\(\), 16\);/, 
+assert.match(page, /\.onComplete\(\(\) => \{[\s\S]{0,500}?setTimeout\(\(\) => this\.tryStartCoverMorph\(\), 16\);/,
   '封面必须先上屏一帧，下一帧再切不透明，避免角标先丢失再出现');
-assert.match(page, /\.opacity\(this\.coverMorphCoverPaintable \? 1 : 0\.01\)/, 
+assert.match(page, /\.opacity\(this\.coverMorphCoverPaintable \? 1 : 0\.01\)/,
   '封面 Image 必须与角标共用上屏门控，不能先于角标自己绘制');
-assert.match(page, /private tryStartCoverMorph\(\): void \{[\s\S]{0,400}?if \(!this\.coverMorphCoverReady\) return;[\s\S]{0,200}?this\.startCoverMorph\(\);/, 
+assert.match(page, /private tryStartCoverMorph\(\): void \{[\s\S]{0,400}?if \(!this\.coverMorphCoverReady\) return;[\s\S]{0,200}?this\.startCoverMorph\(\);/,
   '飞行必须等封面就绪再启动');
-assert.match(page, /this\.coverMorphStartFallbackTimer = setTimeout\([\s\S]{0,500}?if \(this\.coverMorphCoverReady\) \{[\s\S]{0,200}?this\.tryStartCoverMorph\(\)[\s\S]{0,500}?logWarn\('\[HomeCardMorph\] cover decode timeout, abort morph'\);/, 
+assert.match(page, /this\.coverMorphStartFallbackTimer = setTimeout\([\s\S]{0,500}?if \(this\.coverMorphCoverReady\) \{[\s\S]{0,200}?this\.tryStartCoverMorph\(\)[\s\S]{0,500}?logWarn\('\[HomeCardMorph\] cover decode timeout, abort morph'\);/,
   '封面超时必须放弃转场，不能假装 ready 飞一块透明区域');
-assert.match(page, /private coverMorphBadgeOpacity\(\): number \{\s*\n\s*return Math\.max\(0, Math\.min\(1, 1 - this\.coverMorphProgress \/ 0\.35\)\);/, 
+assert.match(page, /private coverMorphBadgeOpacity\(\): number \{\s*\n\s*return Math\.max\(0, Math\.min\(1, 1 - this\.coverMorphProgress \/ 0\.35\)\);/,
   '角标必须只保留一次随 progress 的淡出，不能靠整层显隐拖到收尾');
-assert.match(page, /\.opacity\(this\.coverMorphCoverPaintable \? this\.coverMorphBadgeOpacity\(\) : 0\)/, 
+assert.match(page, /\.opacity\(this\.coverMorphCoverPaintable \? this\.coverMorphBadgeOpacity\(\) : 0\)/,
   '角标必须与封面 Image 同一帧上屏');
-assert.match(page, /Image\(\$r\('app\.media\.ref_play'\)\)\.width\(14\)\.height\(14\)\.fillColor\('#FFFFFF'\)/, 
+assert.match(page, /Image\(\$r\('app\.media\.ref_play'\)\)\.width\(14\)\.height\(14\)\.fillColor\('#FFFFFF'\)/,
   '封面层必须复刻播放量图标');
-assert.match(page, /colors: \[\['#00000000', 0\], \['#99000000', 1\]\]/, 
+assert.match(page, /colors: \[\['#00000000', 0\], \['#99000000', 1\]\]/,
   '封面层必须复刻底部渐变');
 const coverLayer = page.slice(page.indexOf('HomeCoverMorphLayer()'), page.indexOf('@State isBiliLoggedIn'));
-assert.match(coverLayer, /coverMorphLayerRect\(\)\.x - this\.morphWinX\(\)/, 
+assert.match(coverLayer, /coverMorphLayerRect\(\)\.x - this\.morphWinX\(\)/,
   '封面层位置必须换算成相对裁剪窗口的局部坐标');
 assert.match(page, /if \(this\.coverMorphActive\) \{ this\.HomeCoverMorphLayer\(\) \}\s*\n\s*\}[\s\S]{0,900}?\.id\('home-morph-window'\)/,
   '封面和播放页必须在同一裁剪容器内');
@@ -221,41 +270,106 @@ assert.match(page, /const dur = this\.da \? 0 : HomeCardMorph\.RETURN_DURATION;/
   '返回收缩时长口径必须保留');
 const returnBlock = page.slice(page.indexOf('  private beginReturnCoverMorph('),
   page.indexOf('  private disposeCoverMorph('));
-assert.match(returnBlock, /AppNavigation\.requestPopHold\(\);[\s\S]{0,240}?AppNavigation\.back\([\s\S]{0,180}?this\.startCoverMorphReturnFollow\(\);[\s\S]{0,160}?this\.animateCoverMorphReturn\(/,
+// A layout query can report full screen throughout a running native opening animation.
+// Interrupt on the current render nodes without consulting or publishing that geometry.
+const reverseOpening = new Function('target', 'backUrl', 'AppNavigation', 'HomeCardMorph', 'Curve', 'logInfo',
+  page.match(/private reverseOpeningCover\([^)]*\): void \{([\s\S]*?)\n  \}/)[1]);
+{
+  const target = { x: 12, y: 120, width: 140, height: 80 };
+  const events = [];
+  let finish;
+  const player = {
+    coverMorphFallbackTimer: -1, coverMorphReturning: false, referenceAlive: true,
+    morphSourceChannel: 3, coverMorphVideoRect: () => ({ width: 440, height: 248 }),
+    getUIContext: () => ({
+      animateToImmediately(options, retarget) {
+        assert.equal(player.coverMorphReturning, false);
+        retarget();
+        assert.equal(player.coverMorphReturning, true);
+        assert.equal(player.coverMorphProgress, 0);
+        assert.deepEqual(player.coverMorphReturnTarget, target);
+        finish = options.onFinish;
+      }
+    }),
+    startCoverMorphReturnFollow() { events.push('follow'); },
+    restoreSettledCover() { events.push('land'); }
+  };
+  const nav = { finishPushHold() { events.push('end push'); },
+    requestPopHold(channel) { assert.equal(channel, 3); events.push('hold'); },
+    back({ url }) { assert.equal(url, 'pages/Index'); events.push('pop'); } };
+  reverseOpening.call(player, target, 'pages/Index', nav, { RETURN_DURATION: 300 }, { Linear: 0 }, () => {});
+  assert.deepEqual(events, ['end push', 'hold', 'pop', 'follow']);
+  finish();
+  assert.equal(events.at(-1), 'land');
+}
+assert.ok(returnBlock.indexOf('this.reverseOpeningCover(') >= 0 &&
+  returnBlock.indexOf('this.reverseOpeningCover(') < returnBlock.indexOf("getRectangleById('home-morph-window')"));
+// Interrupt a PGC push while the cover is ready but episode geometry is still pending.
+const pendingReturn = new Function('AppNavigation', 'backUrl', 'clearTimeout', 'logInfo',
+  returnBlock.slice(returnBlock.indexOf('): boolean {') + '): boolean {'.length,
+    returnBlock.indexOf('    // 跨方向时')));
+const tryStart = new Function(page.match(/private tryStartCoverMorph\(\): void \{([\s\S]*?)\n  \}/)[1]);
+for (const backUrl of ['', 'pages/Index']) {
+  const events = [];
+  const pending = {
+    coverMorphOwned: true, coverMorphFrom: { width: 119, height: 178 },
+    coverMorphActive: true, coverMorphStarted: false, coverMorphCoverReady: true,
+    morphAspectReady: false, morphAspectWaitTimer: 3, coverMorphStartFallbackTimer: 4,
+    coverMorphFramePollTimer: -1, coverMorphOrientationStable: () => true,
+    startCoverMorph() { events.push('late flight'); }
+  };
+  const nav = {
+    finishPushHold() { events.push('end push'); },
+    back(options) {
+      assert.equal(pending.coverMorphReturnEarlyHide, true);
+      assert.deepEqual(options, { url: backUrl, animated: false });
+      events.push('pop');
+    }
+  };
+  const interrupt = () => pendingReturn.call(pending, nav, backUrl, () => {}, () => {});
+  assert.equal(interrupt(), true);
+  pending.morphAspectReady = true;
+  tryStart.call(pending);
+  assert.equal(interrupt(), true, 'repeated Back must not pop the underlying page');
+  assert.equal(pending.morphAspectWaitTimer, -1);
+  assert.equal(pending.coverMorphStartFallbackTimer, -1);
+  assert.deepEqual(events, ['end push', 'pop']);
+}
+assert.match(returnBlock, /AppNavigation\.requestPopHold\(this\.morphSourceChannel, this\.leaveForNextPlayer\);[\s\S]{0,240}?AppNavigation\.back\([\s\S]{0,180}?this\.startCoverMorphReturnFollow\(\);[\s\S]{0,160}?this\.animateCoverMorphReturn\(/,
   '撤回打断后必须恢复先 back、再收缩的路径');
-assert.match(returnBlock, /const quickReturn = this\.coverMorphActive && measuredP < 0\.999;/, 
+assert.match(returnBlock, /const quickReturn = this\.coverMorphActive && measuredP < 0\.999;/,
   '进入中途返回必须识别为 quick return');
 assert.match(returnBlock, /const startP = quickReturn \? Math\.max\(0\.0001, measuredP\) : 1;/,
   'quick return 必须从实测窗口进度反缩，不能重置到整页');
 assert.match(returnBlock, /const firstFrameMissing = this\.coverFramePending \|\| this\.waitingForFirstFrame \|\| this\.coverMorphPosterOpacity > 0\.01;/,
   '返回必须先判断首帧是否未就绪');
-assert.match(returnBlock, /this\.coverMorphReturnCoverInstant = firstFrameMissing \|\|/, 
+assert.match(returnBlock, /this\.coverMorphReturnCoverInstant = firstFrameMissing \|\|/,
   '首帧未就绪时返回必须让外层封面第一帧就接管');
-assert.match(returnBlock, /if \(!firstFrameMissing\) this\.coverMorphPosterOpacity = 0;/, 
+assert.match(returnBlock, /if \(!firstFrameMissing\) this\.coverMorphPosterOpacity = 0;/,
   '首帧未就绪时不能提前清掉 poster，否则返回会缩一块空加载页');
-assert.match(returnBlock, /this\.coverMorphProgress = startP;/, 
+assert.match(returnBlock, /this\.coverMorphProgress = startP;/,
   '返回首帧 progress 必须接当前进入进度');
-assert.match(page, /private coverMorphReturnCoverRect\([^)]*\): HomeCardMorphRect \{[\s\S]{0,500}?const from = this\.coverMorphQuickReturn \? this\.coverMorphQuickCoverRect : this\.coverMorphTo;[\s\S]{0,400}?const size = this\.coverMorphCloseSize\(q\);[\s\S]{0,200}?const slide = this\.coverMorphCloseCenter\(q\);/, 
+assert.match(page, /private coverMorphReturnCoverRect\([^)]*\): HomeCardMorphRect \{[\s\S]{0,500}?const from = this\.coverMorphQuickReturn \? this\.coverMorphQuickCoverRect : this\.coverMorphTo;[\s\S]{0,400}?const size = this\.coverMorphCloseSize\(q\);[\s\S]{0,200}?const slide = this\.coverMorphCloseCenter\(q\);/,
   '返回封面必须从当前矩形/视频画面按关闭模型的尺寸、中心双通道收到卡片');
-assert.match(returnBlock, /getRectangleById\('home-morph-window'\)/, 
+assert.match(returnBlock, /getRectangleById\('home-morph-window'\)/,
   'quick return 必须读当前窗口实际渲染宽度反算起始进度');
-assert.match(returnBlock, /\(actualWinW - to\.width\) \/ spanW/, 
+assert.match(returnBlock, /\(actualWinW - to\.width\) \/ spanW/,
   '起始进度必须由实际窗口宽在卡片宽与整页宽之间线性反算');
 assert.match(page, /\.id\('home-morph-cover'\)/, '封面层必须有稳定 id 供 quick return 取实际矩形');
 assert.ok(!/setTimeout\(leave|settleAndLeave|this\.release\(\)\s*;\s*\n\s*if \(backUrl/.test(returnBlock),
   '返回不得再二次 pop 或提前 release');
 assert.match(returnBlock, /if \(!this\.coverMorphOwned\) return false;/,
   '返回必须只认本页消费过的转场，不能读全局 enterInstant');
-assert.match(page, /private disposeCoverMorph\(\): void \{[\s\S]{0,1400}?HomeCardMorph\.dispose\(\);/, 
+assert.match(page, /private disposeCoverMorph\(\): void \{[\s\S]{0,1400}?HomeCardMorph\.dispose\(\);/,
   '页面销毁必须清理服务状态');
-assert.match(page, /private disposeCoverMorph\(\): void \{[\s\S]{0,2400}?if \(this\.coverMorphOwned\) \{[\s\S]{0,120}?HomeCardMorph\.dispose\(\);/,
+assert.match(page, /private disposeCoverMorph\(\): void \{[\s\S]{0,2400}?if \(this\.coverMorphOwned && this\.morphGeneration === HomeCardMorph\.generation\) \{[\s\S]{0,120}?HomeCardMorph\.dispose\(\);/,
   '只有持有本次转场的页面才能清理服务状态');
 assert.ok(!/pageTransition\(\)/.test(page), '导航目的地不得再声明 PageTransition');
-assert.match(page, /AppNavigation\.requestPopHold\(\);/, '返回前必须向导航层申请退出持有');
+assert.match(page, /AppNavigation\.requestPopHold\(this\.morphSourceChannel, this\.leaveForNextPlayer\);/, '返回前必须向导航层申请退出持有');
 assert.match(page, /AppNavigation\.finishPopHold\(\);/, '收缩结束必须释放导航退出持有');
-assert.match(page, /@State private coverMorphReturning: boolean = false;/, 
+assert.match(page, /@State private coverMorphReturning: boolean = false;/,
   '返回标志必须是 @State，改变返回分支时才会重建窗口几何');
-assert.match(page, /@State private coverMorphQuickReturn: boolean = false;/, 
+assert.match(page, /@State private coverMorphQuickReturn: boolean = false;/,
   'quick return 标志必须是 @State');
 
 // ── 6) Navigation 接管转场：首页卡片 push 瞬时、播放页返回持有到收缩结束 ─────────
@@ -275,12 +389,12 @@ assert.match(navigation, /finishTransition\(\)/, '收缩结束必须显式结束
 // ── 7) 开关持久化（设置页 + EntryAbility 恢复 + --ps 联调）──────────────────────
 assert.match(ability, /pref\.getSync\('homeCardMorph', false\)/, 'EntryAbility 必须恢复开关');
 assert.match(ability, /\$ps|homeCardMorph/, '开关必须支持 --ps 联调');
-assert.match(read('entry/src/main/ets/pages/ProfilePage.ets'), /setting-home-card-morph/, 
+assert.match(read('entry/src/main/ets/pages/ProfilePage.ets'), /setting-home-card-morph/,
   '设置页必须有开关入口');
 
 // ── 8) 帧率门禁：新加补间必须声明高刷 ─────────────────────────────────────────
 const startBlock = page.slice(page.indexOf('private startCoverMorph'), page.indexOf('private finishCoverMorph'));
-assert.match(startBlock, /expectedFrameRateRange: \{ min: 60, max: 120, expected: 120 \}/, 
+assert.match(startBlock, /expectedFrameRateRange: \{ min: 60, max: 120, expected: 120 \}/,
   '撤回后 progress/reveal 动画必须继续声明 120Hz');
 assert.match(startBlock, /this\.da \? 0 : HomeCardMorph\.DURATION/, '录屏降级(dt)时必须 0ms');
 assert.ok(!/coverMorphAspectP(?!rogress)/.test(page), 
@@ -295,14 +409,14 @@ assert.match(revealBlock, /duration: HomeCardMorph\.OPEN_DURATION[\s\S]{0,400}?H
   '尺寸通道必须用打开动画的 ease 补间到整页');
 assert.match(revealBlock, /duration: HomeCardMorph\.OPEN_DURATION[\s\S]{0,400}?HomeCardMorph\.OPEN_CENTER_CURVE[\s\S]{0,800}?this\.coverMorphRevealCenter = 1;/,
   '中心通道必须用打开动画的另一条 ease 归中');
-assert.match(switchBlock, /duration: this\.da \? 0 : \(this\.coverMorphDirectFrame \? 160 : 220\),[\s\S]{0,1600}?this\.coverMorphOverlayOpacity = 0;/, 
+assert.match(switchBlock, /duration: this\.da \? 0 : \(this\.coverMorphDirectFrame \? 160 : 220\),[\s\S]{0,1600}?this\.coverMorphOverlayOpacity = 0;/,
   '快照直出时首帧淡入必须提前到 160ms');
-assert.match(page, /private coverMorphEnterCoverRect\([^)]*\): HomeCardMorphRect \{[\s\S]{0,400}?const f = Math\.max\(0, Math\.min\(1, size \/ 0\.5\)\);/, 
+assert.match(page, /private coverMorphEnterCoverRect\([^)]*\): HomeCardMorphRect \{[\s\S]{0,400}?const f = Math\.max\(0, Math\.min\(1, size \/ 0\.5\)\);/,
   '快照矩形必须在前 50% reveal 贴到视频区，不能拖到完全展开');
 const returnAlpha = new Function('HomeCardMorph', page.match(/private coverMorphLayerOpacity\(\): number \{\r?\n([\s\S]*?)\r?\n  \}/)[1]);
-assert.match(page, /private fadeCoverMorphOverlay\(\): void \{[\s\S]{0,700}?duration: this\.da \? 0 : \(this\.coverMorphDirectFrame \? 160 : 220\)[\s\S]{0,500}?this\.coverMorphOverlayOpacity = 0;/, 
+assert.match(page, /private fadeCoverMorphOverlay\(\): void \{[\s\S]{0,700}?duration: this\.da \? 0 : \(this\.coverMorphDirectFrame \? 160 : 220\)[\s\S]{0,500}?this\.coverMorphOverlayOpacity = 0;/,
   '快照路径必须 160ms 淡到首帧；URL 回退才用 220ms');
-assert.match(page, /\.opacity\(this\.coverMorphLayerOpacity\(\)\)/, 
+assert.match(page, /\.opacity\(this\.coverMorphLayerOpacity\(\)\)/,
   '封面层显隐必须由交叉淡入/淡出方法控制');
 assert.match(page, /private animateCoverMorphReturn\([\s\S]{0,1600}?expectedFrameRateRange: \{ min: 60, max: 120, expected: 120 \}/,
   '返回收缩必须声明 120Hz 帧率范围');
@@ -312,16 +426,16 @@ assert.doesNotMatch(page, /keyframeAnimateTo\(/, '播放页布局必须走常规
 assert.match(page, /\.borderRadius\(this\.coverMorphActive \? this\.morphWinRadius\(\) : 0\)\s*\.clip\(this\.coverMorphActive\)/,
   '播放页的裁剪尺寸和圆角必须走同一套补间');
 assert.match(card, /\.borderRadius\(HomeCardMorph\.CARD_RADIUS\)/);
-assert.match(home, /radius: HomeCardMorph\.CARD_RADIUS/);
+assert.match(source, /radius: HomeCardMorph\.CARD_RADIUS/);
 
 const joinTravel = Number(morph.match(/RETURN_JOIN_PROGRESS: number = ([\d.]+)/)[1]);
 const joinProgress = 1 - joinTravel;
 const animateReturnBody = page.match(/private animateCoverMorphReturn\(duration: number, onFinish: \(\) => void\): void \{\r?\n([\s\S]*?)\r?\n  \}/)[1];
 assert.equal((animateReturnBody.match(/animateTo\(\{/g) || []).length, 1,
   '返回进度本身只跑一条线性补间，关闭曲线在几何里求值');
-assert.match(animateReturnBody, /curve: Curve\.Linear/, 
+assert.match(animateReturnBody, /curve: Curve\.Linear/,
   '返回进度必须线性，否则会与关闭曲线组成二次缓动');
-assert.doesNotMatch(page, /splitCubicBezierAtProgress|HomeCardMorph\.RETURN_CURVE/, 
+assert.doesNotMatch(page, /splitCubicBezierAtProgress|HomeCardMorph\.RETURN_CURVE/,
   '返回不得再保留旧的 RETURN_CURVE 分段逻辑');
 assert.doesNotMatch(page, /private coverMorphReturnAnimator/, '返回动画不得依赖 JS 每帧状态回调');
 const opacityBody = page.match(/private morphContentOpacity\(\): number \{\r?\n([\s\S]*?)\r?\n  \}/)[1];
@@ -377,6 +491,21 @@ const extractMethod = (name, needsConstants) => {
 };
 extractMethod('coverMorphBezierAxis', false);
 extractMethod('coverMorphBezier', false);
+const openingSample = new Function('HomeCardMorph', 'Date', 'actualWindow', 'measuredP', 'measuredCenter',
+  returnBlock.slice(returnBlock.indexOf('    const useOpeningCurve'), returnBlock.indexOf('    const quickReturn')) +
+  '\nreturn [measuredP, measuredCenter];');
+const opening = { OPEN_DURATION: 300, OPEN_SIZE_CURVE: { x1: 0.16, y1: 0.39, x2: 0.21, y2: 0.98 },
+  OPEN_CENTER_CURVE: { x1: 0.16, y1: 0.11, x2: 0.01, y2: 0.90 } };
+const interruptState = { coverMorphActive: true, coverMorphRevealStartedAt: 1000,
+  coverMorphBezier: geometry.coverMorphBezier };
+const sample = (elapsed, widthProgress) => openingSample.call(interruptState, opening,
+  { now: () => 1000 + elapsed }, fullWindow, widthProgress, 0.25);
+assert.deepEqual(sample(0, 1), [0, 0], '首帧查询提前报整屏时应从卡片接手');
+const [sizeAt67, centerAt67] = sample(67, 1);
+assert.ok(sizeAt67 > 0 && sizeAt67 < 1 && centerAt67 > 0 && centerAt67 < sizeAt67,
+  '实机 67ms 内读到整屏时，尺寸与位移应分别沿展开曲线接手');
+assert.deepEqual(sample(67, 0.4), [0.4, 0.25], '可靠的中间矩形优先于时间估算');
+assert.deepEqual(sample(300, 1), [1, 1]);
 extractMethod('coverMorphCloseSize', true);
 extractMethod('coverMorphCloseCenter', true);
 extractMethod('coverMorphCloseAspectEase', false);
@@ -464,8 +593,21 @@ assert.match(page, /this\.coverMorphReturnEarlyHide = true;[\s\S]{0,200}?hide sh
 // ── 9) 画幅晚到：起飞前等待、飞行中补间、返回重算画幅 ───────────────────────
 assert.match(page, /private readonly MORPH_ASPECT_WAIT_MS: number = 300;/,
   '首次进入缺少画幅时必须在卡片位等待真实 ar，不能先按 16:9 展开');
-assert.match(page, /private tryStartCoverMorph\(\): void \{[\s\S]{0,500}?if \(!this\.coverMorphStarted && !this\.morphAspectReady\) \{[\s\S]{0,120}?this\.holdMorphForAspect\(\);/,
-  '封面就绪但画幅未就绪时必须等待，不能启动飞行');
+for (const [pgc, coverReady, expected] of [
+  [true, true, 'start'], [false, true, 'wait'], [true, false, '']
+]) {
+  let action = '';
+  tryStart.call({
+    isPgc_: pgc, coverMorphActive: true, coverMorphCoverReady: coverReady, morphAspectReady: false,
+    startCoverMorph() { action = 'start'; }, holdMorphForAspect() { action = 'wait'; }
+  });
+  assert.equal(action, expected, '海报就绪即可展开番剧，普通视频保留画幅等待');
+}
+const pgcEntry = page.slice(page.indexOf('const seasonIdParam ='), page.indexOf('const pgcInfo: PgcSeasonInfo | null = await'));
+assert.match(pgcEntry, /if \(this\.isPgc_ && this\.coverMorphDirectFrame && this\.cw > 1 && this\.ch > 1\) \{\s*this\.pgcContentDeferred = !this\.da;\s*this\.tryStartCoverMorph\(\);/,
+  '快照与播放区域就绪时，必须在等待分集请求前启动转场');
+assert.match(page, /postFrameCallback\(new PlaybackViewportFrameCallback\(\(\) => \{\s*if \(this\.referenceAlive && !this\.coverMorphReturning\) this\.pgcContentDeferred = false;/,
+  '展开后下一帧挂载播放器，快速返回后不可补建');
 assert.match(page, /private applyMorphSafeAspect\([^)]*\): boolean \{[\s\S]{0,1200}?expectedFrameRateRange: \{ min: 60, max: 120, expected: 120 \}/,
   '飞行中收到迟到画幅必须用 120Hz 补间，不能一帧改 target');
 assert.match(page, /if \(this\.applyMorphSafeAspect\(aspect, cid, true\)\) return;/,
@@ -493,13 +635,13 @@ assert.doesNotMatch(coverLoading, /backgroundColor|borderRadius|padding\(\d|\bTe
 
 // ── 10) 进入段采用桌面 App「打开」模型：尺寸/中心双通道 + 宽高比形变 ──────────
 assert.match(morph, /OPEN_DURATION: number = 300;/, '进入展开时长必须是桌面打开动画的 300ms');
-assert.match(morph, /OPEN_SIZE_CURVE: BezierCurve = \{ x1: 0\.16, y1: 0\.39, x2: 0\.21, y2: 0\.98 \};/, 
+assert.match(morph, /OPEN_SIZE_CURVE: BezierCurve = \{ x1: 0\.16, y1: 0\.39, x2: 0\.21, y2: 0\.98 \};/,
   '尺寸通道必须使用打开动画拟合的 ease-out');
-assert.match(morph, /OPEN_CENTER_CURVE: BezierCurve = \{ x1: 0\.16, y1: 0\.11, x2: 0\.01, y2: 0\.90 \};/, 
+assert.match(morph, /OPEN_CENTER_CURVE: BezierCurve = \{ x1: 0\.16, y1: 0\.11, x2: 0\.01, y2: 0\.90 \};/,
   '中心通道必须使用打开动画拟合的第二条 ease-out');
-assert.match(page, /this\.coverMorphRevealCenter = 0;[\s\S]{0,200}?this\.coverMorphPosterOpacity = 0;/, 
+assert.match(page, /this\.coverMorphRevealCenter = 0;[\s\S]{0,200}?this\.coverMorphPosterOpacity = 0;/,
   '切换帧必须同时把尺寸/中心两个通道清零');
-assert.match(page, /private coverMorphOpenAspectEase\(fw: number\): number \{[\s\S]*?0\.025 \/ 0\.743[\s\S]*?0\.718 \/ 0\.743/, 
+assert.match(page, /private coverMorphOpenAspectEase\(fw: number\): number \{[\s\S]*?0\.025 \/ 0\.743[\s\S]*?0\.718 \/ 0\.743/,
   '宽高比形变必须归一化桌面打开模型的 A_open，端点换成当前卡片/整页比例');
 
 const aspectBody = page.match(/private coverMorphOpenAspectEase\(fw: number\): number \{([\s\S]*?)\n  \}/)[1];
@@ -562,14 +704,14 @@ for (const u of [0, 0.25, 0.6, 1]) {
 }
 
 // ── 11) 返回段采用桌面 App「关闭」模型：尺寸/中心双通道 + 宽高比形变 ──────────
-assert.match(morph, /CLOSE_SIZE_CURVE: BezierCurve = \{ x1: 0\.45, y1: 0\.40, x2: 0\.59, y2: 0\.87 \};/, 
+assert.match(morph, /CLOSE_SIZE_CURVE: BezierCurve = \{ x1: 0\.45, y1: 0\.40, x2: 0\.59, y2: 0\.87 \};/,
   '返回尺寸通道必须使用桌面关闭动画拟合的曲线');
-assert.match(morph, /CLOSE_CENTER_CURVE: BezierCurve = \{ x1: 0\.54, y1: 0\.00, x2: 0\.41, y2: 0\.58 \};/, 
+assert.match(morph, /CLOSE_CENTER_CURVE: BezierCurve = \{ x1: 0\.54, y1: 0\.00, x2: 0\.41, y2: 0\.58 \};/,
   '返回中心通道必须使用 ease-in 的俯冲曲线');
 assert.equal(returnDuration, 300, '返回收缩时长必须与桌面关闭模型一致（300ms）');
-assert.match(page, /private coverMorphCloseAspectEase\(fw: number\): number \{[\s\S]*?-0\.630 \/ 0\.659[\s\S]*?1\.289 \/ 0\.659/, 
+assert.match(page, /private coverMorphCloseAspectEase\(fw: number\): number \{[\s\S]*?-0\.630 \/ 0\.659[\s\S]*?1\.289 \/ 0\.659/,
   '返回宽高比必须归一化 A_close，端点换成视频/卡片比例');
-assert.match(page, /private coverMorphReturnWindowRect\(\): HomeCardMorphRect \{[\s\S]*?return this\.coverMorphContainRect\(blended, cover\);/, 
+assert.match(page, /private coverMorphReturnWindowRect\(\): HomeCardMorphRect \{[\s\S]*?return this\.coverMorphContainRect\(blended, cover\);/,
   '返回裁剪窗口必须始终包住封面');
 
 // 关闭模型的核心手感：前半段尺寸已缩大半，中心几乎不动；后半段才俯冲。

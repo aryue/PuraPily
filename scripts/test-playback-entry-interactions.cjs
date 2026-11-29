@@ -100,8 +100,10 @@ async function main() {
     f.follow.reject(new Error('offline')); await tick();
     assert.equal(f.page.ldd, false, 'follow failure leaves the loaded content available');
   }
-  const routes = [], prefetches = [];
+  const routes = [], prefetches = [], covers = [];
   const mocks = { AppStorage: { get: () => 116 }, logError() {},
+    armChannelCover(_ui, channel, id, url) { covers.push([channel, id, url]); },
+    resizeImageUrl: url => url,
     AppNavigation: { pushUrl(route) { routes.push(route); return Promise.resolve(); } },
     prefetchVideoPlayback(...args) { prefetches.push(args); return new Promise(() => {}); },
     router: { pushUrl(route) { routes.push(route); return Promise.resolve(); } } };
@@ -120,12 +122,14 @@ async function main() {
     assert.deepEqual(prefetches[1], ['BVmessage', 0, 116]);
   }
   {
-    const page = load('pages/RegionChannelPage', '    private onCardClick(', '    private ', mocks);
+    const page = load('pages/RegionChannelPage', '    private coverElementId(', '    private Sidebar(', mocks);
     page.getUIContext = () => ({ getRouter: () => mocks.router });
-    page.onCardClick({ id: 'BVregion', aid: 123, cid: 8, coverUrl: 'region-cover', title: 'region' });
+    page.paneRids = [0, 211];
+    page.onCardClick({ id: 'BVregion', aid: 123, cid: 8, coverUrl: 'region-cover', title: 'region' }, 1);
+    assert.deepEqual(covers[0], [0, 'region-cover-1-211-BVregion', 'region-cover']);
     assert.equal(routes[2].params.coverUrl, 'region-cover'); assert.equal(routes[2].params.cid, 8);
     assert.deepEqual(prefetches[2], ['BVregion', 8, 116]);
-    page.onCardClick({ pgcSeasonId: 99, title: 'season', coverUrl: 'season-cover' });
+    page.onCardClick({ pgcSeasonId: 99, id: 'ss99', title: 'season', coverUrl: 'season-cover' }, 0);
     assert.equal(routes[3].params.mediaId, 99); assert.equal(prefetches.length, 3, 'PGC retains its own path');
   }
   console.log('PASS: compiled parallel interactions, independent content, stale responses, entry covers and immediate navigation');

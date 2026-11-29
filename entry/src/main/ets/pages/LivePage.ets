@@ -1,3 +1,5 @@
+import { HomeCardMorph } from '../services/HomeCardMorph';
+import { armChannelCover } from '../services/HomeCardMorphSource';
 import { HomeChannelReadingPosition } from '../utils/HomeChannelReadingPosition';
 import { HomeEntranceRows } from '../utils/HomeEntranceRows';
 import { HomeChannelCover } from '../components/HomeChannelCover';
@@ -341,12 +343,20 @@ export struct LivePage {
 
   // ==================== 页面跳转 ====================
 
-  private enterRoom(room: LiveFeedRoom): void {
+  @StorageProp('homeMorphFlyingCard') flyingCard: string = '';
+
+  private coverElementId(room: LiveFeedRoom): string {
+    return `live-cover-${room.roomId}`;
+  }
+
+  private enterRoom(room: LiveFeedRoom, fromCard: boolean = false): void {
     if (room.roomId <= 0) return;
+    const morph = fromCard && armChannelCover(this.getUIContext(), 1, this.coverElementId(room), resizeImageUrl(room.cover, 960));
     this.collapsePanel();
     AppNavigation.pushUrl({
       url: 'pages/LivePlayerPage',
-      params: { roomId: room.roomId, rooms: [room, ...this.dataSource.getRawItems().filter(item => item.roomId !== room.roomId)],
+      params: { roomId: room.roomId, homeCoverGeneration: morph ? HomeCardMorph.generation : 0,
+        rooms: [room, ...this.dataSource.getRawItems().filter(item => item.roomId !== room.roomId)],
         roomIds: this.dataSource.getRawItems().map(item => item.roomId),
         areaId: this.selectedAreaId, roomPage: this.pageNum }
     });
@@ -478,6 +488,8 @@ export struct LivePage {
             }
           }
           .width('100%')
+          .id(this.coverElementId(room))
+          .visibility(this.flyingCard === this.coverElementId(room) ? Visibility.Hidden : Visibility.Visible)
           .borderRadius(CHANNEL_CARD_RADIUS)
           .clip(true)
           .backgroundColor(this.isDarkMode ? '#333333' : '#F0F0F0') // 封面容器背景
@@ -513,7 +525,7 @@ export struct LivePage {
               .fontSize(11)
               .fontColor(this.isDarkMode ? '#888888' : '#999999')
               .flexShrink(0)
-            VideoCardMoreButton({ title: room.title, actionText: '进入直播间', onActivate: () => this.enterRoom(room) })
+            VideoCardMoreButton({ title: room.title, actionText: '进入直播间', onActivate: () => this.enterRoom(room, true) })
           }
           .width('100%')
           .margin({ top: 4, left: 2, right: 2 })
@@ -539,7 +551,7 @@ export struct LivePage {
     .clip(true)
     .shadow({ radius: 8, color: this.isDarkMode ? '#40000000' : '#20000000', offsetY: 4 })
     .clickEffect({ level: 0, scale: 0.9 })
-    .onClick(() => this.enterRoom(room))
+    .onClick(() => this.enterRoom(room, true))
   }
 
   // ==================== 主构建 ====================
@@ -682,7 +694,10 @@ export struct LivePage {
             })
           }
           .scrollBar(BarState.Off).edgeEffect(EdgeEffect.Spring)
+          .onTouch((event: TouchEvent) => AppNavigation.onChannelTouch(1, event))
+          .onScrollStart(() => { AppNavigation.setChannelScrolling(1, true); })
           .onScrollStop(() => {
+            AppNavigation.setChannelScrolling(1, false);
             this.readingPosition.remember(this.getUIContext(), this.scroller,
               homeHeaderTopInset(this.statusBarHeight, this.hideStatusBar, this.homeSearchRowHeight));
           })

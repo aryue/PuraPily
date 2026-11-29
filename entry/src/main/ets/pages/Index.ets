@@ -487,7 +487,8 @@ struct Index {
       .clip(true)
       .id('home-title-moving-group')
     }
-    .width('100%').height('100%').clip(true).hitTestBehavior(HitTestMode.Transparent)
+    .width('100%').height(this.headerTopInset() + this.titleContentHeight)
+      .clip(true).hitTestBehavior(HitTestMode.Transparent)
       .id('home-title-viewport')
       .onSizeChange((_previous: SizeOptions, size: SizeOptions) => {
         const width = Number(size.width);
@@ -547,6 +548,11 @@ struct Index {
               .barHeight(0).scrollable(false).animationDuration(150)
               .onChange((index: number) => { this.activeTab = index; })
               .width('100%').height('100%')
+              // Keep the controls mounted while the search row slides. Only the clipped
+              // viewport changes height; each glass surface retains its native title scope.
+              if (this.activeTab === 0) {
+                this.HomeTitle()
+              }
             }.width('100%').layoutWeight(1).clip(true)
             if (!this.floatingBottomBar) {
               Row() {
@@ -561,12 +567,7 @@ struct Index {
           }.width('100%').height('100%')
         }
         .backgroundColor(Color.Transparent)
-        .titleMode(NavigationTitleMode.Mini).hideBackButton(true).mode(NavigationMode.Stack)
-        .hideTitleBar(this.activeTab !== 0)
-        .title({ builder: (): void => { this.HomeTitle(); }, height: this.headerTopInset() + this.titleContentHeight }, {
-          barStyle: BarStyle.STACK,
-          backgroundColor: Color.Transparent
-        })
+        .hideTitleBar(true).hideBackButton(true).mode(NavigationMode.Stack)
         .navDestination(this.PageMap)
         .customNavContentTransition((from: NavContentInfo, to: NavContentInfo,
           operation: NavigationOperation): NavigationAnimatedTransition | undefined =>

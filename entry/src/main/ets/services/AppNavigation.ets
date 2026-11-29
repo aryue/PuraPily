@@ -16,6 +16,7 @@ export interface AppRouteOptions {
 
 export interface AppPopOptions {
   url?: string;
+  animated?: boolean;
 }
 
 interface PendingRoute {
@@ -95,6 +96,15 @@ export class NavPageHost {
   }
 }
 
+type RetirePlayer = (removed: () => void) => void;
+
+interface CardEntryRetirement {
+  generation: number;
+  outgoing: NavigationTransitionProxy;
+  entryEnded: boolean;
+  navigationEnded: boolean;
+}
+
 class AppNavigationService {
   private stack: NavPathStack | null = null;
   private indexVisible: boolean = false;
@@ -102,9 +112,19 @@ class AppNavigationService {
   private pendingRoutes: PendingRoute[] = [];
   private topListeners: AppRouteListener[] = [];
   private visibleHosts: NavPageHost[] = [];
+  private popScrollChannel: number = -1;
+  private popChannelScrolling: boolean = false;
+  private popCoverSettled: boolean = false;
   private popHoldArmed: boolean = false;
   private popProxy: NavigationTransitionProxy | null = null;
+  private previousPlayer?: CardEntryRetirement;
+  private leavePlayer?: () => void;
+  private popTouches: Set<number> = new Set<number>();
+  private popIdleTimer: number = -1;
+  private retirePlayer?: RetirePlayer;
+  private removingPlayer: boolean = false;
   private instantPushArmed: boolean = false;
+  private livePushArmed: boolean = false;
   private pushHoldArmed: boolean = false;
   private pushProxy: NavigationTransitionProxy | null = null;
   private restorePushDeadline_: number = -1;
@@ -112,12 +132,12 @@ class AppNavigationService {
   private beforeVideoPush_: BeforeVideoPush | null = null;
 
   bind(stack: NavPathStack): void {
+    this.finishPreviousPlayer();
     this.stack = stack;
     this.indexVisible = false;
     this.appInBackground = false;
     this.visibleHosts = [];
-    this.popProxy = null;
-    this.popHoldArmed = false;
+    this.resetPopHold();
     this.instantPushArmed = false;
     this.syncDepth();
   }
@@ -140,6 +160,8 @@ class AppNavigationService {
 
   notifyAppBackground(): void {
     this.appInBackground = true;
+    this.finishPreviousPlayer();
+    if (this.popCoverSettled && this.popScrollChannel >= 0) this.finishPopHold();
     const host = this.topHost();
     if (host) host.notifyHidden();
   }
@@ -188,15 +210,30 @@ class AppNavigationService {
   }
 
   async pushUrl(options: AppRouteOptions): Promise<void> {
+    this.finishPreviousPlayer();
     const morph = HomeCardMorph.peekArmed();
     const floating = FloatingVideoTransition.active();
     const pushIntent: 'morph' | 'floating' | 'none' = morph ? 'morph' : (floating ? 'floating' : 'none');
     if (!this.stack || !this.indexVisible) {
+      if (this.popProxy && this.popScrollChannel >= 0) this.finishPopHold();
       this.pendingRoutes.push({ url: options.url, params: options.params, replace: false,
         pushIntent: pushIntent });
       return Promise.resolve();
     }
     const name = this.normalize(options.url);
+    const liveMorph = name === AppRoutes.LIVE_PLAYER && morph &&
+      options.params?.['homeCoverGeneration'] === HomeCardMorph.generation;
+    if (this.popProxy && this.popScrollChannel >= 0) {
+      if ((name === AppRoutes.VIDEO_PLAYER && morph) || liveMorph) {
+        const leave = this.leavePlayer;
+        this.previousPlayer = { generation: HomeCardMorph.generation, outgoing: this.popProxy,
+          entryEnded: false, navigationEnded: false };
+        this.resetPopHold();
+        leave?.();
+      } else {
+        this.finishPopHold();
+      }
+    }
     if (name === AppRoutes.INDEX) {
       this.stack.clear(true);
       this.emitTopChanged();
@@ -213,7 +250,13 @@ class AppNavigationService {
       // 立即 finishTransition() 会把 from 页撤掉，透明播放页底下只剩壁纸。
       this.pushHoldArmed = pushIntent !== 'none';
     }
-    this.stack.pushPathByName(name, options.params ?? EMPTY_ROUTE_PARAMS, true);
+    this.livePushArmed = liveMorph;
+    try {
+      this.stack.pushPathByName(name, options.params ?? EMPTY_ROUTE_PARAMS, true);
+    } catch (error) {
+      this.finishPreviousPlayer();
+      throw error as Error;
+    }
     this.emitTopChanged();
     this.schedulePopHoldCleanup();
     setTimeout((): void => { this.instantPushArmed = false; }, 200);
@@ -221,6 +264,8 @@ class AppNavigationService {
   }
 
   replaceUrl(options: AppRouteOptions): Promise<void> {
+    this.finishPreviousPlayer();
+    if (this.popCoverSettled) this.finishPopHold();
     if (!this.stack || !this.indexVisible) {
       this.pendingRoutes.push({ url: options.url, params: options.params, replace: true,
         pushIntent: 'none' });
@@ -238,26 +283,29 @@ class AppNavigationService {
   }
 
   back(options?: AppPopOptions): Promise<void> {
+    this.finishPreviousPlayer();
+    if (this.popCoverSettled) this.finishPopHold();
     if (!this.stack) return Promise.resolve();
     const size = this.stack.size();
     if (size <= 0) return Promise.resolve();
     const target = options?.url ? this.normalize(options.url) : '';
+    const animated = options?.animated ?? true;
     if (target.length > 0) {
       if (target === AppRoutes.INDEX) {
-        this.stack.clear(true);
+        this.stack.clear(animated);
         this.emitTopChanged();
         this.schedulePopHoldCleanup();
         return Promise.resolve();
       }
       const indexes = this.stack.getIndexByName(target);
       if (indexes.length > 0) {
-        this.stack.popToIndex(indexes[indexes.length - 1], true);
+        this.stack.popToIndex(indexes[indexes.length - 1], animated);
         this.emitTopChanged();
         this.schedulePopHoldCleanup();
         return Promise.resolve();
       }
     }
-    this.stack.pop(true);
+    this.stack.pop(animated);
     this.emitTopChanged();
     this.schedulePopHoldCleanup();
     return Promise.resolve();
@@ -268,6 +316,7 @@ class AppNavigationService {
    * 过场动画——那会和 PiP 窗口的放大叠在一起，造成“先放大再变条”的怪异路径。
    */
   clearToHomeImmediate(): void {
+    this.finishPreviousPlayer();
     if (!this.stack) return;
     this.stack.clear(false);
     this.emitTopChanged();
@@ -292,15 +341,119 @@ class AppNavigationService {
     return 'pages/' + (name.length > 0 ? name : AppRoutes.INDEX);
   }
 
-  requestPopHold(): void {
+  // A new touch can precede onScrollStart, or stop a fling without starting another.
+  onChannelTouch(channel: number, event: TouchEvent): void {
+    if (channel !== this.popScrollChannel || event.type === TouchType.Move) return;
+    if (event.type === TouchType.Cancel) {
+      this.popTouches.clear();
+    } else {
+      for (const touch of event.changedTouches) {
+        if (event.type === TouchType.Down) this.popTouches.add(touch.id);
+        if (event.type === TouchType.Up) this.popTouches.delete(touch.id);
+      }
+    }
+    if (this.popTouches.size > 0) this.cancelPopIdle();
+    else this.schedulePopIdle();
+  }
+
+  isChannelReturnScrolling(channel: number): boolean {
+    return channel === this.popScrollChannel && this.popChannelScrolling;
+  }
+
+  setChannelScrolling(channel: number, scrolling: boolean): boolean {
+    if (this.popScrollChannel !== channel) return false;
+    this.popChannelScrolling = scrolling;
+    if (scrolling) this.cancelPopIdle();
+    else this.schedulePopIdle();
+    return scrolling;
+  }
+
+  /** The caller can release playback as soon as the source cover is visible. */
+  settlePopCover(retirePlayer?: RetirePlayer): boolean {
+    this.popCoverSettled = true;
+    if (this.popScrollChannel >= 0 && this.popProxy && !this.appInBackground) {
+      this.retirePlayer = retirePlayer;
+      this.schedulePopIdle();
+      return true;
+    }
+    this.finishPopHold();
+    return false;
+  }
+
+  private cancelPopIdle(): void {
+    if (this.popIdleTimer !== -1) clearTimeout(this.popIdleTimer);
+    this.popIdleTimer = -1;
+  }
+
+  private schedulePopIdle(): void {
+    const owner = this.popProxy;
+    if (!owner || !this.popCoverSettled || this.removingPlayer || this.popChannelScrolling ||
+      this.popTouches.size > 0 || this.popIdleTimer !== -1) return;
+    // Let a follow-up drag interrupt either phase. Removing the ArkUI tree and ending
+    // the navigation transaction in the same frame used to block the list's stop callback.
+    this.popIdleTimer = setTimeout(() => {
+      if (owner !== this.popProxy) return;
+      this.popIdleTimer = -1;
+      const retire = this.retirePlayer;
+      if (retire) {
+        this.retirePlayer = undefined;
+        this.removingPlayer = true;
+        retire(() => {
+          if (owner !== this.popProxy) return;
+          this.removingPlayer = false;
+          this.schedulePopIdle();
+        });
+      } else {
+        this.finishPopHold();
+      }
+    }, 240);
+  }
+
+  requestPopHold(scrollChannel: number = -1, leavePlayer?: () => void): void {
+    this.leavePlayer = leavePlayer;
+    this.popScrollChannel = scrollChannel;
+    this.popChannelScrolling = false;
+    this.popCoverSettled = false;
     this.popHoldArmed = true;
   }
 
-  finishPopHold(): void {
+  private resetPopHold(): void {
+    this.cancelPopIdle();
+    this.leavePlayer = undefined;
+    this.popTouches.clear();
+    this.retirePlayer = undefined;
+    this.removingPlayer = false;
+    this.popScrollChannel = -1;
+    this.popCoverSettled = false;
+    this.popChannelScrolling = false;
     this.popHoldArmed = false;
-    const proxy = this.popProxy;
     this.popProxy = null;
+  }
+
+  finishPopHold(): void {
+    const proxy = this.popProxy;
+    this.resetPopHold();
     if (proxy) proxy.finishTransition();
+  }
+
+  cardEntryEnded(generation: number): void {
+    const previous = this.previousPlayer;
+    if (!previous || previous.generation !== generation) return;
+    previous.entryEnded = true;
+    if (previous.navigationEnded) this.schedulePreviousPlayerRelease(previous);
+  }
+
+  private schedulePreviousPlayerRelease(previous: CardEntryRetirement): void {
+    setTimeout(() => {
+      if (this.previousPlayer === previous) this.finishPreviousPlayer();
+    }, 0);
+  }
+
+  private finishPreviousPlayer(): void {
+    const previous = this.previousPlayer;
+    if (!previous) return;
+    this.previousPlayer = undefined;
+    previous.outgoing.finishTransition();
   }
 
   /**
@@ -359,24 +512,36 @@ class AppNavigationService {
    */
   navTransition(from: NavContentInfo, to: NavContentInfo, operation: NavigationOperation): NavigationAnimatedTransition | undefined {
     if (operation === NavigationOperation.PUSH) {
-      if (to.name === AppRoutes.VIDEO_PLAYER &&
-        (this.instantPushArmed || FloatingVideoTransition.active())) {
+      if ((to.name === AppRoutes.VIDEO_PLAYER && (this.instantPushArmed || FloatingVideoTransition.active())) ||
+        (to.name === AppRoutes.LIVE_PLAYER && this.livePushArmed)) {
+        this.livePushArmed = false;
         this.instantPushArmed = false;
         this.pushHoldArmed = false;
+        const previous = this.previousPlayer;
+        let owner: NavigationTransitionProxy | null = null;
         return {
           timeout: 1200,
           transition: (proxy: NavigationTransitionProxy): void => {
+            owner = proxy;
             this.pushProxy = proxy;
           },
           onTransitionEnd: (_success: boolean): void => {
-            this.pushProxy = null;
+            if (this.pushProxy === owner) this.pushProxy = null;
+            if (previous && this.previousPlayer === previous) {
+              previous.navigationEnded = true;
+              // Navigation can time out while the player still holds its cover for the first frame.
+              if (previous.entryEnded || (HomeCardMorph.generation === previous.generation && HomeCardMorph.peekArmed())) {
+                this.schedulePreviousPlayerRelease(previous);
+              }
+            }
           }
         };
       }
       return undefined;
     }
-    if (operation !== NavigationOperation.POP || from.name !== AppRoutes.VIDEO_PLAYER) return undefined;
-    if (this.instantPopArmed || FloatingVideoTransition.active()) {
+    if (operation !== NavigationOperation.POP ||
+      (from.name !== AppRoutes.VIDEO_PLAYER && from.name !== AppRoutes.LIVE_PLAYER)) return undefined;
+    if (from.name === AppRoutes.VIDEO_PLAYER && (this.instantPopArmed || FloatingVideoTransition.active())) {
       this.instantPopArmed = false;
       return {
         timeout: 1,
@@ -385,13 +550,17 @@ class AppNavigationService {
     }
     if (this.popHoldArmed) {
       this.popHoldArmed = false;
+      let owner: NavigationTransitionProxy | null = null;
       return {
-        timeout: 1000,
+        timeout: this.popScrollChannel >= 0 ? 15000 : 1000,
         transition: (proxy: NavigationTransitionProxy): void => {
+          owner = proxy;
           this.popProxy = proxy;
         },
         onTransitionEnd: (_success: boolean): void => {
-          this.popProxy = null;
+          if (this.previousPlayer?.outgoing === owner) this.previousPlayer = undefined;
+          if (owner !== this.popProxy) return;
+          this.resetPopHold();
         }
       };
     }

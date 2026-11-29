@@ -1,5 +1,6 @@
 import { HomeEntranceRows, HomeEntranceCell } from '../utils/HomeEntranceRows';
 import { HomeChannelReadingPosition } from '../utils/HomeChannelReadingPosition';
+import { AppNavigation } from '../services/AppNavigation';
 const ENTRANCE_FALLBACK_MS: number = 750;
 const ENTRANCE_COMPLETION_MS: number = 520;
 const ENTRANCE_SETTLE_RESTORE_MS: number = 16;
@@ -112,7 +113,8 @@ export struct HomeChannelCardEntrance {
     if (this.entranceScale === 1 || !this.paneActive || !this.homeActive || this.navCovered ||
       (this.activeChannel !== this.channelIndex && (this.artworkMask & (1 << this.channelIndex)) === 0)) return;
     this.clearEntranceTimers();
-    if (this.revealedCardIds.has(this.cardKey) || this.navCovered) {
+    if (AppNavigation.isChannelReturnScrolling(this.channelIndex) || this.revealedCardIds.has(this.cardKey)) {
+      this.revealedCardIds.add(this.cardKey);
       this.entranceScale = 1;
       return;
     }

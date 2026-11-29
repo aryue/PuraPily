@@ -10,6 +10,7 @@
  * - season_type=2 影视（电影/电视剧/纪录片）
  * - type=1 综合排序
  */
+import { getFeed } from './FeedHttp';
 import { http } from '@kit.NetworkKit';
 import { logInfo, logWarn, logError } from '../utils/Logger';
 
@@ -22,6 +23,7 @@ export interface PgcSeason {
   title: string;
   subTitle: string;    // 副标题（如「羁绊连结，传承信念」）
   cover: string;
+  episodeCover: string;
   score: string;       // 评分字符串（"9.7"，无评分时为空）
   indexShow: string;   // 集数/上映信息（"全8话"、"2022年6月30日上映"）
   badge: string;       // 角标（"独家"/"大会员"/""）
@@ -163,7 +165,6 @@ export async function fetchPgcSeasonsByParams(
   pageSize: number = 20,
   params: Record<string, string> = {}
 ): Promise<PgcSeason[]> {
-  const httpRequest = http.createHttp();
   try {
     // ⭐ 索引模式用 type=0（综合），配合各维度筛选参数
     const indexType = params['type'] || '0';
@@ -178,12 +179,7 @@ export async function fetchPgcSeasonsByParams(
     }
     logInfo(`[PgcApi] 请求番剧索引列表: season_type=${seasonType}, page=${page}`);
 
-    const response = await httpRequest.request(url, {
-      method: http.RequestMethod.GET,
-      header: getHeaders(),
-      connectTimeout: 10000,
-      readTimeout: 10000
-    });
+    const response = await getFeed(url, getHeaders());
 
     if (response.responseCode !== 200) {
       logWarn(`[PgcApi] HTTP ${response.responseCode}`);
@@ -202,12 +198,14 @@ export async function fetchPgcSeasonsByParams(
     return rawList.map((item: Record<string, Object>): PgcSeason => {
       const firstEp = item['first_ep'] as Record<string, Object> || {};
       const cover = String(item['cover'] ?? '');
+      const episodeCover = String(firstEp['cover'] ?? '');
       return {
         seasonId: Number(item['season_id'] ?? 0),
         mediaId: Number(item['media_id'] ?? 0),
         title: String(item['title'] ?? ''),
         subTitle: String(item['subTitle'] ?? ''),
-        cover: cover.startsWith('http') ? cover : `https:${cover}`,
+        cover: cover.startsWith('//') ? `https:${cover}` : cover,
+        episodeCover: episodeCover.startsWith('//') ? `https:${episodeCover}` : episodeCover,
         score: String(item['score'] ?? ''),
         indexShow: String(item['index_show'] ?? ''),
         badge: String(item['badge'] ?? ''),
@@ -219,7 +217,5 @@ export async function fetchPgcSeasonsByParams(
   } catch (err) {
     logError(`[PgcApi] 异常: ${err}`);
     return [];
-  } finally {
-    httpRequest.destroy();
   }
 }

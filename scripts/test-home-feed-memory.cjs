@@ -95,7 +95,7 @@ assert.equal(pool.maxCount, 8);
 channel.showArtwork(3, 2);
 assert.equal(pool.maxCount, 100, 'restore the original pool limit before showing recommendation');
 
-for (const page of ['HomePage', 'LivePage', 'PgcChannelPage']) {
+for (const page of ['HomePage', 'LivePage']) {
   const source = read(`pages/${page}.ets`);
   assert.match(source, /Scroll\(this\.[^)]*Scroller!?\)\s*\{\s*LazyColumnLayout\(\)/i,
     `${page} must forward the outer viewport through a lazy column`);
@@ -105,5 +105,26 @@ for (const page of ['HomePage', 'LivePage', 'PgcChannelPage']) {
   assert.doesNotMatch(source, /\bWaterFlow\(\s*(?:\{|\))/,
     `${page} must not put an independently scrolling waterfall inside the outer Scroll`);
 }
+
+const seasons = read('pages/PgcChannelPage.ets');
+assert.match(seasons, /List\(\{ scroller: this\.scroller \}\) \{/);
+assert.match(seasons, /ListItemGroup\(\{ space: this\.cardListMargin, footer: this\.seasonListFooter \}\) \{\s*LazyForEach\(this\.dataSource,[\s\S]*?ListItem\(\) \{/);
+assert.match(seasons, /\.lanes\(this\.gridColumns\(\), this\.cardListMargin\)/);
+const seasonPageSize = Number(seasons.match(/readonly PAGE_SIZE: number = (\d+);/)[1]);
+for (const columns of [3, 4]) {
+  assert.equal(seasonPageSize % columns, 0, 'a page boundary must not split a poster row on these layouts');
+}
+assert.match(seasons, /PGC_IDLE_CACHE_ROWS: number = PGC_PREFETCH_ROWS \+ 1;/,
+  'prepare one more complete row while idle than during ordinary scrolling');
+assert.match(seasons, /\.cachedCount\(\{ minCount: this\.cacheMinRows, maxCount: PGC_IDLE_CACHE_ROWS \}, false\)/);
+assert.match(seasons, /cacheMinRows: number = PGC_IDLE_CACHE_ROWS;/);
+assert.match(seasons, /\.onScrollStop\(\(\) => \{\s*this\.cacheMinRows = PGC_IDLE_CACHE_ROWS;/,
+  'raising only the cache ceiling does not prepare the complete row on this list');
+assert.match(seasons, /this\.cacheMinRows = returning \? 0 : PGC_PREFETCH_ROWS;/,
+  'prepare offscreen posters while idle without requiring extra rows during a fling');
+assert.match(seasons, /remaining <= PGC_PREFETCH_ROWS \* this\.gridColumns\(\)/,
+  'request the next page before scrolling reaches the end of the prepared rows');
+assert.doesNotMatch(seasons, /Scroll\(this\.scroller\)|LazyVGridLayout\(/,
+  'the list owns the scrolling viewport and its idle-time row cache');
 
 console.log('PASS home retained channel state and viewport-driven card layouts');

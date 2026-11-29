@@ -1,14 +1,13 @@
+import { PgcSeasonCard } from '../components/PgcSeasonCard';
+import { CoverFlight } from '../components/HomeCoverNode';
+import { armChannelCover } from '../services/HomeCardMorphSource';
 import { HomeChannelReadingPosition } from '../utils/HomeChannelReadingPosition';
 import { HomeEntranceRows } from '../utils/HomeEntranceRows';
-import { HomeChannelCover } from '../components/HomeChannelCover';
 import { AppNavigation } from '../services/AppNavigation';
 import { HomeInitialLoading } from '../components/HomeInitialLoading';
 import { HomeChannelCardEntrance } from '../components/HomeChannelCardEntrance';
 import { GlassMaterial } from '../utils/GlassMaterial';
-import { cardItemBg } from '../utils/CardStyle';
-import { CHANNEL_CARD_RADIUS, ChannelCardSurface } from '../components/ChannelCardSurface';
 import { HOME_SEARCH_ROW_HEIGHT, homeHeaderTopInset } from '../utils/HomeHeaderLayout';
-import { VideoCardMoreButton } from '../components/VideoCardMoreButton';
 import { HomeBarScrollTracker } from '../utils/HomeBarScrollTracker';
 import { HomeRefreshIndicator } from '../components/HomeRefreshIndicator';
 import { publishHomeScrollOffset } from '../utils/HomeScrollOffset';
@@ -19,8 +18,7 @@ import { publishHomeScrollOffset } from '../utils/HomeScrollOffset';
  * - 双列瀑布流卡片 + 下拉刷新 + 上拉加载更多
  * - 点击卡片 → VideoPlayerPage（传 mediaId，复用搜索页 PGC 跳转方式）
  */
-import { curves, display, mediaquery, LazyColumnLayout, LazyColumnLayoutAttribute,
-  LengthMetrics } from '@kit.ArkUI';
+import { curves, display, mediaquery, UIUtils } from '@kit.ArkUI';
 import { common } from '@kit.AbilityKit';
 import { preferences } from '@kit.ArkData';
 import { logError } from '../utils/Logger';
@@ -35,7 +33,10 @@ import {
 import { FirstScreenDataSource } from '../model/FirstScreenDataSource';
 import { resizeImageUrl } from '../utils/ImageUrl';
 
-@Component({ freezeWhenInactive: true })
+const PGC_PREFETCH_ROWS: number = 3;
+const PGC_IDLE_CACHE_ROWS: number = PGC_PREFETCH_ROWS + 1;
+
+@Component({ freezeWhenInactive: true, reusePool: 'perInstance', poolAccepts: [PgcSeasonCard] })
 export struct PgcChannelPage {
   private entranceRows: HomeEntranceRows = new HomeEntranceRows();
   private readingPosition: HomeChannelReadingPosition = new HomeChannelReadingPosition();
@@ -48,7 +49,6 @@ export struct PgcChannelPage {
   /** ⭐ 面板锁定状态：锁定后展开面板默认全部展开（番剧页收起按钮左侧的锁定/解锁按钮控制，persist 持久化） */
   @State panelLocked: boolean = false;
 
-  @StorageProp('videoCardEdgeLight') videoCardEdgeLight: boolean = false;
   @StorageLink('isDarkMode') isDarkMode: boolean = false;
   @StorageLink('customThemeColor') customThemeColor: string = '#007DFF';
   @StorageLink('statusBarHeight') statusBarHeight: number = 0;
@@ -57,13 +57,6 @@ export struct PgcChannelPage {
   @StorageLink('hideStatusBar') hideStatusBar: boolean = false;
   @StorageLink('cardListBorderRadius') cardListBorderRadius: number = 12;
   @StorageLink('cardListMargin') cardListMargin: number = 12;
-  // ⚠️ 卡片样式扩展（与消息页/动态页一致）：透明样式/背景透明度/边框
-  @StorageLink('cardTransparentStyle') cardTransparentStyle: boolean = false;
-  @StorageLink('cardBgOpacity') cardBgOpacity: number = 30;
-  @StorageLink('cardBorderWidth') cardBorderWidth: number = 1;
-  @StorageLink('cardBorderOpacity') cardBorderOpacity: number = 15;
-  @StorageLink('cardCustomColor') cardCustomColor: string = '#007DFF';
-  @StorageLink('cardBorderFollowTheme') cardBorderFollowTheme: boolean = true;
   @StorageLink('da') da: boolean = false;
   @StorageLink('refreshHomeFlag') @Watch('onRefreshFlagChange') refreshFlag: number = 0;
   @StorageLink('scrollToTopFlag') @Watch('onScrollToTop') scrollToTopFlag: number = 0;
@@ -111,17 +104,18 @@ export struct PgcChannelPage {
   @State isLoadingMore: boolean = false;
   private pageNum: number = 1;
   private hasMore: boolean = true;
-  private readonly PAGE_SIZE: number = 20;
+  // A page of 20 splits the seventh three-column row across two requests.
+  private readonly PAGE_SIZE: number = 24;
   private barScrollTracker: HomeBarScrollTracker = new HomeBarScrollTracker(10);
   // ⭐ 横竖屏检测：竖屏 3 列，横屏 4 列
   @State isLandscape: boolean = false;
   @State private gridWidth: number = 360;
+  @State private cacheMinRows: number = PGC_IDLE_CACHE_ROWS;
   private landscapeListener: mediaquery.MediaQueryListener | null = null;
 
-  // 入场动画
-
-
   aboutToAppear() {
+    const pool = UIUtils.getCustomComponentContext(this).getReusePool()?.getReusableInfo(PgcSeasonCard);
+    if (pool && !Array.isArray(pool)) pool.maxCount = this.gridColumns() * 2;
     this.setupMediaQuery();
     this.loadPanelLocked();
     this.loadData(true);
@@ -149,6 +143,7 @@ export struct PgcChannelPage {
   }
 
   aboutToDisappear() {
+    this.loadGeneration++;
     this.readingPosition.reset();
     if (this.landscapeListener) {
       this.landscapeListener.off('change');
@@ -180,16 +175,19 @@ export struct PgcChannelPage {
     this.readingPosition.reset();
     if (!AppStorage.get<boolean>('homeFeedActive') || AppStorage.get<number>('homeChannelIndex') !== this.channelIndex) return;
     if (this.scroller) {
-      this.scroller.scrollTo({ xOffset: 0, yOffset: 0, animation: { duration: this.da ? 0 : 300 } });
+      this.scroller.scrollToIndex(0, !this.da, ScrollAlign.START);
     }
   }
 
   // ⭐ 防重入：面板信号与 Refresh 回调可能同时触发加载，避免重复请求导致信息流重置
   private isLoadingData: boolean = false;
+  private loadGeneration: number = 0;
 
   private async loadData(isRefresh: boolean, silent: boolean = false): Promise<void> {
     if (isRefresh) {
-      if (this.isLoadingData) return; // ⭐ 防重入：丢弃并发重复加载
+      if (this.isLoadingData && !silent) return;
+      this.loadGeneration++;
+      this.isLoadingMore = false;
       this.readingPosition.reset();
       this.isLoadingData = true;
       // ⭐ silent：面板筛选/显隐触发时不设 isRefreshing，
@@ -200,9 +198,11 @@ export struct PgcChannelPage {
       }
       this.pageNum = 1;
     }
+    const generation = this.loadGeneration;
     try {
       // ⭐ 索引面板展开时带筛选参数，否则用默认综合列表
       const list = await fetchPgcSeasonsByParams(this.seasonType, this.pageNum, this.PAGE_SIZE, this.indexParams);
+      if (generation !== this.loadGeneration) return;
       this.isLoading = false;
       this.isRefreshing = false;
       if (list.length === 0) {
@@ -217,18 +217,18 @@ export struct PgcChannelPage {
       this.hasMore = list.length >= this.PAGE_SIZE;
       this.pageNum++;
     } finally {
-      this.isLoadingData = false;
+      if (generation === this.loadGeneration) {
+        if (isRefresh) this.isLoadingData = false;
+        else this.isLoadingMore = false;
+      }
     }
   }
 
   private loadMore(): void {
-    if (this.isLoadingMore || !this.hasMore || this.isRefreshing || this.dataSource.isPublishing()) return;
+    if (this.isLoadingData || this.isLoadingMore || !this.hasMore || this.dataSource.isPublishing()) return;
     this.isLoadingMore = true;
-    this.loadData(false).then(() => {
-      this.isLoadingMore = false;
-    }).catch((err: Error) => {
+    this.loadData(false).catch((err: Error) => {
       logError(`[PgcChannelPage] 加载更多失败: ${err.message}`);
-      this.isLoadingMore = false;
     });
   }
 
@@ -584,14 +584,26 @@ export struct PgcChannelPage {
   }
 
 
+  private coverElementId(item: PgcSeason): string {
+    return `pgc-cover-${this.channelIndex}-${item.seasonId}-${item.mediaId}`;
+  }
 
-  private enterSeason(item: PgcSeason): void {
+  private posterUrl(item: PgcSeason): string {
+    const columns = this.gridColumns();
+    const cellWidth = (this.gridWidth - 24 - (columns - 1) * this.cardListMargin) / columns;
+    const pixels = this.getUIContext().vp2px(Math.max(1, cellWidth - 16));
+    return resizeImageUrl(item.cover, Math.max(192, Math.min(640, Math.ceil(pixels / 96) * 96)));
+  }
+
+  private enterSeason(item: PgcSeason, flight?: CoverFlight): void {
     if (item.seasonId <= 0 && item.mediaId <= 0) {
       try {
         this.getUIContext().getPromptAction().showToast({ message: '番剧ID无效' });
       } catch (_) { }
       return;
     }
+    armChannelCover(this.getUIContext(), this.channelIndex, this.coverElementId(item), this.posterUrl(item),
+      () => flight);
     AppNavigation.pushUrl({
       url: 'pages/VideoPlayerPage',
       params: {
@@ -599,7 +611,9 @@ export struct PgcChannelPage {
         // 若传 media_id，season 接口 -404、media 接口 result 无顶层 episodes → 播放页取不到 cid
         mediaId: item.seasonId > 0 ? item.seasonId : item.mediaId,
         title: item.title,
-        coverUrl: item.cover,
+        coverUrl: item.episodeCover || item.cover,
+        episodeCoverUrl: resizeImageUrl(item.episodeCover, 960),
+        pgcChannelIndex: this.channelIndex,
         subTitle: item.subTitle,
         score: item.score,
         indexShow: item.indexShow,
@@ -610,147 +624,11 @@ export struct PgcChannelPage {
     });
   }
 
-  private formatScore(score: string): string {
-    if (!score) return '';
-    return score.length > 3 ? score.substring(0, 3) : score;
-  }
-
-  /**
-   * 番剧/影视卡片背景色（跟随卡片样式选项，与消息页/动态页一致）
-   */
-  private getCardItemBg(): string {
-    return cardItemBg(this.isDarkMode, this.cardTransparentStyle, this.cardBgOpacity, this.pageWallpaperEnabled);
-  }
-
-  /**
-   * 番剧/影视卡片边框色
-   */
-  private getCardItemBorder(): string {
-    if (!this.cardTransparentStyle) {
-      return 'rgba(0,0,0,0)';
-    }
-    if (this.cardBorderFollowTheme) {
-      return '#' + this.opacityToHexAlpha(this.cardBorderOpacity) + this.customThemeColor.slice(1);
-    }
-    return this.isDarkMode
-      ? `rgba(255,255,255,${this.cardBorderOpacity / 100})`
-      : 'rgba(255,255,255,0.25)';
-  }
-
-  /**
-   * 透明度(0-100) → 两位十六进制（与首页一致）
-   */
-  private opacityToHexAlpha(opacity: number): string {
-    const val = Math.round(opacity / 100 * 255);
-    const hex = val.toString(16);
-    return hex.length === 1 ? '0' + hex : hex;
-  }
-
   @State refreshReady: boolean = false;
 
   @Builder
   customRefreshComponent() {
     HomeRefreshIndicator({ refreshing: this.isRefreshing, ready: this.refreshReady, color: '#FB7299' })
-  }
-
-  @Builder
-  PgcCard(item: PgcSeason) {
-    Stack() {
-      ChannelCardSurface() {
-        Column() {
-          // ---- 封面区 ----
-          Stack({ alignContent: Alignment.BottomStart }) {
-            HomeChannelCover({ source: resizeImageUrl(item.cover, 640), channel: this.channelIndex, aspect: 2 / 3,
-              placeholder: this.isDarkMode ? '#333333' : '#E8E8E8' })
-
-            // 底部渐变遮罩
-            Row()
-              .width('100%')
-              .height(34)
-              .position({ bottom: 0 })
-              .linearGradient({
-                direction: GradientDirection.Bottom,
-                colors: [['#00000000', 0], ['#66000000', 1]]
-              })
-
-            // 左上角角标（独家/大会员）
-            if (item.badge) {
-              Text(item.badge)
-                .fontSize(11)
-                .fontColor(Color.White)
-                .fontWeight(FontWeight.Bold)
-                .padding({ left: 7, right: 7, top: 3, bottom: 3 })
-                .backgroundColor('#FB7299')
-                .borderRadius(4)
-                .position({ top: 6, left: 6 })
-            }
-
-            // 右下角集数/上映信息
-            if (item.indexShow) {
-              Text(item.indexShow)
-                .fontSize(11)
-                .fontColor(Color.White)
-                .padding({ left: 6, right: 6, top: 2, bottom: 2 })
-                // .backgroundColor('rgba(0,0,0,0.55)')
-                // .borderRadius(4)
-                .position({ bottom: 6, right: 6 })
-            }
-
-            // ⭐ 评分徽章（封面内右上角，与左上角角标对称；文字居中）
-            if (item.score) {
-              Text(this.formatScore(item.score))
-                .fontSize(12)
-                .fontWeight(FontWeight.Bold)
-                .fontColor(Color.White)
-                .textAlign(TextAlign.Center)
-                .padding({ left: 6, right: 6, top: 2, bottom: 2 })
-                // .backgroundColor('rgba(0,0,0,0.55)')
-                // .borderRadius(4)
-                .position({ top: 6, right: 6 })
-            }
-          }
-          .width('100%')
-          .borderRadius(CHANNEL_CARD_RADIUS)
-          .clip(true)
-          .backgroundColor(this.isDarkMode ? '#333333' : '#F0F0F0')
-
-          // ---- 标题（居中） ----
-          Text(item.title)
-            .fontSize(14)
-            .fontColor(this.isDarkMode ? Color.White : Color.Black)
-            .maxLines(1)
-            .height(20)
-            .textOverflow({ overflow: TextOverflow.Ellipsis })
-            .textAlign(TextAlign.Center)
-            .margin({ top: 8, left: 2, right: 2 })
-            .width('100%')
-
-          // ---- 简介（评分已移入封面内；文字居中） ----
-          Row({ space: 4 }) {
-          Text(item.subTitle || item.indexShow)
-            .fontSize(12)
-            .fontColor(this.isDarkMode ? '#AAAAAA' : '#666666')
-            .maxLines(1)
-            .textOverflow({ overflow: TextOverflow.Ellipsis })
-            .textAlign(TextAlign.Center)
-            .layoutWeight(1)
-          VideoCardMoreButton({ title: item.title, onActivate: () => this.enterSeason(item) })
-          }.width('100%').margin({ top: 4, left: 2, right: 2 })
-        }
-        .width('100%')
-        .padding(8).height(LayoutPolicy.fixAtIdealSize)
-      }
-    }
-    .width('100%')
-    // ⚠️ 背景跟随卡片样式（透明样式 → 主题色+透明度；实心 → 深/浅灰）
-    .backgroundColor(this.videoCardEdgeLight ? Color.Transparent : this.getCardItemBg())
-    .borderRadius(this.cardListBorderRadius)
-    // ⚠️ 边框跟随卡片样式（宽度/透明度/跟随主题色）
-    .border({ width: this.videoCardEdgeLight ? 0 : this.cardBorderWidth, color: this.getCardItemBorder() })
-    .clip(true)
-    .shadow({ radius: 4, color: '#10000000', offsetY: 2 })
-    .clickEffect({ level: 0, scale: 0.9 })
-    .onClick(() => this.enterSeason(item))
   }
 
   // ==================== 索引筛选面板 UI ====================
@@ -906,49 +784,44 @@ export struct PgcChannelPage {
     .padding({ top: this.panelPaddingV, bottom: this.panelPaddingV })
   }
 
-  /** ⭐ 信息流主体（loading/空态/WaterFlow 卡片 + 加载更多），横屏分栏与竖屏共用 */
   @Builder
-  infoFlowBody() {
-    if (this.isLoading && this.dataSource.totalCount() === 0) {
-      HomeInitialLoading({ color: this.customThemeColor, refreshing: this.isRefreshing || this.refreshReady })
-    } else if (!this.isLoading && this.dataSource.totalCount() === 0) {
-      Column() {
-        Text('暂无内容')
-          .fontSize(14).fontColor(this.isDarkMode ? '#888888' : '#999999')
-        Text('下拉刷新试试')
-          .fontSize(12).fontColor(this.isDarkMode ? '#666666' : '#BBBBBB')
-          .margin({ top: 4 })
+  seasonListHeader() {
+    Column() {
+      if (!this.isLandscape && this.isIndexPanelExpanded && !(this.isLoading && this.dataSource.totalCount() === 0)) {
+        // ⭐ 竖屏顶部内嵌面板：四周各 cardListMargin 边距，与信息流卡片对齐
+        //    ⚠️ 用 padding（组件内收缩）而非 calc+margin（百分比基准易致左右不对称）
+        Column() {
+          this.indexPanelBody(false)
+        }
+        .width('100%')
+        // ⭐ 间距跟随卡片样式设置（上下 + 左右）
+        .padding({
+          left: this.cardListMargin,
+          right: this.cardListMargin,
+          top: this.panelMarginV,
+          bottom: this.panelMarginV
+        })
       }
-      .width('100%')
-      .height(240)
-      .justifyContent(FlexAlign.Center)
-    } else {
-      LazyVGridLayout() {
-        LazyForEach(this.dataSource, (item: PgcSeason, index: number) => {
-          HomeChannelCardEntrance({
-            cardKey: String(item.seasonId), gridId: `home-pgc-grid-${this.channelIndex}`,
-            channelIndex: this.channelIndex, entranceRows: this.entranceRows, cellIndex: index, rowColumns: this.gridColumns(),
-            rowWidth: this.gridWidth - 24, columnGap: this.cardListMargin,
-            readingPosition: this.readingPosition,
-            revealedCardIds: this.revealedCardIds
-          }) {
-            this.PgcCard(item)
-          }
-        }, (item: PgcSeason, index: number) => `${item.seasonId}_${index}`)
+      if (this.isLoading && this.dataSource.totalCount() === 0) {
+        HomeInitialLoading({ color: this.customThemeColor, refreshing: this.isRefreshing || this.refreshReady })
+      } else if (!this.isLoading && this.dataSource.totalCount() === 0) {
+        Column() {
+          Text('暂无内容')
+            .fontSize(14).fontColor(this.isDarkMode ? '#888888' : '#999999')
+          Text('下拉刷新试试')
+            .fontSize(12).fontColor(this.isDarkMode ? '#666666' : '#BBBBBB')
+            .margin({ top: 4 })
+        }
+        .width('100%')
+        .height(240)
+        .justifyContent(FlexAlign.Center)
       }
-      // Recalculate equal-width columns from the measured container.
-      .width(this.gridWidth)
-      .columnsTemplate('1fr '.repeat(this.gridColumns()).trim())
-      .id(`home-pgc-grid-${this.channelIndex}`)
-      .columnsGap(LengthMetrics.vp(this.cardListMargin)).rowsGap(LengthMetrics.vp(this.cardListMargin))
-      .padding({
-        left: 12,
-        right: 12,
-        bottom: 190 + this.navIndicatorHeight
-      })
-      .backgroundColor('transparent')
-      .clip(false)
+    }.width('100%')
+  }
 
+  @Builder
+  seasonListFooter() {
+    Column() {
       if (this.isLoadingMore) {
         Row() {
           LoadingProgress().width(24).height(24).color(this.customThemeColor)
@@ -964,7 +837,7 @@ export struct PgcChannelPage {
           .height(44)
           .textAlign(TextAlign.Center)
       }
-    }
+    }.width('100%').padding({ top: this.dataSource.totalCount() > 0 ? 190 + this.navIndicatorHeight : 0 })
   }
 
   /** ⭐ 索引面板主体（卡片样式背景/边框/圆角 + 整体淡出动画）；enableScroll=true 时容器固定高度、内部选项上下滑动（横屏侧栏，Spring 回弹） */
@@ -1016,35 +889,47 @@ export struct PgcChannelPage {
   @Builder
   mainScrollBody() {
     Refresh({ refreshing: $$this.isRefreshing, builder: this.customRefreshComponent() }) {
-      Scroll(this.scroller) {
-        LazyColumnLayout() {
-          if (!this.isLandscape && this.isIndexPanelExpanded && !(this.isLoading && this.dataSource.totalCount() === 0)) {
-            // ⭐ 竖屏顶部内嵌面板：四周各 cardListMargin 边距，与信息流卡片对齐
-            //    ⚠️ 用 padding（组件内收缩）而非 calc+margin（百分比基准易致左右不对称）
-            Column() {
-              this.indexPanelBody(false)
-            }
-            .width('100%')
-            // ⭐ 间距跟随卡片样式设置（上下 + 左右）
-            .padding({
-              left: this.cardListMargin,
-              right: this.cardListMargin,
-              top: this.panelMarginV,
-              bottom: this.panelMarginV
-            })
-          }
-          this.infoFlowBody()
+      List({ scroller: this.scroller }) {
+        ListItemGroup({ header: this.seasonListHeader }) {}
+        if (!this.isLoading || this.dataSource.totalCount() > 0) {
+          ListItemGroup({ space: this.cardListMargin, footer: this.seasonListFooter }) {
+            LazyForEach(this.dataSource, (item: PgcSeason, index: number) => {
+              ListItem() {
+                HomeChannelCardEntrance({
+                  cardKey: String(item.seasonId), gridId: `home-pgc-grid-${this.channelIndex}`,
+                  channelIndex: this.channelIndex, entranceRows: this.entranceRows, cellIndex: index, rowColumns: this.gridColumns(),
+                  rowWidth: this.gridWidth - 24, columnGap: this.cardListMargin,
+                  readingPosition: this.readingPosition,
+                  revealedCardIds: this.revealedCardIds
+                }) {
+                  PgcSeasonCard({ item: item, posterUrl: this.posterUrl(item),
+                    channelIndex: this.channelIndex, coverElementId: this.coverElementId(item),
+                    onActivate: (season: PgcSeason, flight?: CoverFlight) => this.enterSeason(season, flight) })
+                }
+              }.width('100%')
+            }, (item: PgcSeason, index: number) => `${item.seasonId}_${index}`)
+          }.padding({ left: 12, right: 12 })
         }
-        .width('100%')
-        // ⭐ 顶部统一让位标题栏：面板与信息流都从标题栏（索引按钮）下方开始，两者紧贴
-        .padding({ top: homeHeaderTopInset(this.statusBarHeight, this.hideStatusBar, this.homeSearchRowHeight) + (this.isLoading && this.dataSource.totalCount() === 0 ? 0 : this.cardListMargin / 2) })
       }
+      .width('100%').height('100%')
+      .id(`home-pgc-grid-${this.channelIndex}`)
+      .contentStartOffset(homeHeaderTopInset(this.statusBarHeight, this.hideStatusBar, this.homeSearchRowHeight) +
+        (this.isLoading && this.dataSource.totalCount() === 0 ? 0 : this.cardListMargin / 2))
+      .lanes(this.gridColumns(), this.cardListMargin)
+      // Prepare one extra complete row while idle; keep the return fling free of speculative work.
+      .cachedCount({ minCount: this.cacheMinRows, maxCount: PGC_IDLE_CACHE_ROWS }, false)
       .scrollBar(BarState.Off).edgeEffect(EdgeEffect.Spring).backgroundColor('transparent')
+      .onScrollStart(() => {
+        const returning = AppNavigation.setChannelScrolling(this.channelIndex, true);
+        this.cacheMinRows = returning ? 0 : PGC_PREFETCH_ROWS;
+      })
       .onScrollStop(() => {
+        this.cacheMinRows = PGC_IDLE_CACHE_ROWS;
+        AppNavigation.setChannelScrolling(this.channelIndex, false);
         this.readingPosition.remember(this.getUIContext(), this.scroller,
           homeHeaderTopInset(this.statusBarHeight, this.hideStatusBar, this.homeSearchRowHeight));
       })
-      .onWillScroll((_, yOffset: number, _state: ScrollState, source: ScrollSource) => {
+      .onWillScroll((yOffset: number, _state: ScrollState, source: ScrollSource) => {
         this.readingPosition.onScroll(source);
         if (!AppStorage.get<boolean>('homeFeedActive') || yOffset === 0 || AppStorage.get<number>('homeChannelIndex') !== this.channelIndex) return;
         const absoluteOffset = this.scroller.currentOffset().yOffset;
@@ -1055,7 +940,13 @@ export struct PgcChannelPage {
         }
       })
       .onReachEnd(() => {
-        this.loadMore();
+        if (!this.isLoading && this.dataSource.totalCount() > 0) this.loadMore();
+      })
+      .onScrollVisibleContentChange((_first: VisibleListContentInfo, last: VisibleListContentInfo) => {
+        if (last.index !== 1 || last.itemIndexInGroup === undefined ||
+          !AppStorage.get<boolean>('homeFeedActive') || AppStorage.get<number>('homeChannelIndex') !== this.channelIndex) return;
+        const remaining = this.dataSource.totalCount() - 1 - last.itemIndexInGroup;
+        if (remaining <= PGC_PREFETCH_ROWS * this.gridColumns()) this.loadMore();
       })
     }
     .onSizeChange((_old: SizeOptions, size: SizeOptions) => {
@@ -1111,5 +1002,6 @@ export struct PgcChannelPage {
     }
     .width('100%')
     .height('100%')
+    .onTouch((event: TouchEvent) => AppNavigation.onChannelTouch(this.channelIndex, event))
   }
 }

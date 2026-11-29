@@ -100,7 +100,8 @@ async function checkInitialRequests() {
   const popular = subject('pages/DiscoverPage', ['loadData']);
   for (const page of [pgc, popular]) {
     for (const count of [0, 10]) {
-      Object.assign(page, { isLoadingData: false, isRefreshing: false, isLoading: count === 0,
+      Object.assign(page, { isLoadingData: false, loadGeneration: 0, pageSize: 20,
+        isRefreshing: false, isLoading: count === 0,
         readingPosition: { reset() {} },
         syncPlaybackListPrefetch: () => {},
         dataSource: { totalCount: () => count } });
@@ -112,6 +113,22 @@ async function checkInitialRequests() {
       assert.equal(page.isRefreshing, false);
     }
   }
+  const appended = [];
+  const replaced = [];
+  Object.assign(pgc, { pageNum: 2, PAGE_SIZE: 2, isLoadingMore: true, gridColumns: () => 3,
+    getUIContext: () => ({}), dataSource: { totalCount: () => 2,
+      addItems: rows => appended.push(...rows), replaceForViewport: rows => replaced.push(...rows) } });
+  const oldPage = pgc.loadData(false);
+  const completeOld = complete;
+  const newFilter = pgc.loadData(true, true);
+  completeOld(['old-1', 'old-2']);
+  await oldPage;
+  assert.equal(pgc.isLoadingData, true);
+  complete(['new-1', 'new-2']);
+  await newFilter;
+  assert.deepEqual(appended, []);
+  assert.deepEqual(replaced, ['new-1', 'new-2']);
+  assert.equal(pgc.pageNum, 2);
 }
 checkInitialRequests().then(() => console.log('PASS: compiled loading geometry, indicator handoff in every channel, cold-entry/refresh request states and dynamic isolation.'))
   .catch(error => { console.error(error); process.exitCode = 1; });

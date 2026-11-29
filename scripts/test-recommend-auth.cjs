@@ -16,6 +16,7 @@ const cache = new Map();
 function load(file) {
   if (cache.has(file)) return cache.get(file);
   const context = { exports: {}, AppStorage: shared, require: name => {
+    if (name === '@kit.ArkTS') return { taskpool: { execute: (fn, ...args) => fn(...args) } };
     if (name === '@kit.NetworkKit') return { http: { RequestMethod: { GET: 'GET' }, createHttp: () => ({
       request: async (url, options) => {
         requests.push({ url, options });

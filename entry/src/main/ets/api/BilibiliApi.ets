@@ -2,6 +2,7 @@
 // Copyright (c) 2026 chunwcc
 // SPDX-License-Identifier: MIT
 
+import { getFeed } from './FeedHttp';
 import { http } from '@kit.NetworkKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { PlaybackStartup, PlaybackSpan } from '../utils/PlaybackStartup';
@@ -742,16 +743,20 @@ function getCookieHeader(): string {
   return mergeLoginCookies([deviceId ? `buvid3=${deviceId}` : '', cookie]);
 }
 
+function webCookieHeaders(): Record<string, string> {
+  return {
+    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
+    'Referer': 'https://www.bilibili.com/',
+    'Cookie': getCookieHeader()
+  };
+}
+
 async function requestWithCookie<T>(url: string): Promise<ApiResponse<T>> {
   const httpRequest = http.createHttp();
   try {
     const response = await httpRequest.request(url, {
       method: http.RequestMethod.GET,
-      header: {
-        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
-        'Referer': 'https://www.bilibili.com/',
-        'Cookie': getCookieHeader()
-      },
+      header: webCookieHeaders(),
       connectTimeout: 10000,
       readTimeout: 10000
     });
@@ -776,7 +781,9 @@ export async function getPopularVideos(page: number = 1, pageSize: number = 30):
     const queryStr = await AppSign.generateWebParams(params);
     const url = `https://api.bilibili.com/x/web-interface/popular?${queryStr}`;
     logInfo(`请求热门视频接口: ${url.substring(0, 150)}...`);
-    const jsonData = await requestWithCookie<VideoListResponse>(url);
+    const response = await getFeed(url, webCookieHeaders());
+    if (response.responseCode !== 200) throw new Error(`HTTP ${response.responseCode}`);
+    const jsonData: ApiResponse<VideoListResponse> = JSON.parse(response.result);
     if (jsonData.code !== 0) {
       logWarn(`热门视频接口返回 code=${jsonData.code}`);
       return [];
@@ -913,19 +920,11 @@ export async function getRecommendVideos(freshIdx: number, pageSize: number = 30
     const url = `https://api.bilibili.com/x/web-interface/wbi/index/top/feed/rcmd?${queryStr}`;
 
     // ⭐ 使用带用户身份的请求头
-    const httpRequest = http.createHttp();
     const headers = getBiliRequestHeaders();
 
     logInfo(`[推荐] fresh_idx=${actualFreshIdx}, brush=${actualBrush}, X-Bili-Mid=${headers['X-Bili-Mid'] || '未登录'}`);
 
-    const response = await httpRequest.request(url, {
-      method: http.RequestMethod.GET,
-      header: headers,
-      connectTimeout: 10000,
-      readTimeout: 10000
-    });
-
-    httpRequest.destroy();
+    const response = await getFeed(url, headers);
 
     if (response.responseCode !== 200) {
       logWarn(`推荐接口 HTTP ${response.responseCode}，返回空数据`);
