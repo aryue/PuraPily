@@ -97,3 +97,4 @@ __pycache__/
 /scripts/ijk_dual_input_probe.c
 /scripts/ijk-dual-lab/capture*
 /scripts/ijk-dual-lab/ProbePage.ets
+/.analysis/
