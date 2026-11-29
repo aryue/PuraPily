@@ -9,7 +9,8 @@ const ast = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true);
 const page = ast.statements.find(n => ts.isClassDeclaration(n) && n.name.text === 'HomePage');
 const frame = ast.statements.find(n => ts.isClassDeclaration(n) && n.name.text === 'HomeLayoutFrameCallback');
 const names = ['rememberHomeAnchor', 'cancelHomeSettle', 'beginHomeRelayout', 'finishHomeRelayout', 'afterHomeLayout',
-  'updateHomeViewport', 'cardWidthVp', 'columnPreferenceKey', 'maximumColumns', 'loadColumnCountForOrientation'];
+  'updateHomeViewport', 'cardWidthVp', 'columnPreferenceKey', 'maximumColumns', 'loadColumnCountForOrientation',
+  'rotatedCardTargetCheck'];
 const members = names.map(name => {
   const member = page.members.find(n => ts.isMethodDeclaration(n) && n.name.getText(ast) === name);
   assert.ok(member, `${name} must survive CompileArkTS`);
@@ -73,6 +74,50 @@ function subject() {
 }
 
 (async () => {
+  for (const [width, height] of [[440, 744], [744, 440]]) {
+    const { p } = subject();
+    let items = [{ id: 'first' }, { id: 'clicked' }];
+    let gridWidth = height;
+    const widthPx = 392;
+    const cover = { x: 6, y: 92, width: widthPx / 2, height: widthPx / 2 * 9 / 16 };
+    p.dataSource = { getRawItems: () => items, getData: i => items[i] };
+    p.getUIContext = () => ({
+      px2vp: n => n / 2,
+      getFrameNodeById: id => ({
+        getPositionToWindow: () => ({ y: 0 }),
+        getMeasuredSize: () => ({ width: id === 'home-recommend-flow' ? gridWidth * 2 : widthPx,
+          height: id === 'home-recommend-scroll' ? height * 2 : widthPx * 9 / 16 + 168 })
+      })
+    });
+    p.viewportWidth = width;
+    p.isLandscape = width > height;
+    p.cardWidthVp = () => widthPx / 2;
+    const moves = [];
+    p.finishHomeRelayout = () => moves.push(p.homeAnchorIndex);
+    const check = p.rotatedCardTargetCheck('clicked');
+    assert.equal(check(width, height, cover), false, 'old native grid size');
+    gridWidth = width;
+    p.homeLayoutPending = true;
+    assert.equal(check(width, height, cover), false, 'column change still pending');
+    p.homeLayoutPending = false;
+    assert.equal(check(width, height, cover), true, 'already reflowed before POP, identical samples are valid');
+    p.homeUserScrollActive = true;
+    assert.equal(check(width, height, cover), true, 'visible landing stays available during a user scroll');
+    assert.equal(check(width, height, undefined), false, 'do not reposition under a scrolling finger');
+    p.homeUserScrollActive = false;
+    assert.deepEqual(moves, [], 'visible target preserves the reading position');
+    items = [{ id: 'clicked' }, { id: 'first' }];
+    assert.equal(check(width, height, undefined), false, 'virtualized cover needs to be realized');
+    assert.deepEqual(moves, [0], 'reposition by current item identity');
+    p.homeLayoutPending = false;
+    assert.equal(check(width, height, { ...cover, y: height + 2 }), false, 'offscreen rectangle');
+    assert.equal(check(width, height, { ...cover, width: 300 }), false, 'previous column width');
+    assert.deepEqual(moves, [0], 'do not repeatedly scroll for one layout');
+    assert.equal(check(width, height, cover), true, 'use measured cover after scroll');
+    items = [{ id: 'replacement' }];
+    assert.equal(check(width, height, cover), false, 'removed card may not land on a replacement');
+  }
+
   const { p, rect, frames, movements } = subject();
   p.rememberHomeAnchor();
   assert.equal(p.homeAnchorIndex, 9, 'lowest visible card index, independent of callback order');

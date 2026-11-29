@@ -42,7 +42,7 @@ import { AppContinuation, ContinuationPage } from '../services/AppContinuation';
 import { DanmakuInputBar } from '../components/DanmakuInputBar';
 import { FloatingVideoTransition, FloatingVideoRect } from '../services/FloatingVideoTransition';
 import { AppNavigation, NavPageHost } from '../services/AppNavigation';
-import { HomeCardMorph, HomeCardMorphRect } from '../services/HomeCardMorph';
+import { HomeCardMorph, HomeCardMorphRect, HomeCardTargetCheck } from '../services/HomeCardMorph';
 import { PlaybackViewportFrameCallback } from '../utils/PlaybackViewportFrameCallback';
 import { fmtCount } from '../utils/NumberFormat';
 import { FloatingPiP } from '../services/FloatingPiP';
@@ -833,6 +833,8 @@ export struct VideoPlayerPage {
   @State private coverFramePending: boolean = false;
   private liveCover?: CoverFlight;
   private morphCardId: string = '';
+  private checkRotatedTarget?: HomeCardTargetCheck;
+  private morphWindowRotated: boolean = false;
   private morphGeneration: number = 0;
 
   private showHomeCover(show: boolean): void {
@@ -880,9 +882,6 @@ export struct VideoPlayerPage {
   private coverMorphReturnFollowMisses: number = 0;
   private coverMorphTargetLogAt: number = 0;
   private coverMorphRotatedWaitTimer: number = -1;
-  private coverMorphRotatedBackAt: number = 0;
-  private coverMorphRotatedReadyBefore: number = 0;
-  private coverMorphRotatedStaleRect: HomeCardMorphRect = { x: 0, y: 0, width: 0, height: 0, radius: 8 };
   /** 目标卡片已滑出视口：提前隐藏整页退出窗口，避免封面往屏幕外飞。 */
   @State private coverMorphReturnEarlyHide: boolean = false;
   /**
@@ -2947,48 +2946,38 @@ export struct VideoPlayerPage {
 
   /**
    * 方向变化后的返回：先让路由 pop，首页随即恢复活动并按新方向重排；
-   * 等它完成本次布局（HomePage 在 afterHomeLayout 里递增代数）后，再按同一张
-   * 卡片的新矩形接上收缩。旧方向矩形只用于首帧占位，一旦新落点就绪立即替换。
+   * 卡片可能在 pop 前已经完成重排，也可能需要滚动后再创建。两种情况都以网格实测为准。
    */
   private startCoverMorphRotatedReturn(): void {
     this.stopCoverMorphRotatedWait();
-    this.coverMorphRotatedBackAt = Date.now();
-    const backAt = this.coverMorphRotatedBackAt;
+    const backAt = Date.now();
     this.coverMorphRotatedWaitTimer = setInterval(() => {
       if (!this.coverMorphReturning || !this.referenceAlive) {
         this.stopCoverMorphRotatedWait();
         return;
       }
       const elapsed = Date.now() - backAt;
-      const ready = HomeCardMorph.homeLayoutReadyGeneration > this.coverMorphRotatedReadyBefore;
-      // 首页重排需要一两帧；过早拿到的还是旧列数算出的尺寸。
-      if (!ready && elapsed < 24) return;
       const next = this.readCoverMorphCardRect();
-      if (next !== undefined) {
-        const stale = this.coverMorphRotatedStaleRect;
-        const changed = Math.abs(next.x - stale.x) > 0.5 || Math.abs(next.y - stale.y) > 0.5 ||
-          Math.abs(next.width - stale.width) > 0.5 || Math.abs(next.height - stale.height) > 0.5;
-        if (ready || changed) {
-          this.stopCoverMorphRotatedWait();
-          this.applyCoverMorphReturnTarget(next);
-          // 收缩至少 250ms（平台动效下限），最多 360ms；目标到位越晚，
-          // 越压缩等待后的余量，但绝不超过 Exit 仍持有的生命周期。
-          const dur = this.da ? 0 : Math.max(HomeCardMorph.ROTATED_RETURN_MIN_MS,
-            Math.min(HomeCardMorph.ROTATED_RETURN_MAX_MS,
-              HomeCardMorph.ROTATED_RETURN_BUDGET_MS - elapsed));
-          logInfo(`[HomeCardMorph] rotated return target ready in ${elapsed.toFixed(0)}ms ` +
-            `rect=(${next.x.toFixed(1)},${next.y.toFixed(1)}) ${next.width.toFixed(1)}x${next.height.toFixed(1)} ` +
-            `dur=${dur} readyGen=${ready}`);
-          this.startCoverMorphReturnFollow();
-          this.animateCoverMorphReturn(dur, () => {
-            this.restoreSettledCover();
-            AppNavigation.finishPopHold();
-            logInfo(`[HomeCardMorph] rotated shrink settled at ` +
-              `${this.morphWinW().toFixed(1)}x${this.morphWinH().toFixed(1)} ` +
-              `(${this.morphWinX().toFixed(1)},${this.morphWinY().toFixed(1)})`);
-          });
-          return;
-        }
+      if (this.checkRotatedTarget?.(this.cw, this.ch, next) && next) {
+        this.stopCoverMorphRotatedWait();
+        this.applyCoverMorphReturnTarget(next);
+        // 收缩至少 250ms（平台动效下限），最多 360ms；目标到位越晚，
+        // 越压缩等待后的余量，但绝不超过 Exit 仍持有的生命周期。
+        const dur = this.da ? 0 : Math.max(HomeCardMorph.ROTATED_RETURN_MIN_MS,
+          Math.min(HomeCardMorph.ROTATED_RETURN_MAX_MS,
+            HomeCardMorph.ROTATED_RETURN_BUDGET_MS - elapsed));
+        logInfo(`[HomeCardMorph] rotated return target ready in ${elapsed.toFixed(0)}ms ` +
+          `rect=(${next.x.toFixed(1)},${next.y.toFixed(1)}) ${next.width.toFixed(1)}x${next.height.toFixed(1)} ` +
+          `dur=${dur}`);
+        this.startCoverMorphReturnFollow();
+        this.animateCoverMorphReturn(dur, () => {
+          this.restoreSettledCover();
+          AppNavigation.finishPopHold();
+          logInfo(`[HomeCardMorph] rotated shrink settled at ` +
+            `${this.morphWinW().toFixed(1)}x${this.morphWinH().toFixed(1)} ` +
+            `(${this.morphWinX().toFixed(1)},${this.morphWinY().toFixed(1)})`);
+        });
+        return;
       }
       if (elapsed >= HomeCardMorph.ROTATED_RETURN_WAIT_MS) {
         // 真拿不到新方向落点才退化：不再把整页缩向旧卡片，改用 250ms 横移收尾。
@@ -3102,7 +3091,7 @@ export struct VideoPlayerPage {
     // 全屏/连刷不接管；横屏同方向可以复用首页卡片矩形完成收缩。
     if (this.fs || this.referenceFeed) return false;
     if (this.coverMorphReturning) return true;
-    const rotatedReturn = !this.coverMorphOrientationStable();
+    const rotatedReturn = this.morphWindowRotated || !this.coverMorphOrientationStable();
     if (this.morphAspectWaitTimer >= 0) {
       clearTimeout(this.morphAspectWaitTimer);
       this.morphAspectWaitTimer = -1;
@@ -3118,7 +3107,8 @@ export struct VideoPlayerPage {
       if (backUrl.length > 0) AppNavigation.back({ url: backUrl }); else AppNavigation.back();
       return true;
     }
-    const to = this.coverMorphReturnRect();
+    // 跨方向时旧卡片只作展开帧占位；旧坐标的边界校验不能否决新网格里的落点。
+    const to = rotatedReturn ? this.coverMorphFrom : this.coverMorphReturnRect();
     if (to === undefined) return false;
     // 进入动画中途返回：从**实际渲染矩形**接上，不能只看 reveal 状态量。
     // 模拟器/系统动画缩放会把状态值提前写成 1，但窗口仍在半途；
@@ -3180,7 +3170,6 @@ export struct VideoPlayerPage {
     this.coverMorphReturnTarget = {
       x: to.x, y: to.y, width: to.width, height: to.height, radius: to.radius
     };
-    this.coverMorphRotatedStaleRect = { x: to.x, y: to.y, width: to.width, height: to.height, radius: to.radius };
     this.coverMorphReturnEarlyHide = false;
     this.coverMorphReturnFollowMisses = 0;
     this.coverMorphFallbackExitProgress = 0;
@@ -3225,13 +3214,6 @@ export struct VideoPlayerPage {
       if (!this.coverMorphReturning) return;
       logInfo(`[HomeCardMorph] back after settle frame, exit duration=${dur}`);
       if (rotatedReturn) {
-        // pop 前先记下首页隐藏状态下那份「新窗口 + 旧列数」的暂态尺寸，
-        // 用于拒绝返回初帧同样的旧落点；真正可用的目标必须等 HomePage 完成重排。
-        this.coverMorphRotatedStaleRect = this.readCoverMorphCardRect() ?? this.coverMorphRotatedStaleRect;
-        this.coverMorphRotatedReadyBefore = HomeCardMorph.homeLayoutReadyGeneration;
-        logInfo(`[HomeCardMorph] rotated return waiting for home reflow ` +
-          `stale=(${this.coverMorphRotatedStaleRect.x.toFixed(1)},${this.coverMorphRotatedStaleRect.y.toFixed(1)}) ` +
-          `${this.coverMorphRotatedStaleRect.width.toFixed(1)}x${this.coverMorphRotatedStaleRect.height.toFixed(1)}`);
         AppNavigation.requestPopHold();
         if (backUrl.length > 0) AppNavigation.back({ url: backUrl }); else AppNavigation.back();
         this.startCoverMorphRotatedReturn();
@@ -3258,6 +3240,7 @@ export struct VideoPlayerPage {
   }
 
   private disposeCoverMorph(): void {
+    this.checkRotatedTarget = undefined;
     this.stopCoverMorphReturnFollow();
     this.stopCoverMorphRotatedWait();
     this.coverMorphReturning = false;
@@ -5055,6 +5038,9 @@ export struct VideoPlayerPage {
       this.coverMorphCover = HomeCardMorph.cover;
       this.coverMorphPixel = HomeCardMorph.takeCoverPixel();
       this.morphCardId = HomeCardMorph.cardElementId;
+      this.checkRotatedTarget = HomeCardMorph.checkRotatedTarget;
+      HomeCardMorph.checkRotatedTarget = undefined;
+      this.morphWindowRotated = false;
       this.morphGeneration = HomeCardMorph.generation;
       this.liveCover = HomeCardMorph.liveCover;
       HomeCardMorph.liveCover = undefined;
@@ -9940,6 +9926,7 @@ export struct VideoPlayerPage {
     const was = this.isLs;
     this.cw = w;
     this.ch = h;
+    if (this.coverMorphOwned && w > 0 && h > 0 && !this.coverMorphOrientationStable()) this.morphWindowRotated = true;
     // 布局完成后的真实窗口才是整页尺寸的权威值：封面缓存命中/同步解码可能早于
     // onAreaChange，若只在 start/switch 时校准，morphPageW/H 会永久停在 display 推算值。
     if (this.coverMorphActive) this.syncMorphPageSize();

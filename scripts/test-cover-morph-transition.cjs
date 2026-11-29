@@ -201,9 +201,9 @@ assert.match(page, /if \(this\.fs \|\| this\.referenceFeed\) return false;/,
   '全屏/连刷不能接管返回；横屏同方向必须允许接管');
 assert.ok(!/if \(this\.fs \|\| this\.isLs \|\| this\.referenceFeed\) return false;/.test(page),
   '横屏不得被静态排除');
-assert.match(page, /const rotatedReturn = !this\.coverMorphOrientationStable\(\);/,
+assert.match(page, /const rotatedReturn = this\.morphWindowRotated \|\| !this\.coverMorphOrientationStable\(\);/,
   '返回前必须区分同方向与中途换方向');
-assert.match(page, /private startCoverMorphRotatedReturn\(\): void \{[\s\S]{0,1600}?HomeCardMorph\.homeLayoutReadyGeneration > this\.coverMorphRotatedReadyBefore[\s\S]{0,1200}?const next = this\.readCoverMorphCardRect\(\);/,
+assert.match(page, /const next = this\.readCoverMorphCardRect\(\);\s*if \(this\.checkRotatedTarget\?\.\(this\.cw, this\.ch, next\) && next\) \{\s*this\.stopCoverMorphRotatedWait\(\);\s*this\.applyCoverMorphReturnTarget\(next\);/,
   '换方向返回必须先等首页完成新方向布局，再读取同一张卡片的真实落点');
 assert.match(page, /private readCoverMorphCardRect\(\): HomeCardMorphRect \| undefined \{[\s\S]{0,500}?this\.morphCardId/,
   '返回落点必须按首页卡片节点 id 实时读取');
@@ -213,10 +213,10 @@ assert.match(followBlock, /const next = this\.readCoverMorphCardRect\(\);/,
   '首页滑动时返回落点必须逐帧读取卡片');
 assert.match(followBlock, /this\.applyCoverMorphReturnTarget\(next\);/,
   '首页滑动时返回落点必须写回同一个目标状态');
-assert.match(home, /this\.afterHomeLayout\(\(\) => \{\s*\n\s*HomeCardMorph\.markHomeLayoutReady\(\);/,
-  '首页必须在返回布局完成后发出可复用信号');
-assert.match(morph, /static markHomeLayoutReady\(\): void \{\s*\n\s*HomeCardMorph\.homeLayoutReadyGeneration\+\+;/,
-  '布局完成信号必须使用代数，不能只置布尔量');
+assert.match(home, /HomeCardMorph\.checkRotatedTarget = this\.rotatedCardTargetCheck\(item\.id\)/,
+  '每次转场必须绑定所点卡片的网格');
+assert.match(page, /const to = rotatedReturn \? this\.coverMorphFrom : this\.coverMorphReturnRect\(\)/,
+  '新方向落点不得被旧方向的边界校验拦下');
 assert.match(page, /const dur = this\.da \? 0 : HomeCardMorph\.RETURN_DURATION;/,
   '返回收缩时长口径必须保留');
 const returnBlock = page.slice(page.indexOf('  private beginReturnCoverMorph('),

@@ -29,7 +29,7 @@ import { sendDislikeFeedback, sendDislikeUpFeedback } from '../api/FeedbackServi
 import { UserBehaviorService } from '../services/UserBehaviorService';  // ⭐ 用于本地屏蔽过滤
 import { RecommendCardEntrance } from '../components/RecommendCardEntrance';
 import { VideoCardComponent } from '../components/VideoCardComponent';
-import { HomeCardMorph, HomeCardMorphRect } from '../services/HomeCardMorph';
+import { HomeCardMorph, HomeCardMorphRect, HomeCardTargetCheck } from '../services/HomeCardMorph';
 import { resizeImageUrl } from '../utils/ImageUrl';
 import { formatPlayCountText, getPlayCountDisplayColor } from '../utils/PlayCountStyle';
 import { HdsMiniBarButton } from '../components/infra/HdsMiniBarButton';
@@ -484,9 +484,6 @@ export struct HomePage {
     if (!this.homeWindowSizeUnchanged()) {
       await this.recheckOrientationAndColumn();
     }
-    this.afterHomeLayout(() => {
-      HomeCardMorph.markHomeLayoutReady();
-    });
     // 每次返回时轮播切到下一张（用保存的点击索引，防止 autoPlay 干扰）
     if (this.clickedCarouselIndex >= 0 && this.banners.length > 0) {
       const nextIndex = (this.clickedCarouselIndex + 1) % this.banners.length;
@@ -1416,7 +1413,10 @@ export struct HomePage {
       const armed = HomeCardMorph.arm(HomeCardMorph.sharedId(item.id),
         resizeImageUrl(item.coverUrl, this.cardCoverWidth()), rect,
         item.playCount, item.duration, coverPixel);
-      if (armed) HomeCardMorph.cardElementId = HomeCardMorph.cardCoverId(item.id);
+      if (armed) {
+        HomeCardMorph.cardElementId = HomeCardMorph.cardCoverId(item.id);
+        HomeCardMorph.checkRotatedTarget = this.rotatedCardTargetCheck(item.id);
+      }
       if (!armed && coverPixel) {
         try { coverPixel.release().catch(() => {}); } catch (_e) { }
       }
@@ -1428,6 +1428,42 @@ export struct HomePage {
       }
       return false;
     }
+  }
+
+  private rotatedCardTargetCheck(itemId: string): HomeCardTargetCheck {
+    const ui = this.getUIContext();
+    let index = this.dataSource.getRawItems().findIndex(item => item.id === itemId);
+    const size = ui.getFrameNodeById(`home-recommend-card-${index}`)?.getMeasuredSize();
+    const detailHeight = size ? ui.px2vp(size.height - size.width * 9 / 16) : this.homeCardDetailHeight;
+    let positionedRevision = -1;
+    return (width: number, height: number, card: HomeCardMorphRect | undefined): boolean => {
+      if (!this.isPageActive || this.homeLayoutPending ||
+        Math.abs(this.viewportWidth - width) > 1 || this.isLandscape !== (width > height)) return false;
+      const flow = ui.getFrameNodeById('home-recommend-flow');
+      const viewport = ui.getFrameNodeById('home-recommend-scroll');
+      if (!flow || !viewport || Math.abs(ui.px2vp(flow.getMeasuredSize().width) - width) > 1) return false;
+      // 列数变化可能回收原卡片；首页刷新后也不能拿旧下标上的另一张卡做锚点。
+      if (this.dataSource.getData(index)?.id !== itemId) {
+        index = this.dataSource.getRawItems().findIndex(item => item.id === itemId);
+      }
+      if (index < 0) return false;
+      const top = this.headerContentHeight() + (this.hideStatusBar ? 0 : this.statusBarHeight);
+      const bottom = Math.min(height, viewport.getPositionToWindow().y + ui.px2vp(viewport.getMeasuredSize().height));
+      if (card && Math.abs(card.width - this.cardWidthVp()) <= 1 &&
+        card.x < width - 2 && card.x + card.width > 2 && card.y < bottom - 2 && card.y + card.height > top + 2) {
+        return true;
+      }
+      if (!this.externalScroller || this.homeUserScrollActive || !(detailHeight > 0) ||
+        positionedRevision === this.homeLayoutRevision) return false;
+      // 复用旋转重排的行定位和实测校正，让懒网格创建原卡片。动画只消费之后读到的真实封面矩形。
+      this.homeAnchorIndex = index;
+      this.homeAnchorTop = 0;
+      this.homeCardDetailHeight = detailHeight;
+      this.homeAnchorViewportWidth = 0;
+      positionedRevision = this.beginHomeRelayout();
+      this.finishHomeRelayout(positionedRevision);
+      return false;
+    };
   }
 
   private onCardClick(item: RecommendItem, flight?: CoverFlight) {

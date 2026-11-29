@@ -31,6 +31,9 @@ export interface HomeCardMorphRect {
   radius: number;
 }
 
+export type HomeCardTargetCheck =
+  (width: number, height: number, card: HomeCardMorphRect | undefined) => boolean;
+
 interface BezierCurve {
   x1: number;
   y1: number;
@@ -72,7 +75,7 @@ export class HomeCardMorph {
   /** 换方向返回：pop 后可用于「等待重排 + 收缩」的预算。 */
   static readonly ROTATED_RETURN_BUDGET_MS: number = 380;
   /** 换方向返回：等首页新落点的最长时间；超时才允许推拉兜底。 */
-  static readonly ROTATED_RETURN_WAIT_MS: number = 140;
+  static readonly ROTATED_RETURN_WAIT_MS: number = 480;
   /** 换方向返回：真正拿不到落点时的兜底横移时长，同样不低于 250ms。 */
   static readonly ROTATED_RETURN_FALLBACK_MS: number = 250;
   /**
@@ -117,8 +120,8 @@ export class HomeCardMorph {
   static windowH: number = 0;
   /** 点击发生时首页是否为横屏；返回前必须与播放页当前方向一致，否则几何不可复用。 */
   static fromLandscape: boolean = false;
-  /** 首页在 pop 后完成一次布局的代数；播放页旋转返回时据此确认卡片落点已不是旧方向。 */
-  static homeLayoutReadyGeneration: number = 0;
+  /** 由本次点击的推荐网格校验落点，必要时把原卡片重新滚入视口。 */
+  static checkRotatedTarget?: HomeCardTargetCheck;
   /** arm 时刻：残留过久说明这次跳转没真正发生，consume 时作废 */
   static armedAt: number = 0;
   static generation: number = 0;
@@ -146,11 +149,6 @@ export class HomeCardMorph {
     return 'home-card-cover-' + itemId;
   }
 
-  /** 首页 onPageShow 完成方向重排后调用；播放页只认本次 pop 之后的新代数。 */
-  static markHomeLayoutReady(): void {
-    HomeCardMorph.homeLayoutReadyGeneration++;
-  }
-
   /** 首页组件字段初始化时调用（早于 aboutToAppear / pageTransition）。 */
   static primeExitInstant(): boolean {
     HomeCardMorph.exitInstant = HomeCardMorph.enabled();
@@ -170,6 +168,7 @@ export class HomeCardMorph {
       return false;
     }
     HomeCardMorph.liveCover = undefined;
+    HomeCardMorph.checkRotatedTarget = undefined;
     HomeCardMorph.releaseCoverPixel();
     HomeCardMorph.armed = true;
     HomeCardMorph.id = id;
@@ -203,6 +202,7 @@ export class HomeCardMorph {
       HomeCardMorph.cardElementId = '';
       HomeCardMorph.cover = '';
       HomeCardMorph.liveCover = undefined;
+      HomeCardMorph.checkRotatedTarget = undefined;
       HomeCardMorph.releaseCoverPixel();
     }
     return hit;
@@ -233,6 +233,7 @@ export class HomeCardMorph {
     HomeCardMorph.cardElementId = '';
     HomeCardMorph.cover = '';
     HomeCardMorph.liveCover = undefined;
+    HomeCardMorph.checkRotatedTarget = undefined;
     HomeCardMorph.releaseCoverPixel();
     HomeCardMorph.from = undefined;
     HomeCardMorph.playCount = 0;
