@@ -19,10 +19,11 @@ const state = () => ({ folders: [], loading: false, loaded: false, error: '', re
 (async () => {
   const page = new context.exports.Subject();
   Object.assign(page, { folderPages: [state(), state()], folderScrollers: [
-    { currentOffset: () => ({ yOffset: 440 }) }, { currentOffset: () => ({ yOffset: 0 }) }
+    { currentOffset: () => ({ yOffset: 440 }) }, { currentOffset: () => undefined }
   ], activeTabIndex: 0, tabPosition: 0, isLoggedIn: true, userMid: 1, sessionCookie:'session' });
   const first = page.loadFolders(0);
   page.onTabChange(1);
+  assert.equal(page.showBackToTop, false, 'a loading subscription pane has no bound scroller');
   page.onTabChange(0);
   assert.deepEqual(requests, [0, 1], 'switching while loading cannot duplicate requests');
   pending[1]([{ id: 2, title: '订阅', cover: 'cover', media_count: 3 }]);
@@ -36,6 +37,9 @@ const state = () => ({ folders: [], loading: false, loaded: false, error: '', re
   assert.equal(page.folderPages[0].folders, folders, 'cached image/list identity is retained');
   assert.equal(page.showBackToTop, true, 'selection restores the matching scroller state');
   assert.equal(page.folderPages[1].folders[0].id, 2, 'responses stay isolated by page');
+  page.folderPages[1].folders = [];
+  page.onTabChange(1);
+  assert.equal(page.showBackToTop, false, 'an empty subscription pane also has no bound scroller');
   const refresh = page.loadFolders(0);
   pending[0](null);
   await refresh;

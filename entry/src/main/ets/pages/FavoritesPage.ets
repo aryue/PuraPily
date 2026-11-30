@@ -367,7 +367,7 @@ export struct FavoritesPage {
   private onTabChange(index: number): void {
     this.activeTabIndex = index;
     this.tabPosition = index;
-    this.showBackToTop = Math.abs(this.folderScroller(index).currentOffset().yOffset) > 300;
+    this.showBackToTop = Math.abs(this.folderScroller(index).currentOffset()?.yOffset ?? 0) > 300;
     const state = this.folderPages[index];
     if (this.isLoggedIn && !state.loaded && !state.loading) this.loadFolders(index);
   }
@@ -383,6 +383,7 @@ export struct FavoritesPage {
     this.resourceHasMore = cached?.hasMore ?? true;
     this.resourceError = '';
     this.pageMode = PageMode.FOLDER_DETAIL;
+    this.showBackToTop = false;
     this.detailPager.changeIndex(1, true);
     await this.loadFolderResources(true);
   }
@@ -559,6 +560,7 @@ export struct FavoritesPage {
           if (index === 0) {
             this.folderRequestVersion++;
             this.pageMode = PageMode.FOLDER_LIST;
+            this.showBackToTop = Math.abs(this.folderScroller().currentOffset()?.yOffset ?? 0) > 300;
             this.currentFolderId = 0;
             this.currentFolderTitle = '';
             this.resourceList = [];
@@ -727,8 +729,10 @@ export struct FavoritesPage {
         .padding({ left: 12, right: 12, top: 12, bottom: 0 })
         .backgroundColor('transparent')
         .onScrollIndex((firstIndex: number) => {
-          const scrollOffset: number = this.folderScroller(index).currentOffset().yOffset;
-          this.showBackToTop = Math.abs(scrollOffset) > 300;
+          if (index === this.activeTabIndex && this.pageMode === PageMode.FOLDER_LIST) {
+            const scrollOffset = this.folderScroller(index).currentOffset()?.yOffset ?? 0;
+            this.showBackToTop = Math.abs(scrollOffset) > 300;
+          }
         })
       }
       .onRefreshing(() => {
@@ -931,8 +935,10 @@ export struct FavoritesPage {
           .padding({ left: 12, right: 12, top: 8, bottom: 0 })
           .backgroundColor('transparent')
           .onScrollIndex((firstIndex: number) => {
-            const scrollOffset: number = this.waterFlowScroller.currentOffset().yOffset;
-            this.showBackToTop = Math.abs(scrollOffset) > 300;
+            if (this.pageMode === PageMode.FOLDER_DETAIL) {
+              const scrollOffset = this.waterFlowScroller.currentOffset()?.yOffset ?? 0;
+              this.showBackToTop = Math.abs(scrollOffset) > 300;
+            }
           })
         }
         .onRefreshing(() => {
