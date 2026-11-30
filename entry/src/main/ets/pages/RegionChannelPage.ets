@@ -294,7 +294,7 @@ export struct RegionChannelPage {
       prefetchVideoPlayback(item.id || String(item.aid), item.cid || 0,
         AppStorage.get<number>('defaultVideoQn') ?? 116);
     }
-    armChannelCover(this.getUIContext(), 0, this.coverElementId(item, pane), resizeImageUrl(item.coverUrl, 640));
+    params['homeCoverGeneration'] = armChannelCover(this.getUIContext(), 0, this.coverElementId(item, pane), resizeImageUrl(item.coverUrl, 640));
     AppNavigation.pushUrl({
       url: 'pages/VideoPlayerPage',
       params

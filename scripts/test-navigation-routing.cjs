@@ -153,11 +153,11 @@ assert.equal(hold.settlePopCover(), true);
 hold.finishPopHold();
 assert.equal(timers.size, 0, 'explicit navigation cancels the pending timeout');
 assert.match(nav, /finishTransition\(\)/, 'held player returns must finish the navigation transition');
-assert.match(nav, /HomeCardMorph\.peekArmed\(\)/, 'cover morph must arm the player push');
+assert.match(nav, /HomeCardMorph\.peekArmed\(generation\)/, 'cover morph must arm its own player push');
 assert.match(nav, /FloatingVideoTransition\.active\(\)/, 'floating restore pushes must stay instant');
 assert.match(nav, /pushHoldArmed/, 'cover morph push must be held so the home page stays live');
 assert.match(nav, /pushIntent/, 'push intent must survive background queueing');
-assert.match(nav, /this\.pushHoldArmed = pushIntent !== 'none'/,
+assert.match(nav, /this\.instantPushArmed = morph \|\| pushIntent === 'floating';\s*this\.pushHoldArmed = this\.instantPushArmed/,
   'floating window restore and card morph must hold the push instead of dropping the from page');
 assert.match(nav, /armInstantPop\(\)/, 'minimizing to the floating window must force an instant pop');
 const pip = read('entry/src/main/ets/services/FloatingPiP.ets');

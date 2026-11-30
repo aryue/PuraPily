@@ -39,7 +39,7 @@ assert.match(pip, /waitForRestoredPlayerPage\(\)/,
   'restore must wait for the system page before considering a fallback push');
 assert.match(nav, /setBeforeVideoPush\(handler: BeforeVideoPush \| null\)/,
   'video pushes must be able to stop PiP before navigation starts');
-assert.match(nav, /if \(!floating && this\.beforeVideoPush_\)[\s\S]{0,180}?await this\.beforeVideoPush_\(\)/,
+assert.match(nav, /if \(name === AppRoutes\.VIDEO_PLAYER && !floating && this\.beforeVideoPush_\)[\s\S]{0,180}?await this\.beforeVideoPush_\(\)[\s\S]{0,200}?this\.pushPath\(/,
   'the before-push hook must run and be awaited before pushing the player');
 assert.match(index, /setBeforeVideoPush\(async[\s\S]{0,220}?FloatingPiP\.getInstance\(\)\.detach\(\)/,
   'Index must detach the system PiP before opening another video');

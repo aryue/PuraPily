@@ -1,4 +1,3 @@
-import { HomeCardMorph } from '../services/HomeCardMorph';
 import { armChannelCover } from '../services/HomeCardMorphSource';
 import { HomeChannelReadingPosition } from '../utils/HomeChannelReadingPosition';
 import { HomeEntranceRows } from '../utils/HomeEntranceRows';
@@ -351,11 +350,12 @@ export struct LivePage {
 
   private enterRoom(room: LiveFeedRoom, fromCard: boolean = false): void {
     if (room.roomId <= 0) return;
-    const morph = fromCard && armChannelCover(this.getUIContext(), 1, this.coverElementId(room), resizeImageUrl(room.cover, 960));
+    const homeCoverGeneration = fromCard ?
+      armChannelCover(this.getUIContext(), 1, this.coverElementId(room), resizeImageUrl(room.cover, 960)) : 0;
     this.collapsePanel();
     AppNavigation.pushUrl({
       url: 'pages/LivePlayerPage',
-      params: { roomId: room.roomId, homeCoverGeneration: morph ? HomeCardMorph.generation : 0,
+      params: { roomId: room.roomId, homeCoverGeneration,
         rooms: [room, ...this.dataSource.getRawItems().filter(item => item.roomId !== room.roomId)],
         roomIds: this.dataSource.getRawItems().map(item => item.roomId),
         areaId: this.selectedAreaId, roomPage: this.pageNum }

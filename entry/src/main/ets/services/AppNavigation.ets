@@ -19,11 +19,13 @@ export interface AppPopOptions {
   animated?: boolean;
 }
 
+type PushIntent = 'morph' | 'floating' | 'none';
+
 interface PendingRoute {
   url: string;
   params?: ESObject;
   replace: boolean;
-  pushIntent: 'morph' | 'floating' | 'none';
+  pushIntent: PushIntent;
 }
 
 export interface AppRouteState {
@@ -211,9 +213,10 @@ class AppNavigationService {
 
   async pushUrl(options: AppRouteOptions): Promise<void> {
     this.finishPreviousPlayer();
-    const morph = HomeCardMorph.peekArmed();
+    const generation = Number(options.params?.['homeCoverGeneration']);
+    const morph = HomeCardMorph.peekArmed(generation);
     const floating = FloatingVideoTransition.active();
-    const pushIntent: 'morph' | 'floating' | 'none' = morph ? 'morph' : (floating ? 'floating' : 'none');
+    const pushIntent: PushIntent = morph ? 'morph' : (floating ? 'floating' : 'none');
     if (!this.stack || !this.indexVisible) {
       if (this.popProxy && this.popScrollChannel >= 0) this.finishPopHold();
       this.pendingRoutes.push({ url: options.url, params: options.params, replace: false,
@@ -221,12 +224,10 @@ class AppNavigationService {
       return Promise.resolve();
     }
     const name = this.normalize(options.url);
-    const liveMorph = name === AppRoutes.LIVE_PLAYER && morph &&
-      options.params?.['homeCoverGeneration'] === HomeCardMorph.generation;
     if (this.popProxy && this.popScrollChannel >= 0) {
-      if ((name === AppRoutes.VIDEO_PLAYER && morph) || liveMorph) {
+      if (morph && (name === AppRoutes.VIDEO_PLAYER || name === AppRoutes.LIVE_PLAYER)) {
         const leave = this.leavePlayer;
-        this.previousPlayer = { generation: HomeCardMorph.generation, outgoing: this.popProxy,
+        this.previousPlayer = { generation, outgoing: this.popProxy,
           entryEnded: false, navigationEnded: false };
         this.resetPopHold();
         leave?.();
@@ -239,28 +240,46 @@ class AppNavigationService {
       this.emitTopChanged();
       return Promise.resolve();
     }
-    if (name === AppRoutes.VIDEO_PLAYER) {
-      if (!floating && this.beforeVideoPush_) {
-        try { await this.beforeVideoPush_(); } catch (error) {
-          logWarn(`[AppNavigation] before video push: ${error}`);
-        }
+    const previous = this.previousPlayer;
+    if (name === AppRoutes.VIDEO_PLAYER && !floating && this.beforeVideoPush_) {
+      try { await this.beforeVideoPush_(); } catch (error) {
+        logWarn(`[AppNavigation] before video push: ${error}`);
       }
-      this.instantPushArmed = pushIntent !== 'none';
-      // 封面飞行 / 浮窗恢复都要求首页（from 页）在播放页落位前保持 live：
-      // 立即 finishTransition() 会把 from 页撤掉，透明播放页底下只剩壁纸。
-      this.pushHoldArmed = pushIntent !== 'none';
     }
-    this.livePushArmed = liveMorph;
     try {
-      this.stack.pushPathByName(name, options.params ?? EMPTY_ROUTE_PARAMS, true);
+      this.pushPath(name, options.params ?? EMPTY_ROUTE_PARAMS, pushIntent, true);
     } catch (error) {
-      this.finishPreviousPlayer();
+      if (previous === this.previousPlayer) this.finishPreviousPlayer();
       throw error as Error;
     }
     this.emitTopChanged();
     this.schedulePopHoldCleanup();
-    setTimeout((): void => { this.instantPushArmed = false; }, 200);
     return Promise.resolve();
+  }
+
+  private pushPath(name: string, params: ESObject, pushIntent: PushIntent, animated: boolean): void {
+    const generation = Number(params['homeCoverGeneration']);
+    const morph = pushIntent === 'morph' && HomeCardMorph.peekArmed(generation);
+    if (!morph && this.previousPlayer?.generation === generation) this.finishPreviousPlayer();
+    // A delayed push can fail after a newer card has already armed its native transition.
+    const previousInstant = this.instantPushArmed;
+    const previousHold = this.pushHoldArmed;
+    const previousLive = this.livePushArmed;
+    if (name === AppRoutes.VIDEO_PLAYER) {
+      this.instantPushArmed = morph || pushIntent === 'floating';
+      this.pushHoldArmed = this.instantPushArmed;
+    }
+    this.livePushArmed = name === AppRoutes.LIVE_PLAYER && morph;
+    try {
+      this.stack!.pushPathByName(name, params, animated);
+    } catch (error) {
+      HomeCardMorph.discardPending(generation);
+      this.instantPushArmed = previousInstant;
+      this.pushHoldArmed = previousHold;
+      this.livePushArmed = previousLive;
+      throw error as Error;
+    }
+    if (this.instantPushArmed) setTimeout((): void => { this.instantPushArmed = false; }, 200);
   }
 
   replaceUrl(options: AppRouteOptions): Promise<void> {
@@ -530,7 +549,7 @@ class AppNavigationService {
             if (previous && this.previousPlayer === previous) {
               previous.navigationEnded = true;
               // Navigation can time out while the player still holds its cover for the first frame.
-              if (previous.entryEnded || (HomeCardMorph.generation === previous.generation && HomeCardMorph.peekArmed())) {
+              if (previous.entryEnded || HomeCardMorph.peekArmed(previous.generation)) {
                 this.schedulePreviousPlayerRelease(previous);
               }
             }
@@ -574,15 +593,14 @@ class AppNavigationService {
     for (const route of pending) {
       const name = this.normalize(route.url);
       if (name === AppRoutes.INDEX) continue;
-      if (name === AppRoutes.VIDEO_PLAYER) {
-        this.instantPushArmed = route.pushIntent !== 'none';
-        this.pushHoldArmed = route.pushIntent !== 'none';
-        setTimeout((): void => { this.instantPushArmed = false; }, 200);
-      }
       if (route.replace) {
         this.stack.replacePathByName(name, route.params ?? EMPTY_ROUTE_PARAMS, false);
       } else {
-        this.stack.pushPathByName(name, route.params ?? EMPTY_ROUTE_PARAMS, false);
+        try {
+          this.pushPath(name, route.params ?? EMPTY_ROUTE_PARAMS, route.pushIntent, false);
+        } catch (error) {
+          logWarn(`[AppNavigation] queued push ${name}: ${error}`);
+        }
       }
     }
     this.emitTopChanged();

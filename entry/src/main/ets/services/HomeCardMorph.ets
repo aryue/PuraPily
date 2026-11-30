@@ -123,22 +123,20 @@ export class HomeCardMorph {
   static fromLandscape: boolean = false;
   /** 由本次点击的推荐网格校验落点，必要时把原卡片重新滚入视口。 */
   static checkRotatedTarget?: HomeCardTargetCheck;
-  /** arm 时刻：残留过久说明这次跳转没真正发生，consume 时作废 */
+  /** 点击时刻，用于在超时回调尚未运行时也能拒绝过期转场。 */
   static armedAt: number = 0;
   static generation: number = 0;
+  private static readonly ARM_LIFETIME_MS: number = 2500;
+  private static expiryTimer: number = -1;
 
   static enabled(): boolean {
     return AppStorage.get<boolean>(HomeCardMorph.SWITCH_KEY) === true;
   }
 
-  /**
-   * push 前快照：这次 push 是否真的登记过封面。
-   * 不能直接读 armed（播放页 aboutToAppear 会 consume）；也不能沿用进程级的
-   * 「上一次卡片跳转」标记 —— 相关推荐 push 出的第二个播放页会误走 morph 转场。
-   * 所以只认当前这次 armed 的时间窗。
-   */
-  static peekArmed(): boolean {
-    return HomeCardMorph.armed && Date.now() - HomeCardMorph.armedAt <= 2500;
+  /** 只有发起这次跳转的卡片能交接有效期内的封面。 */
+  static peekArmed(generation: number): boolean {
+    return HomeCardMorph.armed && generation === HomeCardMorph.generation &&
+      Date.now() - HomeCardMorph.armedAt <= HomeCardMorph.ARM_LIFETIME_MS;
   }
 
   static sharedId(itemId: string): string {
@@ -186,6 +184,10 @@ export class HomeCardMorph {
     HomeCardMorph.armedAt = Date.now();
     HomeCardMorph.fromLandscape = HomeCardMorph.windowW > HomeCardMorph.windowH;
     HomeCardMorph.generation++;
+    const generation = HomeCardMorph.generation;
+    clearTimeout(HomeCardMorph.expiryTimer);
+    HomeCardMorph.expiryTimer = setTimeout(() => HomeCardMorph.discardPending(generation),
+      HomeCardMorph.ARM_LIFETIME_MS);
     logInfo(`[HomeCardMorph] arm id=${id} ` +
       `from=(${from.x.toFixed(1)},${from.y.toFixed(1)}) ${from.width.toFixed(1)}x${from.height.toFixed(1)}`);
     return true;
@@ -196,26 +198,20 @@ export class HomeCardMorph {
    * 超过 2.5s 的残留（路由失败 / 上一次点击没真正跳转）一律作废：否则会拿旧卡片矩形
    * 去飞，落点就飘到屏幕上不相干的位置。
    */
-  static consume(): boolean {
-    const stale = HomeCardMorph.armed && Date.now() - HomeCardMorph.armedAt > 2500;
-    const hit = HomeCardMorph.armed && !stale;
-    HomeCardMorph.armed = false;
-    if (stale) {
+  static consume(generation: number): boolean {
+    if (!HomeCardMorph.armed || generation !== HomeCardMorph.generation) return false;
+    if (!HomeCardMorph.peekArmed(generation)) {
       logWarn('[HomeCardMorph] stale arm dropped');
-      HomeCardMorph.from = undefined;
-      HomeCardMorph.id = '';
-      HomeCardMorph.cardElementId = '';
-      HomeCardMorph.cover = '';
-      HomeCardMorph.takeLiveCover()?.releaseFromPlayback();
-      HomeCardMorph.checkRotatedTarget = undefined;
-      HomeCardMorph.releaseCoverPixel();
+      HomeCardMorph.dispose();
+      return false;
     }
-    return hit;
+    clearTimeout(HomeCardMorph.expiryTimer);
+    HomeCardMorph.armed = false;
+    return true;
   }
 
-  static clear(): void {
-    HomeCardMorph.armed = false;
-    HomeCardMorph.takeLiveCover()?.releaseFromPlayback();
+  static discardPending(generation: number): void {
+    if (HomeCardMorph.armed && generation === HomeCardMorph.generation) HomeCardMorph.dispose();
   }
 
   /** Transfer the reference acquired at click time through the end of the return animation. */
@@ -241,6 +237,7 @@ export class HomeCardMorph {
   }
 
   static dispose(): void {
+    clearTimeout(HomeCardMorph.expiryTimer);
     HomeCardMorph.armed = false;
     HomeCardMorph.sourceChannel = -1;
     HomeCardMorph.id = '';

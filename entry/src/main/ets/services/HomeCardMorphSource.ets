@@ -59,10 +59,10 @@ export function readHomeCoverRect(ui: UIContext, elementId: string,
 
 /** Capture the actual channel cover, including its own badges, before navigation starts. */
 export function armChannelCover(ui: UIContext, channel: number, elementId: string, url: string,
-  resolveFlight?: () => CoverFlight | undefined): boolean {
-  if (!HomeCardMorph.enabled() || !HomeCardMorph.exitInstant || !url) return false;
+  resolveFlight?: () => CoverFlight | undefined): number {
+  if (!HomeCardMorph.enabled() || !HomeCardMorph.exitInstant || !url) return 0;
   const rect = readHomeCoverRect(ui, elementId, true);
-  if (!rect) return false;
+  if (!rect) return 0;
   let pixel: image.PixelMap | undefined;
   const flight = resolveFlight?.();
   if (!resolveFlight) {
@@ -72,7 +72,7 @@ export function armChannelCover(ui: UIContext, channel: number, elementId: strin
   }
   if (!HomeCardMorph.arm(HomeCardMorph.sharedId(elementId), url, rect, -1, 0, pixel, channel, flight)) {
     pixel?.release().catch(() => {});
-    return false;
+    return 0;
   }
   HomeCardMorph.cardElementId = elementId;
   HomeCardMorph.checkRotatedTarget = (width: number, height: number, card?: HomeCardMorphRect): boolean => {
@@ -81,5 +81,5 @@ export function armChannelCover(ui: UIContext, channel: number, elementId: strin
     return !!root && Math.abs(ui.px2vp(root.width) - width) < 2 && Math.abs(ui.px2vp(root.height) - height) < 2 &&
       card.x < width - 4 && card.y < height - 4 && card.x + card.width > 4 && card.y + card.height > 4;
   };
-  return true;
+  return HomeCardMorph.generation;
 }

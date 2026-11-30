@@ -295,10 +295,11 @@ export struct DiscoverPage {
     // ⭐ 预热详情（fire-and-forget）：把加载详情的 RTT 藏在转场+播放器初始化期间
     prefetchVideoPlayback(item.id.startsWith('BV') ? item.id : (item.aid > 0 ? String(item.aid) : item.id), item.cid || 0,
       AppStorage.get<number>('defaultVideoQn') ?? 116);
-    armChannelCover(this.getUIContext(), 3, this.coverElementId(item), resizeImageUrl(item.coverUrl, 640));
+    const homeCoverGeneration = armChannelCover(this.getUIContext(), 3, this.coverElementId(item), resizeImageUrl(item.coverUrl, 640));
     AppNavigation.pushUrl({
       url: 'pages/VideoPlayerPage',
       params: {
+        homeCoverGeneration,
         bvid: item.id,
         aid: item.aid,  // ⭐ App API 的项只有 aid，没有 bvid
         title: item.title,

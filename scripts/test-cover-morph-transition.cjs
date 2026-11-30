@@ -83,9 +83,9 @@ assert.match(home, /const rect: HomeCardMorphRect \| undefined =\s*\n\s*HomeCard
   '矩形必须在点击同步段取');
 assert.match(home, /this\.armHomeCardMorph\(item, rect, coverPixel, flight\);/,
   '取到矩形和快照后必须同步登记');
-assert.match(home, /this\.openVideoPage\(item\);/, '登记后必须跳转');
+assert.match(home, /this\.openVideoPage\(item, armed \? HomeCardMorph\.generation : 0\);/, '跳转只携带本次登记的代次');
 assert.ok(!/const timer = setTimeout|const use = \(base/.test(home), '不得保留截图竞态逻辑');
-assert.match(home, /private openVideoPage\(item: RecommendItem\)/, '跳转参数与原逻辑必须保留');
+assert.match(home, /private openVideoPage\(item: RecommendItem, homeCoverGeneration: number\)/);
 
 // Each channel must measure the same node that its card renders. Region keeps two
 // simultaneously mounted panes, and a PGC title can appear in both channel grids.
@@ -100,7 +100,7 @@ for (const [name, key, channel] of [
   assert.ok(channelPage.includes('armChannelCover(this.getUIContext(), ' + channel + ', this.coverElementId('));
   assert.match(channelPage, /(?:coverElementId: |\.id\()this\.coverElementId\(/);
 }
-assert.match(source, /if \(!HomeCardMorph\.enabled\(\) \|\| !HomeCardMorph\.exitInstant \|\| !url\) return false;\s*const rect = readHomeCoverRect/,
+assert.match(source, /if \(!HomeCardMorph\.enabled\(\) \|\| !HomeCardMorph\.exitInstant \|\| !url\) return 0;\s*const rect = readHomeCoverRect/,
   'disabled switch skips measurement and snapshot');
 const pgcCards = read('entry/src/main/ets/pages/PgcChannelPage.ets');
 const pgcCell = read('entry/src/main/ets/components/PgcSeasonCard.ets');
@@ -130,7 +130,8 @@ assert.match(source, /getSync\(elementId\)/, 'snapshot includes the actual chann
 assert.match(page, /if \(!this\.liveCover && this\.coverMorphPlayCount >= 0\)/,
   'channel snapshots must not get a second set of recommendation badges');
 const livePage = read('entry/src/main/ets/pages/LivePlayerPage.ets');
-assert.match(livePage, /params\['homeCoverGeneration'\] !== HomeCardMorph\.generation/);
+assert.match(livePage, /HomeCardMorph\.consume\(Number\(params\['homeCoverGeneration'\]\)\)/);
+assert.match(page, /HomeCardMorph\.consume\(Number\(this\.navParams\?\.\['homeCoverGeneration'\]\)\)/);
 assert.match(livePage, /this\.roomId !== this\.morphRoomId \|\| this\.liveFullscreen/);
 assert.match(livePage, /AppNavigation\.requestPopHold\(1, this\.leaveForNextPlayer\);\s*AppNavigation\.back\(\)/);
 
@@ -378,7 +379,7 @@ assert.ok(!/pageTransition\(\)/.test(index), '根页不得再声明 PageTransiti
 assert.match(index, /Navigation\(this\.pageStack\)/, 'Index 必须持有唯一 NavPathStack');
 assert.match(index, /\.navDestination\(this\.PageMap\)/, 'Index 必须注册路由表');
 assert.match(index, /\.customNavContentTransition\(/, 'Index 必须接管导航转场');
-assert.match(navigation, /HomeCardMorph\.peekArmed\(\)/, '首页共享元素必须 arm push');
+assert.match(navigation, /HomeCardMorph\.peekArmed\(generation\)/, '首页共享元素必须按本次代次 arm push');
 assert.match(navigation, /FloatingVideoTransition\.active\(\)/, '浮窗恢复必须瞬时 push');
 assert.match(navigation, /pushHoldArmed/, '共享元素 push 必须持有到封面落位，首页保持 live');
 assert.match(navigation, /finishPushHold\(\)/, '封面落位后必须释放 push 持有');

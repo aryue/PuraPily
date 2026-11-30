@@ -1433,12 +1433,12 @@ export struct HomePage {
       HomeCardMorph.enabled() ? this.readCardCoverRect(item) : undefined;
     const coverPixel: image.PixelMap | undefined = !flight && rect !== undefined && HomeCardMorph.enabled()
       ? this.captureCardCoverPixel(item) : undefined;
-    this.armHomeCardMorph(item, rect, coverPixel, flight);
-    this.openVideoPage(item);
+    const armed = this.armHomeCardMorph(item, rect, coverPixel, flight);
+    this.openVideoPage(item, armed ? HomeCardMorph.generation : 0);
   }
 
   /** 真正的跳转（原 onCardClick 后半段，参数与时机不变）。 */
-  private openVideoPage(item: RecommendItem) {
+  private openVideoPage(item: RecommendItem, homeCoverGeneration: number) {
 
     // ⭐ 番剧卡片（App 推荐 feed 的 bangumi）：走 PGC 入口，
     //   避免把分集/季id当 aid 传入播放页被解析成撞号的 UGC 视频
@@ -1446,6 +1446,7 @@ export struct HomePage {
       AppNavigation.pushUrl({
         url: 'pages/VideoPlayerPage',
         params: {
+          homeCoverGeneration,
           epId: item.pgcEpId,
           // ⭐ 一并带上 seasonId：PGC 心跳（type=4）缺 sid 会被 B 站静默丢弃，
           //   只传 epId 时播放页才需要多打一次季接口反查
@@ -1461,6 +1462,7 @@ export struct HomePage {
       AppNavigation.pushUrl({
         url: 'pages/VideoPlayerPage',
         params: {
+          homeCoverGeneration,
           mediaId: item.pgcSeasonId,
           title: item.title,
           coverUrl: item.coverUrl,
@@ -1477,6 +1479,7 @@ export struct HomePage {
     AppNavigation.pushUrl({
       url: 'pages/VideoPlayerPage',
       params: {
+        homeCoverGeneration,
         bvid: item.id,
         aid: item.aid,  // ⭐ App API 的项只有 aid，没有 bvid
         cid: item.cid,

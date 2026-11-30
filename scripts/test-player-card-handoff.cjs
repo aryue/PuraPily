@@ -27,7 +27,7 @@ async function openPair() {
   nav.requestPopHold(4, () => events.push('release A resources'));
   const pop = nav.navTransition(player, home, 0);
   pop.transition({ finishTransition: () => { events.push('destroy A'); pop.onTransitionEnd(true); } });
-  await nav.pushUrl({ url: 'pages/VideoPlayerPage' });
+  await nav.pushUrl({ url: 'pages/VideoPlayerPage', params: { homeCoverGeneration: 1 } });
   assert.deepEqual(events, ['release A resources', 'push']);
   morph.peekArmed = () => false;
   const push = nav.navTransition(home, player, 1);

@@ -23,7 +23,11 @@ const components = read('components/HomeCoverNode.ets')
 const { CoverHomeHost } = compile(components, {
   wrapBuilder: b => b, require: () => ({ BuilderNode, NodeController: class { rebuild() {} } })
 });
+const deadlines = new Map();
+let nextTimer = 0;
 const { HomeCardMorph: morph } = compile(read('services/HomeCardMorph.ets'), {
+  setTimeout(fn, ms) { assert.equal(ms, 2500); deadlines.set(++nextTimer, fn); return nextTimer; },
+  clearTimeout(id) { deadlines.delete(id); },
   AppStorage: { get: () => true }, require: () => ({ logInfo() {}, logWarn() {} })
 });
 morph.exitInstant = true;
@@ -37,7 +41,7 @@ const arm = flight => assert.ok(morph.arm('a', 'image', rect, 0, 0, undefined, 2
 const borrowed = home.makeNode({});
 arm(home.flight('a'));
 home.aboutToDisappear(); // Source cell recycled before the player first builds.
-assert.ok(morph.consume());
+assert.ok(morph.consume(morph.generation));
 const player = morph.takeLiveCover();
 assert.equal(player.makeNode({}), borrowed);
 player.restore(); // Entry is over, but Back still needs the very same artwork.
@@ -54,4 +58,68 @@ arm(home.flight('a'));
 home.aboutToDisappear();
 morph.dispose();
 assert.ok(mounted.disposed, 'abandoned navigation releases its pending cover');
-console.log('PASS cover node lifetime across recycling, handoff, return and abandoned navigation');
+
+async function failedNavigation() {
+  const pushed = [];
+  let allowedGeneration;
+  const { AppNavigation: nav } = compile(read('services/AppNavigation.ets'), {
+    AppStorage: { setOrCreate() {} }, NavigationOperation: { PUSH: 1 }, setTimeout() {}, clearTimeout() {},
+    require: () => ({ HomeCardMorph: morph, FloatingVideoTransition: { active: () => false }, logWarn() {} })
+  });
+  nav.bind({ size: () => 0, pushPathByName(name, params) {
+    if (name.endsWith('PlayerPage') && params.homeCoverGeneration !== allowedGeneration) throw Error('rejected push');
+    pushed.push(name);
+  } });
+  nav.markIndexVisible(true);
+  function register() {
+    const node = home.makeNode({});
+    arm(home.flight('a'));
+    home.aboutToDisappear();
+    return { node, generation: morph.generation };
+  }
+  const route = (generation, name = 'VideoPlayerPage') => ({
+    url: 'pages/' + name, params: { homeCoverGeneration: generation }
+  });
+  for (const name of ['VideoPlayerPage', 'LivePlayerPage']) {
+    const a = register();
+    await assert.rejects(nav.pushUrl(route(a.generation, name)), /rejected push/);
+    assert.ok(a.node.disposed);
+    assert.equal(morph.consume(a.generation), false);
+  }
+  let resume;
+  nav.setBeforeVideoPush(() => new Promise(done => { resume = done; }));
+  const a = register();
+  const delayed = nav.pushUrl(route(a.generation));
+  const b = register();
+  nav.setBeforeVideoPush(null);
+  allowedGeneration = b.generation;
+  await nav.pushUrl(route(b.generation));
+  resume();
+  await assert.rejects(delayed, /rejected push/);
+  assert.ok(nav.navTransition({ name: 'Index' }, { name: 'VideoPlayerPage' }, 1),
+    'the delayed failure must preserve the newer native transition');
+  assert.equal(morph.consume(a.generation), false);
+  assert.equal(morph.consume(0), false);
+  assert.ok(morph.consume(b.generation));
+  morph.discardPending(b.generation);
+  const flight = morph.takeLiveCover();
+  assert.equal(flight.makeNode({}), b.node);
+  flight.releaseFromPlayback();
+  assert.equal(deadlines.size, 0);
+
+  const expired = register();
+  const deadline = deadlines.get(nextTimer);
+  deadline();
+  assert.ok(expired.node.disposed, 'expiry also releases an abandoned cover without another navigation');
+  const queued = register();
+  deadline();
+  assert.ok(!queued.node.disposed, 'late expiry cannot touch the next cover');
+  nav.markIndexVisible(false);
+  await nav.pushUrl(route(queued.generation));
+  await nav.pushUrl({ url: 'pages/SearchPage' });
+  nav.markIndexVisible(true);
+  assert.ok(queued.node.disposed);
+  assert.deepEqual(pushed, ['VideoPlayerPage', 'SearchPage']);
+}
+failedNavigation().then(() => console.log('PASS cover ownership across handoff, expiry and failed navigation'))
+  .catch(error => { console.error(error); process.exitCode = 1; });

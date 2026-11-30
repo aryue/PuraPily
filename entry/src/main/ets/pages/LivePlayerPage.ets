@@ -64,6 +64,8 @@ export struct LivePlayerPage {
   @State private morphMoving: boolean = false;
   @State private morphReturning: boolean = false;
   @State private morphReturnSettled: boolean = false;
+  @State private morphScrollX: number = 0;
+  @State private morphScrollY: number = 0;
   @State private morphSize: number = 1;
   @State private morphCenter: number = 1;
   // ========== 直播状态 ==========
@@ -1576,8 +1578,7 @@ export struct LivePlayerPage {
   }
 
   private prepareCoverMorph(params: Record<string, Object> | null): void {
-    if (!params || !params['homeCoverGeneration'] || params['homeCoverGeneration'] !== HomeCardMorph.generation ||
-      !HomeCardMorph.consume() || !HomeCardMorph.from) return;
+    if (!params || !HomeCardMorph.consume(Number(params['homeCoverGeneration'])) || !HomeCardMorph.from) return;
     this.morphCard = HomeCardMorph.from;
     this.checkMorphTarget = HomeCardMorph.checkRotatedTarget;
     this.morphCardId = HomeCardMorph.cardElementId;
@@ -1611,20 +1612,12 @@ export struct LivePlayerPage {
     ui.animateTo({ duration, curve: curves.cubicBezierCurve(size.x1, size.y1, size.x2, size.y2),
       expectedFrameRateRange: { min: 60, max: 120, expected: 120 },
       onFinish: () => {
-        if (!this.morphCard || this.morphReturning !== returning) return;
-        this.showMorphCard(true);
+        if (!this.morphCard || this.morphReturning !== returning || this.morphReturnSettled) return;
         logInfo('[HomeCardMorph] live ' + (returning ? 'return' : 'open') + ' settled ' + this.morphCardId);
         if (returning) {
-          this.morphReturnSettled = true;
-          if (AppNavigation.settlePopCover()) {
-            this.disposed = true;
-            this.playGeneration++;
-            clearTimeout(this.retryTimer);
-            this.releasePlayer();
-            this.navHost?.notifyHidden();
-            LiveViewHelper.end();
-          }
+          this.settleCoverReturn();
         } else {
+          this.showMorphCard(true);
           this.morphMoving = false;
           AppNavigation.cardEntryEnded(Number(this.navParams?.['homeCoverGeneration']));
           AppNavigation.finishPushHold();
@@ -1636,19 +1629,51 @@ export struct LivePlayerPage {
     }, () => { this.morphCenter = returning ? 0 : 1; });
   }
 
+  private settleCoverReturn(): void {
+    this.morphReturnSettled = true;
+    this.showMorphCard(true);
+    if (AppNavigation.settlePopCover()) {
+      this.disposed = true;
+      this.playGeneration++;
+      clearTimeout(this.retryTimer);
+      this.releasePlayer();
+      this.navHost?.notifyHidden();
+      LiveViewHelper.end();
+    }
+  }
+
+  private followCoverReturn(): void {
+    const ui = this.getUIContext();
+    const frame = new PlaybackViewportFrameCallback(() => {
+      const from = this.morphCard;
+      if (!from || this.morphReturnSettled || this.exitResourcesReleased) return;
+      const next = readHomeCoverRect(ui, this.morphCardId);
+      if (!next || Math.abs(next.width - from.width) > 0.5 || Math.abs(next.height - from.height) > 0.5) {
+        this.settleCoverReturn();
+        return;
+      }
+      // Move with the list independently of the native size and center animations.
+      this.morphScrollX = next.x - from.x;
+      this.morphScrollY = next.y - from.y;
+      ui.postFrameCallback(frame);
+    });
+    ui.postFrameCallback(frame);
+  }
+
   private returnCoverMorph(): boolean {
     if (this.morphReturning) return true;
     if (!this.morphCard || this.roomId !== this.morphRoomId || this.liveFullscreen) return false;
     const measured = readHomeCoverRect(this.getUIContext(), this.morphCardId);
+    if (!measured) return false;
     const width = this.viewportWidth || this.morphPageWidth;
     const height = this.viewportHeight || this.morphPageHeight;
     // A hidden channel may still report portrait coordinates after rotation.
     if (Math.abs(width - this.morphPageWidth) > 2 || Math.abs(height - this.morphPageHeight) > 2) {
-      if (!measured || !this.checkMorphTarget?.(width, height, measured)) return false;
+      if (!this.checkMorphTarget?.(width, height, measured)) return false;
       this.morphPageWidth = width;
       this.morphPageHeight = height;
     }
-    this.morphCard = measured ?? this.morphCard;
+    this.morphCard = measured;
     const interrupting = this.morphMoving;
     if (interrupting) AppNavigation.finishPushHold();
     this.morphMoving = true;
@@ -1656,12 +1681,13 @@ export struct LivePlayerPage {
     this.showMorphCard(false);
     AppNavigation.requestPopHold(1, this.leaveForNextPlayer);
     AppNavigation.back();
+    if (!AppStorage.get<boolean>('da')) this.followCoverReturn();
     if (interrupting) {
       // The moving nodes already exist. Reverse them before another opening frame is committed.
       this.animateCoverMorph(true);
     } else {
       this.getUIContext().postFrameCallback(new PlaybackViewportFrameCallback(() => {
-        if (this.morphCard) this.animateCoverMorph(true);
+        if (this.morphCard && !this.morphReturnSettled) this.animateCoverMorph(true);
       }));
     }
     return true;
@@ -2827,6 +2853,7 @@ export struct LivePlayerPage {
         this.morphLength(this.morphCard.x - this.morphOriginX + this.morphCard.width / 2, this.morphPageWidth / 2, this.morphCenter) : '50%',
         y: this.morphMoving && this.morphCard ?
         this.morphLength(this.morphCard.y - this.morphOriginY + this.morphCard.height / 2, this.morphPageHeight / 2, this.morphCenter) : '50%' })
+      .translate({ x: this.morphScrollX, y: this.morphScrollY })
     }.width('100%').height('100%')
     .onAreaChange((_old, area) => {
       const width = Number(area.width);

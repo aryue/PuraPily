@@ -614,11 +614,12 @@ export struct PgcChannelPage {
       } catch (_) { }
       return;
     }
-    armChannelCover(this.getUIContext(), this.channelIndex, this.coverElementId(item), this.posterUrl(item),
+    const homeCoverGeneration = armChannelCover(this.getUIContext(), this.channelIndex, this.coverElementId(item), this.posterUrl(item),
       () => flight);
     AppNavigation.pushUrl({
       url: 'pages/VideoPlayerPage',
       params: {
+        homeCoverGeneration,
         // ⭐ 优先传 seasonId：/pgc/view/web/season 才能返回完整分集（episodes）；
         // 若传 media_id，season 接口 -404、media 接口 result 无顶层 episodes → 播放页取不到 cid
         mediaId: item.seasonId > 0 ? item.seasonId : item.mediaId,

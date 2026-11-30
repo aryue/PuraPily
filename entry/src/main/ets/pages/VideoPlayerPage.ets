@@ -2922,7 +2922,6 @@ export struct VideoPlayerPage {
     this.liveCover?.restore();
     this.coverMorphActive = false;
     this.showHomeCover(true);
-    HomeCardMorph.clear();
     AppNavigation.cardEntryEnded(this.morphGeneration);
     AppNavigation.finishPushHold();
     logInfo('[HomeCardMorph] enter complete');
@@ -5143,7 +5142,7 @@ export struct VideoPlayerPage {
     }
     // ⭐ 首页卡片封面共享元素（新路径，开关 homeCardMorph）：必须放在任何 await / 异步分支
     //    之前 —— 首次 build 就要挂上与首页卡片同 id 的封面占位，框架才会把它当成共享元素。
-    const coverMorphConsumed: boolean = HomeCardMorph.consume();
+    const coverMorphConsumed: boolean = HomeCardMorph.consume(Number(this.navParams?.['homeCoverGeneration']));
     this.coverMorphOwned = coverMorphConsumed;
     this.coverFramePending = coverMorphConsumed;
     this.coverMorphActive = coverMorphConsumed;
@@ -5234,7 +5233,6 @@ export struct VideoPlayerPage {
         this.coverMorphRevealCenter = 1;
         this.coverMorphPosterOpacity = 0;
         this.coverMorphActive = false;
-        HomeCardMorph.clear();
         AppNavigation.cardEntryEnded(this.morphGeneration);
       }, 1200);
       }
