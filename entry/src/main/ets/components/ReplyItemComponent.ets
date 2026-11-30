@@ -218,7 +218,7 @@ export struct ReplyItemComponent {
 
         Column() {
           // 回复内容
-          CommentContentRenderer({ content: this.reply.content, fontSize: 13, textColor: $r('app.color.color_player_text'), maxLines: this.isTextExpanded ? 999 : 8, isCenter: this.commentTextAlign === 'center', thumbIdPrefix: String(this.reply.rpid), onTextTap: () => { this.onReplyTap?.(this.reply.rpid, this.reply.member?.uname ?? ''); }, onTextLongPress: () => { this.showTextSelection('文本工具 · 回复', this.reply.content?.message ?? ''); } })
+          CommentContentRenderer({ content: this.reply.content, fontSize: 13, textColor: $r('app.color.color_player_text'), maxLines: this.isTextExpanded ? 999 : 8, isCenter: this.commentTextAlign === 'center', thumbIdPrefix: String(this.reply.rpid), resolveReplyParent: () => this.reply.replyParentMember(''), onTextTap: () => { this.onReplyTap?.(this.reply.rpid, this.reply.member?.uname ?? ''); }, onTextLongPress: () => { this.showTextSelection('文本工具 · 回复', this.reply.content?.message ?? ''); } })
             .margin({ top: 6 })
         }
         .width('100%')

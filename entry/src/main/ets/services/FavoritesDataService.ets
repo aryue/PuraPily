@@ -1,4 +1,4 @@
-import { FavFolderItem, FavResourceItem, getCreatedFavFolders, getCollectedFavFolders } from '../api/FavoritesApi';
+import { FavFolderItem, FavResourceItem, getCreatedFavFolders } from '../api/FavoritesApi';
 
 interface FolderSnapshot { items: FavFolderItem[]; at: number; }
 export interface FavoriteResourceSnapshot { items: FavResourceItem[]; hasMore: boolean; }
@@ -37,7 +37,7 @@ export class FavoritesDataService {
     if (pending) return pending;
     const cached = this.folders.get(index);
     if (!refresh && cached && Date.now() - cached.at < 60000) return Promise.resolve(cached.items);
-    const request = index === 0 ? getCreatedFavFolders(mid) : getCollectedFavFolders();
+    const request = getCreatedFavFolders(mid);
     const task = request.then((items: FavFolderItem[] | null) => {
       if (epoch !== this.epoch || this.cookie !== (AppStorage.get<string>('biliCookie') ?? '') ||
         this.revision !== (AppStorage.get<number>('favoritesDataRevision') ?? 0)) return null;
@@ -64,7 +64,6 @@ export class FavoritesDataService {
   warm(mid: number): void {
     if (mid <= 0) return;
     this.loadFolders(mid, 0).catch(() => {});
-    this.loadFolders(mid, 1).catch(() => {});
   }
 
   peekResources(mid: number, folder: number): FavoriteResourceSnapshot | undefined {

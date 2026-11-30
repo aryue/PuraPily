@@ -1,5 +1,7 @@
 import { StatusBarUtils } from '../utils/StatusBarUtils';
-import { CommentContent, CommentPicture } from '../api/BilibiliApi';
+import { CommentContent, CommentMember, CommentPicture, searchByType } from '../api/BilibiliApi';
+import { commentTextSegments, CommentTextSegment } from '../utils/CommentText';
+import { AppNavigation } from '../services/AppNavigation';
 import { curves, window, display, promptAction } from '@kit.ArkUI';
 import { common } from '@kit.AbilityKit';
 import { http } from '@kit.NetworkKit';
@@ -25,12 +27,6 @@ function resizeImageUrl(url: string, width: number): string {
   return base + `@${width}w`;
 }
 
-interface MessageSegment {
-  text: string;
-  isEmote: boolean;
-  url?: string;
-}
-
 /**
  * 评论内容渲染组件
  * 支持：
@@ -51,8 +47,11 @@ export struct CommentContentRenderer {
   @Prop prefixColor: ResourceColor = '#00A1D6';
   @Prop showPictures: boolean = true;
   onPrefixTap?: () => void;
+  resolveReplyParent?: () => Promise<CommentMember | null>;
   onTextTap?: () => void;
   onTextLongPress?: () => void;
+  @StorageProp('isDarkMode') isDarkMode: boolean = false;
+  private mentionRequest: number = 0;
   /** ⭐ 缩略图组件 id 唯一前缀（评论 rpid 等）：多评论实例下避免 getRectangleById 取错缩略图矩形 */
   @Prop thumbIdPrefix: string = '';
   /**
@@ -279,6 +278,7 @@ export struct CommentContentRenderer {
   }
 
   aboutToDisappear(): void {
+    this.mentionRequest++;
     this.endPictureDrag();
   }
 
@@ -671,18 +671,24 @@ export struct CommentContentRenderer {
             .verticalAlign(ImageSpanAlignment.CENTER).objectFit(ImageFit.Contain)
         }
         Span(this.textPrefixSuffix).fontColor(this.prefixColor)
+          .onClick(() => { this.onTextTap?.(); })
       }
-      ForEach(this.parseMessageSegments(), (seg: MessageSegment, index: number) => {
-        if (seg.isEmote && seg.url) {
-          ImageSpan(seg.url)
+      ForEach(commentTextSegments(this.content), (seg: CommentTextSegment) => {
+        if (seg.emoteUrl) {
+          ImageSpan(seg.emoteUrl)
             .width(this.fontSize * 1.35)
             .height(this.fontSize * 1.35)
             .verticalAlign(ImageSpanAlignment.CENTER)
             .objectFit(ImageFit.Contain)
+            .onClick(() => { this.onTextTap?.(); })
+        } else if (seg.mention) {
+          Span(seg.text).fontColor(this.isDarkMode ? '#4FA9DD' : '#008AC5')
+            .onClick(() => { this.openMention(seg); })
         } else {
           Span(seg.text).fontColor(this.textColor)
+            .onClick(() => { this.onTextTap?.(); })
         }
-      }, (seg: MessageSegment, index: number) => `seg_${index}_${seg.isEmote ? (seg.url ?? '') : seg.text}`)
+      }, (seg: CommentTextSegment, index: number) => `${index}_${seg.text}_${seg.emoteUrl ?? ''}_${seg.mid ?? 0}`)
     }
     .fontSize(this.fontSize)
     .fontColor(this.textColor)
@@ -692,10 +698,8 @@ export struct CommentContentRenderer {
     .textOverflow({ overflow: TextOverflow.Ellipsis })
     .width('100%')
     }.width('100%')
-      .gesture(GestureGroup(GestureMode.Exclusive,
-        LongPressGesture().onAction(() => { this.onTextLongPress?.(); }),
-        TapGesture().onAction(() => { this.onTextTap?.(); })
-      ))
+      .onClick(() => { this.onTextTap?.(); })
+      .gesture(LongPressGesture().onAction(() => { this.onTextLongPress?.(); }))
   }
 
   /** 是否为超长图（高/宽 > 16:9）：单图时用 3:4 竖版展示并显示「长图」标识 */
@@ -856,52 +860,30 @@ export struct CommentContentRenderer {
     }
   }
 
-  /**
-   * 解析消息文本，将表情文本分割为文字段和表情段
-   */
-  parseMessageSegments(): MessageSegment[] {
-    const message = this.content?.message ?? '';
-    const emote = this.content?.emote;
-
-    if (!emote || Object.keys(emote).length === 0) {
-      return [{ text: message, isEmote: false }];
-    }
-
-    // 构建正则匹配所有表情key（转义特殊字符）
-    const emoteKeys = Object.keys(emote);
-    const sortedKeys = emoteKeys.sort((a, b) => b.length - a.length); // 长key优先匹配
-    const escapedKeys = sortedKeys.map(k => k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
-    const pattern = escapedKeys.join('|');
-
-    if (!pattern) {
-      return [{ text: message, isEmote: false }];
-    }
-
-    const segments: MessageSegment[] = [];
-    const regex = new RegExp(`(${pattern})`, 'g');
-    let lastIndex = 0;
-    let match: RegExpExecArray | null;
-
-    while ((match = regex.exec(message)) !== null) {
-      // 表情前的文本
-      if (match.index > lastIndex) {
-        segments.push({ text: message.substring(lastIndex, match.index), isEmote: false });
+  private async openMention(segment: CommentTextSegment): Promise<void> {
+    const request = ++this.mentionRequest;
+    let name = segment.text.substring(1);
+    let mid = segment.mid ?? 0;
+    try {
+      if (!(mid > 0) && segment.replyPrefix && this.resolveReplyParent) {
+        const parent = await this.resolveReplyParent();
+        if (request !== this.mentionRequest) return;
+        if (parent && Number(parent.mid) > 0) {
+          mid = Number(parent.mid);
+          name = parent.uname;
+        }
       }
-      // 表情
-      const emoteItem = emote[match[0]];
-      segments.push({
-        text: match[0],
-        isEmote: true,
-        url: emoteItem?.url
-      });
-      lastIndex = regex.lastIndex;
-    }
-
-    // 剩余文本
-    if (lastIndex < message.length) {
-      segments.push({ text: message.substring(lastIndex), isEmote: false });
-    }
-
-    return segments.length > 0 ? segments : [{ text: message, isEmote: false }];
+      if (!(mid > 0)) {
+        const users = await searchByType(name, 'bili_user');
+        if (request !== this.mentionRequest) return;
+        const exact = users.find(user => user.ownerName.replace(/<\/?em\b[^>]*>/gi, '') === name);
+        mid = Number(exact?.ownerMid ?? 0);
+      }
+      if (Number.isSafeInteger(mid) && mid > 0) {
+        await AppNavigation.pushUrl({ url: 'pages/UpSpacePage', params: { mid, upName: name } });
+        return;
+      }
+    } catch (err) { logWarn(`[CommentContentRenderer] 打开被提及用户失败: ${err}`); }
+    if (request === this.mentionRequest) this.getUIContext().getPromptAction().showToast({ message: '暂时无法打开该用户空间' });
   }
 }

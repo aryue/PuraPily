@@ -17,7 +17,6 @@ vm.runInNewContext(ts.transpileModule(fs.readFileSync('entry/src/main/ets/utils/
 Object.assign(context, viewport.exports);
 vm.runInNewContext(ts.transpileModule(`export class Page {
   ${between('  private referenceVideoLink():', '  private async referenceCopyLink()')}
-  ${between('  private referenceIntroCreatorCredit()', '  private referenceCurrentAvatarFace()')}
   ${between('  private referenceIntroScrollOffset(', '  private referenceFeedNeighbor(')}
 }`, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 } }).outputText, context);
 const p = new context.exports.Page();
@@ -25,12 +24,9 @@ Object.assign(p, { vi: { bvid: 'BV1example' }, epId_: 123, isPgc_: true });
 assert.equal(p.referenceVideoLink(), 'https://www.bilibili.com/bangumi/play/ep123');
 p.epId_ = 456;
 assert.equal(p.referenceVideoLink(), 'https://www.bilibili.com/bangumi/play/ep456', 'sharing follows episode switches');
-p.vd = { owner: { name: 'credit', mid: 0 }, desc: 'description' };
-assert.equal(p.referenceIntroCreatorCredit(), 'credit', 'PGC without an UP row retains its creator credit');
-p.vd.desc = 'already contains credit';
-assert.equal(p.referenceIntroCreatorCredit(), '', 'the credit is rendered only once');
-p.vd = { owner: { name: 'UP', mid: 12 }, desc: 'description' };
-assert.equal(p.referenceIntroCreatorCredit(), '', 'PGC with an UP row has no extra creator line');
+const pgc = fs.readFileSync('entry/src/main/ets/components/PgcPlayerIntro.ets', 'utf8');
+assert.ok(pgc.includes("this.section('制作信息', this.season?.staff") &&
+  pgc.includes("this.section('演职人员', this.season?.actors"), 'both credits remain accessible in season details');
 p.isPgc_ = false;
 assert.equal(p.referenceVideoLink(), 'https://www.bilibili.com/video/BV1example');
 // Both content types must shrink the player before consuming intro scrolling,

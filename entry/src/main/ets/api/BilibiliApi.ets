@@ -470,6 +470,7 @@ export interface VideoPageItem {
   part: string;
   duration: number;
   cover?: string;  // ⭐ 分集封面（PGC 分集有；UGC 多P 用 first_frame）
+  badge?: string;
 }
 
 // ========== UGC 合集类型 ==========
@@ -659,6 +660,8 @@ export interface CommentPicture {
 
 export interface CommentContent {
   message: string;
+  members?: CommentMember[];
+  at_name_to_mid?: Record<string, number | string>;
   plat?: number;
   device?: string;
   emote?: Record<string, EmoteItem>;     // 表情映射表
@@ -712,6 +715,8 @@ export interface CommentPage {
 export interface CommentCursor {
   is_end: boolean;
   next: number;
+  is_begin?: boolean;
+  prev?: number;
 }
 
 export interface CommentData {
@@ -1568,7 +1573,8 @@ export interface PgcEpisode {
   cover?: string;
   long_title?: string;
   badge?: string;
-  duration?: number;  // 单集时长（秒）
+  rights?: PgcDownloadRights;
+  duration?: number;  // 单集时长（毫秒）
 }
 
 /**
@@ -1581,6 +1587,8 @@ export interface PgcSeasonRawStat {
   likes?: number;
   coins?: number;
   favorite?: number;
+  follow_text?: string;
+  share?: number;
   reply?: number;
 }
 
@@ -1592,6 +1600,8 @@ export interface PgcSeasonStat {
   danmaku: number;    // 弹幕数（raw.danmakus）
   like: number;       // 点赞（raw.likes）
   favorite: number;
+  followText: string;
+  share: number;
   coin: number;       // 投币（raw.coins）
   reply: number;
 }
@@ -1622,11 +1632,32 @@ interface PgcSectionItem {
   episodes?: Array<PgcEpisode>;
 }
 
+interface PgcArea {
+  name?: string;
+}
+
+interface PgcRating {
+  score: number;
+  count: number;
+}
+
+interface PgcDownloadRights {
+  allow_download?: number;
+  only_vip_download?: number;
+}
+
 interface PgcSeasonResult {
   season_id?: number;
   title?: string;
   cover?: string;
   desc?: string;
+  evaluate?: string;
+  type?: number;
+  areas?: PgcArea[];
+  styles?: string[];
+  rating?: PgcRating;
+  rights?: PgcDownloadRights;
+  new_ep?: PgcSeasonUpdate;
   publish_date?: string;      // "2020-07-25"
   publish?: PgcPublishRaw;
   actors?: string;
@@ -1646,6 +1677,10 @@ interface PgcSeasonResponse {
   result?: PgcSeasonResult;
 }
 
+interface PgcSeasonUpdate {
+  desc?: string;
+}
+
 /**
  * 番剧季信息（含分集列表）
  */
@@ -1654,6 +1689,13 @@ export interface PgcSeasonInfo {
   title: string;
   cover: string;
   desc: string;
+  type: number;
+  area: string;
+  styles: string[];
+  score: number;
+  ratingCount: number;
+  updateText: string;
+  rights?: PgcDownloadRights;
   pubdate: number;
   actors: string;
   staff: string;
@@ -1673,7 +1715,8 @@ export interface PgcSeasonInfo {
  * @param seasonId 季 id（可选，部分接口要求）
  * @returns PlayUrlResult：url=视频流（FLV 合并流或 DASH 视频轨），audioUrl=DASH 音频轨（分离时）
  */
-export async function getPgcPlayUrl(epId: number, cid: number, qn: number = 116, seasonId: number = 0): Promise<PlayUrlResult> {
+export async function getPgcPlayUrl(epId: number, cid: number, qn: number = 116, seasonId: number = 0,
+  download: boolean = false): Promise<PlayUrlResult> {
   const params: Record<string, string> = {};
   params['ep_id'] = epId.toString();
   if (seasonId > 0) {
@@ -1690,7 +1733,9 @@ export async function getPgcPlayUrl(epId: number, cid: number, qn: number = 116,
   // ⭐ try_look 仅未登录时携带（免登录试看）；登录用户携带会强制限制画质，
   // 导致大会员高清（1080P60/4K/杜比）无法返回 —— 与官方/PiliPlus 行为对齐
   const biliCookie = AppStorage.get<string>('biliCookie') || '';
-  if (!biliCookie.includes('SESSDATA')) {
+  if (download) {
+    params['download'] = '1';
+  } else if (!biliCookie.includes('SESSDATA')) {
     params['try_look'] = '1';
   }
   params['gaia_source'] = 'pre-load';
@@ -1700,7 +1745,7 @@ export async function getPgcPlayUrl(epId: number, cid: number, qn: number = 116,
     queryStr = await AppSign.generateWebParams(params);
   } catch (_e) {
     logWarn(`[getPgcPlayUrl] WBI签名失败，使用未签名请求: ${_e}`);
-    queryStr = `ep_id=${epId}&cid=${cid}&qn=${qn}&fnval=3536&fnver=0&fourk=1&try_look=1&gaia_source=pre-load&web_location=1315873`;
+    queryStr = Object.keys(params).map((key: string) => key + '=' + encodeURIComponent(params[key])).join('&');
   }
   const url = `https://api.bilibili.com/pgc/player/web/v2/playurl?${queryStr}`;
   logInfo(`[PgcPlayUrl] 请求 ep_id=${epId} cid=${cid} qn=${qn} season_id=${seasonId}`);
@@ -1930,13 +1975,15 @@ async function fetchPgcSeasonByPath(kind: string, id: number): Promise<PgcSeason
     }
     // ⭐ 解析 stat（PGC 用复数字段：views=播放量, danmakus=弹幕, likes=点赞, coins=投币）
     const rawStat = result.stat;
-    let parsedStat: PgcSeasonStat = { view: 0, danmaku: 0, like: 0, favorite: 0, coin: 0, reply: 0 };
+    let parsedStat: PgcSeasonStat = { view: 0, danmaku: 0, like: 0, favorite: 0, followText: '', share: 0, coin: 0, reply: 0 };
     if (rawStat) {
       parsedStat = {
         view: rawStat.views || 0,
         danmaku: rawStat.danmakus || 0,
         like: rawStat.likes || 0,
         favorite: rawStat.favorite || 0,
+        followText: rawStat.follow_text || '',
+        share: rawStat.share || 0,
         coin: rawStat.coins || 0,
         reply: rawStat.reply || 0
       };
@@ -1975,10 +2022,17 @@ async function fetchPgcSeasonByPath(kind: string, id: number): Promise<PgcSeason
       }
     }
     const info: PgcSeasonInfo = {
-      seasonId: result.season_id || id,
+      seasonId: result.season_id || (kind === 'season' ? id : 0),
       title: result.title || '',
       cover: result.cover || '',
-      desc: result.desc || '',
+      desc: result.evaluate || result.desc || '',
+      type: result.type || 0,
+      area: (result.areas || []).map((area: PgcArea): string => area.name || '').filter((name: string): boolean => !!name).join(' / '),
+      styles: result.styles || [],
+      score: result.rating?.score || 0,
+      ratingCount: result.rating?.count || 0,
+      updateText: result.new_ep?.desc || '',
+      rights: result.rights,
       pubdate: parsedPubdate,
       actors: result.actors || '',
       staff: result.staff || '',
@@ -3936,6 +3990,20 @@ export interface CommentDetailResult {
  */
 export async function getCommentDetail(aid: number, rootId: number, page: number = 1, pageSize: number = 20): Promise<CommentDetailResult | null> {
   const url = `https://api.bilibili.com/x/v2/reply/reply?type=1&oid=${aid}&root=${rootId}&pn=${page}&ps=${pageSize}`;
+  const data = await fetchCommentDetailData(url);
+  if (!data) return null;
+  const replies = data.replies ?? [];
+  return { rootComment: data.root ?? null, replies, totalCount: data.page?.count ?? data.root?.rcount ?? replies.length };
+}
+
+/** rpid 返回目标两侧的楼层，prev / next 延续服务端的楼层游标。动态 oid 必须保留字符串精度。 */
+export async function getCommentThreadWindow(oid: string, type: number, root: number,
+  direction: 'rpid' | 'prev' | 'next', floorOrRpid: number): Promise<CommentData | null> {
+  const anchor = floorOrRpid > 0 ? `&${direction}=${floorOrRpid}` : '';
+  return fetchCommentDetailData(`https://api.bilibili.com/x/v2/reply/detail?type=${type}&oid=${oid}&root=${root}&ps=20${anchor}`);
+}
+
+async function fetchCommentDetailData(url: string): Promise<CommentData | null> {
   const maxRetries = 3;
   let retryDelay = 3000;
 
@@ -3976,17 +4044,7 @@ export async function getCommentDetail(aid: number, rootId: number, page: number
         return null;
       }
 
-      const data = jsonData.data;
-      if (!data) {
-        return null;
-      }
-
-      const rootComment = data.root ?? null;
-      const replies = data.replies ?? [];
-      const totalCount = data.page?.count ?? rootComment?.rcount ?? replies.length;
-
-      logInfo(`[getCommentDetail] root rpid=${rootComment?.rpid ?? 0}, replies=${replies.length}, total=${totalCount}`);
-      return { rootComment, replies, totalCount };
+      return jsonData.data ?? null;
     } catch (err) {
       logError(`[getCommentDetail] 异常: ${err}`);
       if (retry < maxRetries) {
@@ -4434,6 +4492,7 @@ export async function uploadCommentImage(filePath: string, mimeType: string, ext
 // ==================== 用户信息接口 ====================
 export interface UserInfo {
   isLogin: boolean;
+  vipStatus?: number;
   mid: number;
   uname: string;
   face: string;

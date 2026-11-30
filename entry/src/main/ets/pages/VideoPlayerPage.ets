@@ -1,4 +1,5 @@
 import { PgcCoverBadges } from '../components/PgcCoverBadges';
+import { PgcPlayerIntro, PgcPlayerDetails } from '../components/PgcPlayerIntro';
 import { CoverFlight } from '../components/HomeCoverNode';
 import { setBackgroundPlayback } from '../services/BackgroundPlaybackPreference';
 import { createSentDanmaku } from '../services/DanmakuService';
@@ -36,7 +37,7 @@ import { ReferencePlayerAction } from '../components/PlayerEngagementControls';
 import { PlayerVideoIntro, PlayerVideoIntroTags } from '../components/PlayerVideoIntro';
 import { HeaderGlassControl } from '../components/HeaderGlassControl';
 import { NativeGlassInput } from '../components/NativeGlassInput';
-import { HomeBarScrollTracker } from '../utils/HomeBarScrollTracker';
+import { CommentEntryScrollTracker } from '../utils/CommentEntryScrollTracker';
 import { FloatingCommentEntry } from '../components/FloatingCommentEntry';
 import { PageWallpaper } from '../components/PageWallpaper';
 import { PageHeader } from '../components/PageHeader';
@@ -509,6 +510,8 @@ export struct VideoPlayerPage {
   private epId_: number = 0
   private seasonId_: number = 0
   @State isPgc_: boolean = false
+  @State private pgcSeason: PgcSeasonInfo | null = null;
+  @State private pgcDetailsOpen: boolean = false;
   // ⭐ 离线播放：本地缓存文件路径（非空时 initP 走本地播放，跳过网络取流）
   private offlineVideoPath_: string = ''
   private offlineAudioPath_: string = ''
@@ -3520,7 +3523,7 @@ export struct VideoPlayerPage {
   private pendingEpisodeIndex_: number = -1;
   @State referenceEpisodeSelection: number = -1;
   @State private commentEntryHidden: boolean = false;
-  private commentEntryScroll: HomeBarScrollTracker = new HomeBarScrollTracker();
+  private commentEntryScroll: CommentEntryScrollTracker = new CommentEntryScrollTracker();
   private commentScroller: ListScroller = new ListScroller()  // 评论区滚动控制器（List 专用）
   private fsCommentScroller: ListScroller = new ListScroller() // 全屏评论浮层专用（与竖屏 List 隔离，避免同屏双 List 共用 scroller 互相污染滚动状态）
   private referenceIntroScrollState: ScrollState = ScrollState.Idle;
@@ -3530,6 +3533,7 @@ export struct VideoPlayerPage {
   @State hdCoverReady: boolean = false  // ⭐ 1080w 封面预解码完成；未完成时封面回退原始 URL 秒显，避免黑屏
   // ⭐ 评论输入弹层（写评论/回复共用）
   @State commentThread: ObservableComment | null = null;
+  @State commentTargetRpid: number = 0;
   @State commentDialog: ObservableComment | null = null;
   @State commentThreadRefresh: number = 0;
   @State @Watch('onDanmakuComposerChanged') commentSheetVisible: boolean = false;
@@ -6669,6 +6673,7 @@ export struct VideoPlayerPage {
     }
     if (this.closePlaybackOptionPanel()) return;
     if (this.commentThread) { this.closeCommentThread(); return; }
+    if (this.pgcDetailsOpen && !this.fs) { this.pgcDetailsOpen = false; return; }
     if (this.isLightsOff) { this.turnLightsOn(); return; }
     if (this.fs) { this.toggleFS(); return; }
     // ⚠️ 防重入：官方文档把"路由跳转"也算作 PRESS_BACK 的触发源 ⇒ 我们主动 AppNavigation.back()
@@ -6707,6 +6712,7 @@ export struct VideoPlayerPage {
     if (this.closePlaybackOptionPanel()) return true;
     if (this.mp) { this.referenceClosePortraitSettings(); return true; }
     if (this.commentThread) { this.closeCommentThread(); return true; }
+    if (this.pgcDetailsOpen && !this.fs) { this.pgcDetailsOpen = false; return true; }
     if (this.referenceFeedComments) { this.referenceSetFeedComments(false); return true; }
     if (this.referenceFeed && !this.fs) { this.referenceSetFeed(false); return true; }
     // ⭐ 关灯模式下，返回（含侧滑返回）改为开灯，不退出页面
@@ -7088,13 +7094,14 @@ export struct VideoPlayerPage {
 
   // ⭐ 展开评论 — 只加载第一页回复，后续通过"展开更多回复"按钮分页加载
   // 避免一次性循环加载所有页导致被 B站 API 限流
-  private openCommentThread(comment: ObservableComment): void {
-    if (!this.referenceLayout) {
+  private openCommentThread(comment: ObservableComment, targetRpid: number = 0): void {
+    if (!this.referenceLayout && targetRpid === 0) {
       this.expandCommentAndLoadFirstPage(comment);
       return;
     }
     this.getUIContext().animateTo({ expectedFrameRateRange: { min: 60, max: 120, expected: 120 }, duration: 280, curve: Curve.EaseOut }, () => {
       this.commentDialog = null;
+      this.commentTargetRpid = targetRpid;
       this.commentThread = comment;
     });
   }
@@ -7111,6 +7118,7 @@ export struct VideoPlayerPage {
     if (this.commentThread) {
       Stack({ alignContent: Alignment.TopStart }) {
         CommentThreadPanel({ comment: this.commentThread, videoDetail: this.vd,
+          targetRpid: this.commentTargetRpid,
           bottomInset: this.isLs || this.fs ? 0 : this.navIndicatorHeight,
           refreshVersion: this.commentThreadRefresh,
           onClose: () => { this.closeCommentThread(); },
@@ -7715,6 +7723,7 @@ export struct VideoPlayerPage {
   }
 
   private applyPgcSeasonDetail(info: PgcSeasonInfo, episode: PgcEpisode): VideoDetail {
+    this.pgcSeason = info;
     const detail = this.pgcEpisodes_.load(info, episode, this.vi.cid);
     this.vd = detail;
     this.aidFromParams_ = detail.aid;
@@ -9616,6 +9625,7 @@ export struct VideoPlayerPage {
     }
   }
   goBack() {
+    if (this.pgcDetailsOpen && !this.fs) { this.pgcDetailsOpen = false; return; }
     if (this.commentThread) { this.closeCommentThread(); return; }
     if (this.fs) {
       this.toggleFS().finally(() => setTimeout(() => {
@@ -10715,7 +10725,24 @@ export struct VideoPlayerPage {
   }
 
   // ⭐ 缓存当前视频（「更多」菜单触发 → 先选清晰度）
-  private startCacheCurrentVideo(): void {
+  private async startCacheCurrentVideo(): Promise<void> {
+    if (this.isPgc_) {
+      const cid = this.vi.cid;
+      const cookie = this.biliCookie;
+      const episode = this.pgcSeason?.episodes[this.currentPageIndex];
+      if (episode?.cid !== cid || episode?.rights?.allow_download !== 1 || this.pgcSeason?.rights?.allow_download === 0) {
+        this.getUIContext().getPromptAction().showToast({ message: '本集暂不支持缓存' });
+        return;
+      }
+      if (this.pgcSeason?.rights?.only_vip_download === 1) {
+        const user = cookie.includes('SESSDATA=') ? await getUserInfo(cookie) : null;
+        if (!this.referenceAlive || this.vi.cid !== cid || this.biliCookie !== cookie) return;
+        if (user?.vipStatus !== 1) {
+          this.getUIContext().getPromptAction().showToast({ message: '本集缓存需要有效的大会员账号' });
+          return;
+        }
+      }
+    }
     if (!this.vi || !this.vi.bvid || this.vi.cid <= 0) {
       try {
         this.getUIContext().getPromptAction().showToast({ message: '当前视频无法缓存', duration: 1500 });
@@ -10731,6 +10758,8 @@ export struct VideoPlayerPage {
 
   private async startCacheWithQuality(qn: number): Promise<void> {
     const request: OfflineCacheRequest = {
+      epId: this.isPgc_ ? this.epId_ : undefined,
+      seasonId: this.isPgc_ ? this.seasonId_ : undefined,
       bvid: this.vi.bvid,
       cid: this.vi.cid,
       title: this.vi.title,
@@ -11643,7 +11672,7 @@ export struct VideoPlayerPage {
           this.loadC(this.vd.aid);
         }
       },
-      onOpenThread: (comment: ObservableComment) => this.openCommentThread(comment),
+      onOpenThread: (comment: ObservableComment, targetRpid?: number) => this.openCommentThread(comment, targetRpid),
       onCollapse: (rpid: number) => this._doRemoveExpandedComment(rpid),
       onMoreReplies: (comment: ObservableComment): void => { this.loadMoreReplies(comment); },
       onReply: (root: number, parent: number, name: string) => this.openCommentSheet('reply', root, parent, name),
@@ -12434,6 +12463,7 @@ export struct VideoPlayerPage {
   seasonSheetContent() {
     PlayerEpisodeSheet({
       title: this.vd?.ugc_season?.title || '',
+      collectionId: this.vd?.ugc_season?.id || 0,
       sections: (this.vd?.ugc_season?.sections || []).map((section: SeasonSection, index: number) =>
         section.title || `分区${index + 1}`),
       sectionIndex: this.seasonSectionIndex,
@@ -14909,11 +14939,6 @@ export struct VideoPlayerPage {
     return `${date.getFullYear()}年${date.getMonth() + 1}月${date.getDate()}日 ${date.getHours().toString().padStart(2, '0')}:${date.getMinutes().toString().padStart(2, '0')}`;
   }
 
-  private referenceIntroCreatorCredit(): string {
-    const owner = this.vd?.owner;
-    return this.isPgc_ && owner?.name && !(owner.mid || 0) && !this.vd?.desc.includes(owner.name) ? owner.name : '';
-  }
-
   private referenceCurrentAvatarFace(): string {
     const detail = this.vd;
     const matches = detail && (detail.bvid === this.vi.bvid || detail.aid.toString() === this.vi.bvid);
@@ -14946,27 +14971,42 @@ export struct VideoPlayerPage {
     List({ scroller: this.detailScroller }) {
       ListItem() {
       Column() {
-        if (!this.isPgc_ || (this.vd?.owner.mid || 0) > 0) {
+        if (this.isPgc_) {
+          if (this.pgcSeason) {
+            PgcPlayerIntro({
+              season: this.pgcSeason, cid: this.vi.cid, dark: this.isDarkMode,
+              badge: this.pgcSeason.episodes[this.currentPageIndex]?.badge || '',
+              onDetails: () => { this.pgcDetailsOpen = true; }
+            })
+          } else {
+            Text(this.vi.title).fontSize(17).fontWeight(FontWeight.Bold).width('100%')
+              .fontColor(this.isDarkMode ? '#E7E9EB' : '#18191C').padding({ top: 16, bottom: 12 })
+          }
+        } else {
           this.ReferenceUpRow(false)
+          PlayerVideoIntro({
+            title: (this.detailIsCurrentVideo() ? this.vd?.title : '') || this.vi.title || '',
+            dark: this.isDarkMode, expanded: this.referenceDescriptionExpanded,
+            viewCount: this.referenceIntroStat('view'), danmakuCount: this.referenceIntroStat('danmaku'),
+            publishTime: this.referencePublishTime(),
+            notice: this.detailIsCurrentVideo() ? this.vd?.argue_info?.argue_msg || '' : '',
+            videoId: this.vi.bvid,
+            noReprint: this.detailIsCurrentVideo() && this.vd?.rights?.no_reprint === 1,
+            description: this.detailIsCurrentVideo() ? this.vd?.desc || '' : '',
+            onToggle: () => { this.referenceDescriptionExpanded = !this.referenceDescriptionExpanded; },
+            onSelectDescription: (description: string): void => { this.showTextSelection('文本工具 · 简介', description); }
+          })
         }
-        PlayerVideoIntro({
-          title: (this.detailIsCurrentVideo() ? this.vd?.title : '') || this.vi.title || '',
-          dark: this.isDarkMode, expanded: this.referenceDescriptionExpanded,
-          viewCount: this.referenceIntroStat('view'), danmakuCount: this.referenceIntroStat('danmaku'),
-          publishTime: this.referencePublishTime(),
-          notice: this.detailIsCurrentVideo() ? this.vd?.argue_info?.argue_msg || '' : '',
-          videoId: this.isPgc_ ? `ep${this.epId_}` : this.vi.bvid,
-          noReprint: this.detailIsCurrentVideo() && this.vd?.rights?.no_reprint === 1,
-          description: this.detailIsCurrentVideo() ? this.vd?.desc || '' : '',
-          creatorCredit: this.referenceIntroCreatorCredit(),
-          onToggle: () => { this.referenceDescriptionExpanded = !this.referenceDescriptionExpanded; },
-          onSelectDescription: (description: string): void => { this.showTextSelection('文本工具 · 简介', description); }
-        })
         Row() {
           ReferencePlayerAction({ icon: $r('app.media.ref_like'), label: this.fmtN(this.likeCount), selected: this.isLiked, intro: true, onAction: () => this.toggleLike() })
-          ReferencePlayerAction({ icon: $r('app.media.ref_dislike'), label: this.isDisliked ? '取消不喜欢' : '不喜欢', selected: this.isDisliked, intro: true, onAction: () => this.referenceDislike() })
+          if (!this.isPgc_) {
+            ReferencePlayerAction({ icon: $r('app.media.ref_dislike'), label: this.isDisliked ? '取消不喜欢' : '不喜欢', selected: this.isDisliked, intro: true, onAction: () => this.referenceDislike() })
+          }
           ReferencePlayerAction({ icon: $r('app.media.ref_coin'), label: this.fmtN(this.coinCount), selected: this.isCoined, intro: true, onAction: () => this.toggleCoin(1) })
           ReferencePlayerAction({ icon: $r('app.media.ref_favorite'), label: this.fmtN(this.favoriteCount), selected: this.isFavorited, intro: true, onAction: () => this.toggleFavorite() })
+          if (this.isPgc_) {
+            ReferencePlayerAction({ icon: $r('app.media.ref_cache'), label: '缓存', intro: true, onAction: () => this.startCacheCurrentVideo() })
+          }
           ReferencePlayerAction({ icon: $r('app.media.ref_share_solid'), label: this.fmtN(this.detailIsCurrentVideo() ? (this.vd?.stat.share || 0) : 0), intro: true, onAction: () => { this.referencePortraitAction('share:intro'); } })
         }.width('100%').padding({ top: 4, bottom: 12 })
         if (this.vd?.ugc_season?.id) {
@@ -14983,7 +15023,7 @@ export struct VideoPlayerPage {
             .margin({ bottom: 12 })
         }
         if (this.pagesForCurrentVideo().length > (this.isPgc_ ? 0 : 1)) {
-          ReferenceEpisodeStrip({ pages: this.pagesForCurrentVideo(), isDarkMode: this.isDarkMode,
+          ReferenceEpisodeStrip({ pages: this.pagesForCurrentVideo(), isDarkMode: this.isDarkMode, posters: this.isPgc_,
             playing: this.play && !this.waitingForFirstFrame,
             selectedIndex: this.referenceEpisodeSelection >= 0 ? this.referenceEpisodeSelection : this.currentPageIndex,
             onSelect: (index: number) => { this.triggerHaptic(); this.switchEpisode(index); },
@@ -15165,7 +15205,15 @@ export struct VideoPlayerPage {
         .onTouchIntercept((event: TouchEvent) => this.referencePanelTouchIntercept(event))
     }.width('100%').height('100%').backgroundColor(this.isDarkMode ? '#17181A' : '#FFFFFF')
       .clip(true)
+        .visibility(this.pgcDetailsOpen ? Visibility.Hidden : Visibility.Visible)
         .hitTestBehavior(this.commentThread ? HitTestMode.None : HitTestMode.Default)
+      if (this.pgcDetailsOpen && this.pgcSeason) {
+        PgcPlayerDetails({ season: this.pgcSeason, episodeId: this.epId_, dark: this.isDarkMode,
+          badge: this.pgcSeason.episodes[this.currentPageIndex]?.badge || '',
+          onClose: () => { this.pgcDetailsOpen = false; },
+          onSelectText: (value: string) => { this.showTextSelection('文本工具', value); }
+        })
+      }
       this.commentThreadView()
     }.width('100%').height('100%')
   }
@@ -15176,6 +15224,9 @@ export struct VideoPlayerPage {
       Refresh({ refreshing: $$this.referenceCommentRefreshing }) {
         this.commentListCore(false, !this.isLs && this.referenceFeedComments, true)
       }.width('100%').height('100%')
+        .onTouch((event: TouchEvent) => {
+          if (this.commentEntryScroll.shouldReveal(event) && this.commentEntryHidden) this.commentEntryHidden = false;
+        })
         .onRefreshing(() => this.refreshReferenceComments())
         .onAppear(() => { this.commentEntryHidden = false; })
       FloatingCommentEntry({ bottomInset: this.navIndicatorHeight, scrollHidden: this.commentEntryHidden,

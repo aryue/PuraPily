@@ -61,7 +61,8 @@ export class PgcPlaybackEpisodes {
         page: index + 1,
         part: item.long_title || item.title || `第${index + 1}话`,
         duration: item.duration ? Math.floor(item.duration / 1000) : 0,
-        cover: item.cover || ''
+        cover: item.cover || '',
+        badge: item.badge || ''
       };
       return { page, epId: item.id || 0, aid: item.aid || 0, bvid: item.bvid || '' };
     });
@@ -76,7 +77,7 @@ export class PgcPlaybackEpisodes {
       },
       stat: {
         aid: 0, view: season.stat.view, danmaku: season.stat.danmaku, reply: season.stat.reply,
-        favorite: season.stat.favorite, coin: season.stat.coin, share: 0, like: season.stat.like, dislike: 0
+        favorite: season.stat.favorite, coin: season.stat.coin, share: season.stat.share || 0, like: season.stat.like, dislike: 0
       },
       pages: this.rows.map((row: PgcPlaybackRow) => row.page)
     };

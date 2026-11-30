@@ -21,7 +21,10 @@ vm.runInNewContext(ts.transpileModule(code, { compilerOptions: { module: ts.Modu
   assert.equal((await f('')).length, 0); assert.equal(calls.length, 0);
   assert.equal((await f('cookie')).length, 21); assert.equal(calls.length, 2, 'preview requests only the first page of each type');
   calls = []; destroyed = 0;
-  assert.equal((await f('cookie', true)).length, 23);
+  const complete = await f('cookie', true, true);
+  assert.equal(complete.length, 23);
+  assert.equal(complete.find(show => show.season_id === 22).followType, 1);
+  assert.equal(complete.find(show => show.season_id === 30).followType, 2);
   assert.ok(calls.some(([type, page]) => type === 1 && page === 2));
   assert.equal(destroyed, 2, 'both request handles released');
   repeat = true; calls = [];

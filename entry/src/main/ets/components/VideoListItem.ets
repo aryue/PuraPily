@@ -51,6 +51,7 @@ export struct VideoListItem {
   @Prop playCount: number = -1;
   @Prop dateText: string = '';
   @Prop tag: string = '';
+  @Prop updateText: string = '';
   @Prop detailText: string = '';
   @Prop progress: number = -1;
   @Prop selectable: boolean = false;
@@ -160,6 +161,10 @@ export struct VideoListItem {
                 .textOverflow({ overflow: TextOverflow.Ellipsis })
                 .padding({ left: 4, right: 4, top: 1, bottom: 1 })
                 .border({ width: 0.5, color: '#A65336', radius: 2 }).margin({ bottom: 3 })
+            }
+            if (this.updateText) {
+              Text(this.updateText).fontSize(12).fontColor(this.secondaryColor()).maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
             }
             if (this.owner) {
               Row({ space: 4 }) {

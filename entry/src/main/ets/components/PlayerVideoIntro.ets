@@ -13,7 +13,6 @@ export struct PlayerVideoIntro {
   @Prop videoId: string = '';
   @Prop noReprint: boolean = false;
   @Prop description: string = '';
-  @Prop creatorCredit: string = '';
   onToggle: () => void = () => {};
   onSelectDescription: (description: string) => void = () => {};
 
@@ -50,9 +49,6 @@ export struct PlayerVideoIntro {
           .gesture(LongPressGesture().onAction(() => {
             this.onSelectDescription(this.description);
           }))
-        if (this.creatorCredit) {
-          Text(this.creatorCredit).fontSize(12).lineHeight(19).fontColor('#757A81').width('100%')
-        }
       }
     }.width('100%').padding({ top: 10, bottom: 12 })
   }

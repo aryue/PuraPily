@@ -14,6 +14,8 @@ export enum CacheStatus {
 
 /** 缓存条目 */
 export interface OfflineCacheItem {
+  epId?: number;
+  seasonId?: number;
   bvid: string;
   cid: number;
   title: string;

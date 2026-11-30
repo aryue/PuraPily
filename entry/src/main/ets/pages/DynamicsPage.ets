@@ -251,17 +251,25 @@ export struct DynamicsPage {
   @State followedShowsLoading: boolean = false;
   private readonly followedShowsSource: GenericDataSource<DynamicFollowShow> = new GenericDataSource<DynamicFollowShow>();
   private followedShowsRevision: number = 0;
+  @StorageProp('pgcFollowRevision') @Watch('refreshFollowedShows') private pgcFollowRevision: number = 0;
+  private followedShowsRequest: number = 0;
+
+  private refreshFollowedShows(): void {
+    if (this.isLoggedIn) this.loadFollowedShows(this.showFollowedShows, true);
+  }
 
   private syncFollowedShowsSource(): void {
     this.followedShowsRevision++;
     this.followedShowsSource.reloadItems(this.followedShows);
   }
 
-  private async loadFollowedShows(fetchAll: boolean = false): Promise<void> {
-    if (this.followedShowsLoading) return;
+  private async loadFollowedShows(fetchAll: boolean = false, refresh: boolean = false): Promise<void> {
+    if (this.followedShowsLoading && !refresh) return;
+    const request = ++this.followedShowsRequest;
     this.followedShowsLoading = true;
     const cookie = this.biliCookie;
     const shows = await getDynamicFollowShows(cookie, fetchAll);
+    if (request !== this.followedShowsRequest) return;
     if (cookie === this.biliCookie && this.isLoggedIn) this.followedShows = shows;
     this.followedShowsLoading = false;
   }

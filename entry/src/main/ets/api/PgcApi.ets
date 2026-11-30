@@ -62,6 +62,32 @@ export interface PgcIndexCondition {
 
 const PGC_BASE = 'https://api.bilibili.com';
 
+interface OnlineCountSwitch {
+  total: boolean;
+}
+
+interface OnlineCountData {
+  total: string;
+  show_switch?: OnlineCountSwitch;
+}
+
+interface OnlineCountResponse {
+  code: number;
+  data?: OnlineCountData;
+}
+
+export async function pgcWatchingNow(aid: number, cid: number): Promise<string> {
+  if (!aid || !cid) return '';
+  try {
+    const response = await getFeed(`${PGC_BASE}/x/player/online/total?aid=${aid}&cid=${cid}`, getHeaders());
+    if (response.responseCode !== 200) return '';
+    const body: OnlineCountResponse = JSON.parse(response.result);
+    return body.code === 0 && body.data?.show_switch?.total ? body.data.total : '';
+  } catch (_) {
+    return '';
+  }
+}
+
 function getHeaders(): Record<string, string> {
   const cookie = AppStorage.get<string>('biliCookie') || '';
   return {

@@ -28,7 +28,7 @@ export struct PlayerCommentList {
   @Prop listOpacity: number = 1;
   onSort: (sort: number) => void = () => {};
   onRetry: () => void = () => {};
-  onOpenThread: (comment: ObservableComment) => void = () => {};
+  onOpenThread: (comment: ObservableComment, targetRpid?: number) => void = () => {};
   onCollapse: (rpid: number) => void = () => {};
   onMoreReplies: (comment: ObservableComment) => void = () => {};
   onReply: (root: number, parent: number, name: string) => void = () => {};
@@ -61,6 +61,7 @@ export struct PlayerCommentList {
                 videoDetail: this.videoDetail,
                 isExpanded: this.expandedCommentIds.has(c.rpid),
                 repliesVersion: this.repliesVersion,
+                onOpenThread: (comment: ObservableComment, targetRpid: number) => this.onOpenThread(comment, targetRpid),
                 onExpandComment: (comment: ObservableComment) => {
                   this.onOpenThread(comment);
                 },

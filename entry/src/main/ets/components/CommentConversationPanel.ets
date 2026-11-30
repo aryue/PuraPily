@@ -1,4 +1,4 @@
-import { HomeBarScrollTracker } from '../utils/HomeBarScrollTracker';
+import { CommentEntryScrollTracker } from '../utils/CommentEntryScrollTracker';
 import { FloatingCommentEntry } from './FloatingCommentEntry';
 import { VideoDetail, getCommentDialog } from '../api/BilibiliApi';
 import { ObservableComment } from '../model/ObservableComment';
@@ -23,7 +23,7 @@ export struct CommentConversationPanel {
   private requestVersion: number = 0;
   private alive: boolean = false;
   @State private commentEntryHidden: boolean = false;
-  private commentEntryScroll: HomeBarScrollTracker = new HomeBarScrollTracker();
+  private commentEntryScroll: CommentEntryScrollTracker = new CommentEntryScrollTracker();
   private scroller: Scroller = new Scroller();
   onClose?: () => void;
   onReply?: (root: number, parent: number, name: string) => void;
@@ -111,6 +111,9 @@ export struct CommentConversationPanel {
       }.width('100%').layoutWeight(1).constraintSize({ minHeight: 0 }).scrollBar(BarState.Off)
         .contentEndOffset(56 + this.bottomInset)
         .edgeEffect(EdgeEffect.Spring).id('comment_conversation_list')
+        .onTouch((event: TouchEvent) => {
+          if (this.commentEntryScroll.shouldReveal(event) && this.commentEntryHidden) this.commentEntryHidden = false;
+        })
         .onWillScroll((offset: number, _state: ScrollState, source: ScrollSource) => {
           const hidden = this.commentEntryScroll.update(offset, source);
           if (hidden !== undefined) this.commentEntryHidden = hidden;

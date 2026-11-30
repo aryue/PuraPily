@@ -17,6 +17,7 @@ export interface FavCntInfo {
 
 /** 收藏夹文件夹 */
 export interface FavFolderItem {
+  type?: number;
   id: number;
   title: string;
   cover?: string;
@@ -26,6 +27,7 @@ export interface FavFolderItem {
 
 /** 收藏夹内的资源（视频） */
 export interface FavResourceItem {
+  type?: number;
   upper?: FavResourceOwner;
   id: number;
   bvid: string;
@@ -112,10 +114,9 @@ export async function getCreatedFavFolders(upMid: number, page: number = 1, page
 /**
  * 获取用户订阅的收藏夹列表
  */
-export async function getCollectedFavFolders(page: number = 1, pageSize: number = 20): Promise<FavFolderItem[] | null> {
-  const cookie = getCookieHeader();
+export async function getCollectedFavFolders(page: number = 1, pageSize: number = 20, cookie: string = getCookieHeader()): Promise<FavFolderItem[] | null> {
   const mid = extractMidFromCookie(cookie);
-  const url = `https://api.bilibili.com/x/v3/fav/folder/collected/list?pn=${page}&ps=${pageSize}&up_mid=${mid}`;
+  const url = `https://api.bilibili.com/x/v3/fav/folder/collected/list?pn=${page}&ps=${pageSize}&up_mid=${mid}&platform=web`;
   const headers: Record<string, string> = {
     'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/116.0.0.0 Safari/537.36',
     'Referer': 'https://www.bilibili.com/',
@@ -124,15 +125,15 @@ export async function getCollectedFavFolders(page: number = 1, pageSize: number 
     'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8'
   };
 
+  const httpRequest = http.createHttp();
   try {
-    const httpRequest = http.createHttp();
     const response = await httpRequest.request(url, {
       method: http.RequestMethod.GET,
       header: headers,
+      usingCache: false,
       connectTimeout: 10000,
       readTimeout: 10000
     });
-    httpRequest.destroy();
 
     if (response.responseCode === 200) {
       const json = JSON.parse(response.result as string) as ApiResponse<FavFolderListResponse>;
@@ -145,6 +146,65 @@ export async function getCollectedFavFolders(page: number = 1, pageSize: number 
   } catch (err) {
     logError(`[getCollectedFavFolders] 异常: ${err}`);
     return null;
+  } finally {
+    httpRequest.destroy();
+  }
+}
+
+export async function getFollowedCollections(cookie: string, stopAtSeasonId: number = 0): Promise<FavFolderItem[]> {
+  const collections: FavFolderItem[] = [];
+  const seen = new Set<string>();
+  for (let page = 1; ; page++) {
+    const items = await getCollectedFavFolders(page, 20, cookie);
+    if (!items) throw new Error('加载合集失败');
+    const previous = seen.size;
+    for (const item of items) {
+      const key = `${item.type}:${item.id}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      if (item.type === 21) {
+        collections.push(item);
+        if (item.id === stopAtSeasonId) return collections;
+      }
+    }
+    if (items.length < 20) return collections;
+    if (seen.size === previous) {
+      if (stopAtSeasonId > 0) throw new Error('合集列表未加载完整，请重试');
+      return collections;
+    }
+  }
+}
+
+export async function getCollectionFavorited(seasonId: number, cookie: string): Promise<boolean> {
+  if (extractMidFromCookie(cookie) === '0') throw new Error('无法识别当前账号，请重新登录');
+  const collections = await getFollowedCollections(cookie, seasonId);
+  return collections.some((item: FavFolderItem) => item.id === seasonId);
+}
+
+export async function setCollectionFavorited(seasonId: number, favorite: boolean, cookie: string): Promise<void> {
+  const csrf = extractCsrfFromCookie(cookie);
+  if (!cookie.includes('SESSDATA=') || !csrf) throw new Error('请先登录');
+  if (cookie !== getCookieHeader()) throw new Error('账号已切换，请重试');
+  if (!Number.isSafeInteger(seasonId) || seasonId <= 0) throw new Error('合集信息暂不可用');
+  const request = http.createHttp();
+  try {
+    const action = favorite ? 'fav' : 'unfav';
+    const response = await request.request(`https://api.bilibili.com/x/v3/fav/season/${action}`, {
+      method: http.RequestMethod.POST,
+      header: { 'Cookie': cookie, 'Referer': 'https://www.bilibili.com/', 'Origin': 'https://www.bilibili.com',
+        'User-Agent': 'Mozilla/5.0', 'Content-Type': 'application/x-www-form-urlencoded' },
+      extraData: `platform=web&season_id=${seasonId}&csrf=${encodeURIComponent(csrf)}`,
+      connectTimeout: 10000, readTimeout: 10000
+    });
+    if (response.responseCode !== 200) throw new Error('合集收藏请求失败，请重试');
+    const body = JSON.parse(response.result as string) as ApiResponse<null>;
+    if (body.code !== 0) throw new Error(body.message || '合集收藏操作失败');
+    if (cookie === getCookieHeader()) {
+      AppStorage.setOrCreate<number>('collectionFavoriteRevision', (AppStorage.get<number>('collectionFavoriteRevision') ?? 0) + 1);
+      AppStorage.setOrCreate<number>('favoritesDataRevision', (AppStorage.get<number>('favoritesDataRevision') ?? 0) + 1);
+    }
+  } finally {
+    request.destroy();
   }
 }
 
@@ -192,9 +252,10 @@ export async function getFavFolderInfo(mediaId: number): Promise<FavFolderItem |
  * @param order 排序方式：mtime=最近收藏, view=最多播放, pubtime=最近投稿
  * @param keyword 搜索关键词（可选）
  */
-export async function getFavFolderResources(mediaId: number, page: number = 1, pageSize: number = 20, order: string = 'mtime', keyword: string = ''): Promise<FavResourceListResponse | null> {
+export async function getFavFolderResources(mediaId: number, page: number = 1, pageSize: number = 20, order: string = 'mtime', keyword: string = '', collection: boolean = false): Promise<FavResourceListResponse | null> {
   const cookie = getCookieHeader();
-  let url = `https://api.bilibili.com/x/v3/fav/resource/list?media_id=${mediaId}&pn=${page}&ps=${pageSize}&order=${order}&type=0&platform=web`;
+  let url = collection ? `https://api.bilibili.com/x/space/fav/season/list?season_id=${mediaId}&pn=${page}&ps=${pageSize}` :
+    `https://api.bilibili.com/x/v3/fav/resource/list?media_id=${mediaId}&pn=${page}&ps=${pageSize}&order=${order}&type=0&platform=web`;
   if (keyword) {
     url += `&keyword=${encodeURIComponent(keyword)}`;
   }
@@ -219,6 +280,9 @@ export async function getFavFolderResources(mediaId: number, page: number = 1, p
     if (response.responseCode === 200) {
       const json = JSON.parse(response.result as string) as ApiResponse<FavResourceListResponse>;
       if (json.code === 0 && json.data) {
+        if (collection && json.data.has_more === undefined) {
+          json.data.has_more = (json.data.medias?.length ?? 0) >= pageSize && page * pageSize < json.data.info.media_count;
+        }
         return json.data as FavResourceListResponse;
       }
       logWarn(`[getFavFolderResources] API错误: code=${json.code}, msg=${json.message}`);
@@ -227,6 +291,29 @@ export async function getFavFolderResources(mediaId: number, page: number = 1, p
   } catch (err) {
     logError(`[getFavFolderResources] 异常: ${err}`);
     return null;
+  }
+}
+
+export async function deleteFavoriteFolder(id: number, cookie: string): Promise<boolean> {
+  const csrf = extractCsrfFromCookie(cookie);
+  if (!csrf || cookie !== getCookieHeader() || !Number.isSafeInteger(id) || id <= 0) return false;
+  const request = http.createHttp();
+  try {
+    const response = await request.request('https://api.bilibili.com/x/v3/fav/folder/del', {
+      method: http.RequestMethod.POST,
+      header: { 'Cookie': cookie, 'Referer': 'https://www.bilibili.com/',
+        'Content-Type': 'application/x-www-form-urlencoded' },
+      extraData: `media_ids=${id}&platform=web&csrf=${encodeURIComponent(csrf)}`,
+      connectTimeout: 10000, readTimeout: 10000
+    });
+    const body = JSON.parse(response.result as string) as ApiResponse<null>;
+    if (response.responseCode !== 200 || body.code !== 0) return false;
+    if (cookie === getCookieHeader()) {
+      AppStorage.setOrCreate('favoritesDataRevision', (AppStorage.get<number>('favoritesDataRevision') ?? 0) + 1);
+    }
+    return true;
+  } finally {
+    request.destroy();
   }
 }
 

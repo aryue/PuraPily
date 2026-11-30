@@ -5,31 +5,48 @@ const ast = ts.createSourceFile('comment.ts', fs.readFileSync(root+'components/C
 const cls = ast.statements.find(n => ts.isClassDeclaration(n) && n.name.text === 'CommentItemComponent');
 const methods = ['tapPreviewReply', 'openReplyPreview'].map(name => cls.members.find(n => ts.isMethodDeclaration(n) && n.name.getText(ast) === name).getText(ast)).join('\n');
 const page = ts.createSourceFile('page.ts', fs.readFileSync(root+'pages/DynamicDetailPage.ts', 'utf8'), ts.ScriptTarget.Latest, true);
-let callback;
+const pageClass = page.statements.find(n => ts.isClassDeclaration(n) && n.name.text === 'DynamicDetailPage');
+const loadDetail = pageClass.members.find(n => ts.isMethodDeclaration(n) && n.name.getText(page) === 'loadDetail').getText(page);
+const callbacks = {};
 function visit(node) {
-  if (ts.isPropertyAssignment(node) && node.name.getText(page) === 'onReplyTap') callback = node.initializer;
+  if (ts.isPropertyAssignment(node)) callbacks[node.name.getText(page)] = node.initializer;
   ts.forEachChild(node, visit);
 }
-visit(page); assert.ok(callback);
+visit(page);
 const ctx = { exports: {} };
 vm.runInNewContext(ts.transpileModule(`export class Comment {${methods}}
-export class Page { select(root: number, parent: number, name: string) ${callback.body.getText(page)} }`, {
-  compilerOptions: { module: ts.ModuleKind.CommonJS }
-}).outputText, ctx);
+export class Page {
+  ${loadDetail}
+  open(root, targetRpid) ${callbacks.onOpenThread.body.getText(page)}
+  reply(root, parent, name) ${callbacks.onReplyTap.body.getText(page)}
+}`, { compilerOptions: { module: ts.ModuleKind.CommonJS } }).outputText, ctx);
 const target = new ctx.exports.Page(), comment = new ctx.exports.Comment();
+const rootComment = { rpid: 100, loadingReplies: false };
 let expands = 0;
-Object.assign(comment, { comment: { rpid: 100, loadingReplies: false }, replyPreviewDirectReply: true,
-  onReplyTap: (...args) => target.select(...args), onExpandComment() { expands++; } });
-for (const reply of [{ rpid: 201, member: { uname: 'child A' } }, { rpid: 202, member: { uname: 'child B' } }]) {
-  target.entrySheetOn = false;
-  comment.tapPreviewReply(reply);
-  assert.equal(target.replyRoot, 100); assert.equal(target.replyParent, reply.rpid);
-  assert.equal(target.replyTargetName, reply.member.uname); assert.equal(target.entrySheetOn, true);
+Object.assign(comment, { comment: rootComment, onOpenThread: (...args) => target.open(...args),
+  onExpandComment() { expands++; } });
+for (const id of [201, 202]) {
+  rootComment.loadingReplies = id === 202;
+  comment.tapPreviewReply({ rpid: id });
+  assert.equal(target.commentThread, rootComment);
+  assert.equal(target.commentTargetRpid, id);
+  assert.ok(!target.entrySheetOn);
 }
-assert.equal(expands, 0, 'dynamic child tap opens reply editor rather than toggling the thread');
-comment.comment.loadingReplies = true; comment.tapPreviewReply({ rpid: 203 });
-assert.equal(target.replyParent, 203); assert.equal(target.replyTargetName, '', 'reply does not depend on list loading or member metadata');
-comment.replyPreviewDirectReply = false; comment.comment.loadingReplies = false;
-target.entrySheetOn = false; comment.tapPreviewReply({ rpid: 204 });
-assert.equal(expands, 1); assert.equal(target.entrySheetOn, false, 'video preview keeps its comment-detail navigation');
-console.log('PASS compiled child reply: correct root/parent/name, editor open, loading independence and video preview behavior.');
+assert.equal(expands, 0);
+rootComment.loadingReplies = false;
+comment.openReplyPreview();
+assert.equal(expands, 1, 'the reply count still expands inline in a dynamic');
+target.reply(100, 202, 'child');
+assert.deepEqual([target.replyRoot, target.replyParent, target.replyTargetName, target.entrySheetOn], [100, 202, 'child', true]);
+(async () => {
+  const owner = { commentType: 11, commentIdStr: '1132371074000879619' };
+  ctx.getDynamicDetail = async () => owner;
+  const requests = [];
+  Object.assign(target, { item: null, layoutActive: true, commentRequests: new Map(), commentCaches: new Map(),
+    commentFailures: new Set(), applyItem(it) { this.item = it; }, loadFollowStatus() {},
+    loadComments() { requests.push([this.item.commentType, this.item.commentIdStr]); } });
+  await target.loadDetail();
+  await target.loadDetail();
+  assert.deepEqual(requests, [[11, owner.commentIdStr]], 'cold link uses the resolved owner once');
+  console.log('PASS dynamic child anchor, inline expansion, reply editor and cold-link comment owner.');
+})().catch(error => { console.error(error); process.exitCode = 1; });

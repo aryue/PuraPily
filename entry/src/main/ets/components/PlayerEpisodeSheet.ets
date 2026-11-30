@@ -1,4 +1,5 @@
 import { GenericDataSource } from '../model/GenericDataSource';
+import { SeasonFollowButton } from './SeasonFollowButton';
 
 export interface PlayerEpisodeRow {
   key: string;
@@ -12,6 +13,9 @@ export interface PlayerEpisodeRow {
 @Component
 export struct PlayerEpisodeSheet {
   @Prop title: string = '';
+  @Prop collectionId: number = 0;
+  @StorageProp('isDarkMode') dark: boolean = false;
+  @StorageProp('collectionFavoriteRevision') private collectionRevision: number = 0;
   @Prop sections: string[] = [];
   @Prop sectionIndex: number = 0;
   @Prop @Watch('updateRows') rows: PlayerEpisodeRow[] = [];
@@ -39,11 +43,15 @@ export struct PlayerEpisodeSheet {
   build() {
     Column() {
       Column().width('100%').height(8)
-      if (this.title) {
-        Text(this.title).fontSize(16).fontWeight(FontWeight.Medium)
-          .fontColor($r('app.color.color_player_text')).maxLines(1)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
-          .margin({ left: 16, right: 16, bottom: 12 })
+      if (this.title || this.collectionId > 0) {
+        Row({ space: 12 }) {
+          Text(this.title).fontSize(16).fontWeight(FontWeight.Medium)
+            .fontColor($r('app.color.color_player_text')).maxLines(2).layoutWeight(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+          if (this.collectionId > 0) {
+            SeasonFollowButton({ collection: true, seasonId: this.collectionId, dark: this.dark, revision: this.collectionRevision })
+          }
+        }.width('100%').padding({ left: 16, right: 16, bottom: 12 })
       }
       Row() {
         if (this.sections.length > 1) {

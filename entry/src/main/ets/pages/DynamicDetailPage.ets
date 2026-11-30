@@ -24,6 +24,7 @@ import { DynamicDetailDock } from '../components/DynamicDetailDock';
 import { Animator, AnimatorResult } from '@kit.ArkUI';
 import { NativeComposerSurface } from '../components/NativeComposerSurface';
 import { CommentItemComponent } from '../components/CommentItemComponent';
+import { CommentThreadPanel } from '../components/CommentThreadPanel';
 import { CommentInputBar, CommentImageDraft, CommentInputBarCtrl } from '../components/CommentInputBar';
 import { FullImagePreview } from '../components/FullImagePreview';
 import { fmtCount } from '../utils/NumberFormat';
@@ -134,6 +135,9 @@ export struct DynamicDetailPage {
   @State commentsSort: number = 3;
   /** 二级回复版本：气泡组件靠 @Prop 变化重算"展开 N 条"文案 */
   @State repliesVersion: number = 0;
+  @State private commentThread: ObservableComment | null = null;
+  @State private commentTargetRpid: number = 0;
+  @State private threadRefresh: number = 0;
 
   // ── 回复输入 ──
   /** 当前回复目标，根评论入口打开时清空。 */
@@ -409,7 +413,7 @@ export struct DynamicDetailPage {
       return;
     }
     this.loadDetail();
-    this.loadComments(true);
+    if (preload?.commentIdStr) this.loadComments(true);
     // Preloaded body renders immediately. Geometry checks never gate visibility.
     this.queueTopGapCorrection();
   }
@@ -450,6 +454,10 @@ export struct DynamicDetailPage {
   }
 
   onBackPress(): boolean {
+    if (!this.entrySheetOn && this.commentThread) {
+      this.commentThread = null;
+      return true;
+    }
     if (!this.entrySheetOn) return false;
     if (this.entryClosing) return true;
     if (this.entryKeyboardHeight > 0) {
@@ -697,10 +705,20 @@ export struct DynamicDetailPage {
 
   private async loadDetail(): Promise<void> {
     const it: SpaceDynamicItem | null = await getDynamicDetail(this.dynId_);
+    if (!this.layoutActive) return;
     if (it) {
+      const ownerChanged = this.item?.commentIdStr !== it.commentIdStr || this.item?.commentType !== it.commentType;
       this.applyItem(it);
       this.err = '';
       this.loadFollowStatus();
+      if (ownerChanged) {
+        this.commentRequests.clear();
+        this.commentCaches.clear();
+        this.commentFailures.clear();
+        this.comments = [];
+        this.commentThread = null;
+        this.loadComments(true);
+      }
     } else if (!this.item) {
       this.err = '加载失败，请返回重试';
     }
@@ -982,6 +1000,7 @@ export struct DynamicDetailPage {
       promptAction.showToast({ message: this.replyRoot > 0 ? '回复成功' : '评论成功' });
       this.commentCount++;
       if (this.item) this.item.commentCount = this.commentCount;
+      if (this.commentThread && this.commentThread.rpid === this.replyRoot) this.threadRefresh++;
       this.replyRoot = 0;
       this.replyParent = 0;
       this.replyTargetName = '';
@@ -1339,6 +1358,7 @@ export struct DynamicDetailPage {
             Column() {
               CommentItemComponent({
                 comment: c,
+                oidStr: it.commentIdStr,
                 isLast: false,
                 videoDetail: null,
                 isExpanded: c.expanded,
@@ -1346,7 +1366,10 @@ export struct DynamicDetailPage {
                 cardMarginVp: 0,
                 forceReferenceLayout: true,
                 frostedReplyPreview: true,
-                replyPreviewDirectReply: true,
+                onOpenThread: (root: ObservableComment, targetRpid: number) => {
+                  this.commentTargetRpid = targetRpid;
+                  this.commentThread = root;
+                },
                 onExpandComment: (target: ObservableComment) => { this.toggleReplies(target); },
                 onCollapseComment: () => { this.toggleReplies(c); },
                 onLoadMoreReplies: (target: ObservableComment) => { this.loadMoreReplies(target); },
@@ -1492,7 +1515,7 @@ export struct DynamicDetailPage {
               Column({ space: 10 }) {
                 Text(this.err).fontSize(13).fontColor(this.isDarkMode ? '#C9CDD3' : '#50545A')
                 Text('点击重试').fontSize(13).fontColor(this.customThemeColor)
-                  .onClick(() => { this.loading = true; this.loadDetail(); this.loadComments(true); })
+                  .onClick(() => { this.loading = true; this.loadDetail(); })
               }.width('100%').padding({ top: this.topGap_ + 60 })
             } else if (!this.item) {
               Column({ space: 10 }) {
@@ -1553,6 +1576,21 @@ export struct DynamicDetailPage {
       //    ⚠️ 入口走 sheet 时按钮**盖不过它**（sheet 在页面内容之上）⇒ 已把按钮的距底下限
       //       抬到 floatBtnMinBottom()，禁止拖进入口区域。
       this.backToTopButton()
+
+      if (this.commentThread && this.item) {
+        Column() {
+          CommentThreadPanel({ comment: this.commentThread, oidStr: this.item.commentIdStr, commentType: this.item.commentType,
+            targetRpid: this.commentTargetRpid, refreshVersion: this.threadRefresh,
+            onClose: () => { this.commentThread = null; },
+            onReply: (root: number, parent: number, name: string) => {
+              this.replyRoot = root;
+              this.replyParent = parent;
+              this.replyTargetName = name;
+              this.entrySheetOn = true;
+            } })
+        }.width('100%').height('100%').padding({ top: this.statusBarVp_ })
+          .backgroundColor(this.isDarkMode ? '#17181A' : '#FFFFFF')
+      }
 
       if (this.entrySheetOn) {
         Stack({ alignContent: Alignment.TopStart }) {

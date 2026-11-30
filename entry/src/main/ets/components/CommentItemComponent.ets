@@ -3,7 +3,7 @@ import { CommentReplySurface } from './CommentReplySurface';
 import { systemShare } from '@kit.ShareKit';
 import { common } from '@kit.AbilityKit';
 import { ObservableComment } from '../model/ObservableComment';
-import { VideoDetail, setCommentLike, setCommentDislike } from '../api/BilibiliApi';
+import { CommentMember, VideoDetail, setCommentLike, setCommentDislike } from '../api/BilibiliApi';
 import { componentUtils, LevelMode, ImmersiveMode } from '@kit.ArkUI';
 import { ReplyItemComponent } from './ReplyItemComponent';
 import { CommentContentRenderer } from './CommentContentRenderer';
@@ -45,12 +45,12 @@ export struct CommentItemComponent {
   @ObjectLink comment: ObservableComment;
   @Prop isLast: boolean = false;
   @Prop videoDetail: VideoDetail | null = null;
+  @Prop oidStr: string = '';
   @Prop isExpanded: boolean = false;
   @Prop showReplyPreview: boolean = true;
   @Prop fullContent: boolean = false;
   @Prop forceReferenceLayout: boolean = false;
   @Prop frostedReplyPreview: boolean = false;
-  @Prop replyPreviewDirectReply: boolean = false;
   @Prop allowViewConversation: boolean = false;
   /**
    * 二级回复版本号 —— 这是回复列表**唯一的刷新通道**。
@@ -97,6 +97,8 @@ export struct CommentItemComponent {
   @State hasTopReply: boolean = false;
 
   onExpandComment?: (comment: ObservableComment) => void;
+  onOpenThread?: (comment: ObservableComment, targetRpid: number) => void;
+  resolveReplyParent?: () => Promise<CommentMember | null>;
   onCollapseComment?: (rpid: number) => void;
   onLoadMoreReplies?: (comment: ObservableComment) => void;
   onReplyTap?: (root: number, parent: number, targetName: string) => void;
@@ -335,11 +337,7 @@ export struct CommentItemComponent {
   }
 
   private tapPreviewReply(reply: ObservableComment): void {
-    if (this.replyPreviewDirectReply) {
-      this.onReplyTap?.(this.comment.rpid, reply.rpid, reply.member?.uname ?? '');
-    } else {
-      this.openReplyPreview();
-    }
+    this.onOpenThread?.(this.comment, reply.rpid);
   }
 
   private referenceReplyCount(): number {
@@ -383,7 +381,12 @@ export struct CommentItemComponent {
           .fontSize(10).fontColor(secondaryTextColor(this.isDarkMode))
         CommentContentRenderer({ content: this.comment.content, fontSize: 14,
           textColor: this.isDarkMode ? '#E7E9EB' : '#18191C', maxLines: this.fullContent || this.isTextExpanded ? 999 : 8,
-          isCenter: false, thumbIdPrefix: String(this.comment.rpid), picBoxW: this.picBoxW, picBoxH: this.picBoxH, onTextTap: () => this.replyToComment(),
+          isCenter: false, thumbIdPrefix: String(this.comment.rpid), picBoxW: this.picBoxW, picBoxH: this.picBoxH,
+          resolveReplyParent: () => this.resolveReplyParent ? this.resolveReplyParent() : this.comment.replyParentMember(this.oidStr),
+          onTextTap: () => {
+            if (this.onOpenThread) this.onOpenThread(this.comment, this.comment.rpid);
+            else this.replyToComment();
+          },
           onTextLongPress: () => { this.showTextSelection('评论', this.comment.content?.message ?? ''); } })
           .width('100%')
         if (!this.fullContent && (this.comment.content?.message.length ?? 0) > 180) {
@@ -446,6 +449,7 @@ export struct CommentItemComponent {
                   maxLines: this.isExpanded || this.referenceReplyCount() <= 2 ? 999 : 3,
                   textPrefix: reply.member?.uname ?? '', textPrefixSuffix: '：', showPictures: false,
                   prefixIsUp: this.isUploader(reply),
+                  resolveReplyParent: () => reply.replyParentMember(this.oidStr, [this.comment, ...this.replies_]),
                   onPrefixTap: () => { this.openCommenterSpace(reply); },
                   onTextTap: () => { this.tapPreviewReply(reply); }
                 })

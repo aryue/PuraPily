@@ -16,16 +16,20 @@ const body = panel.match(/private async loadReplies\([^\n]+\{([\s\S]*?)\n  \}\n\
   .replace(/new Set<number>/g, 'new Set');
 
 function state(fetch) {
-  const load = new AsyncFunction('getCommentDetail', 'ObservableComment', 'sortCommentReplies', 'reset', body);
+  const load = new AsyncFunction('getCommentThreadWindow', 'ObservableComment', 'sortCommentReplies', 'logWarn', 'direction', body);
   return {
-    alive: true, requestVersion: 0, page: 0, replies: [], total: 0,
-    loading: false, failed: false, hasMore: true, sortByHeat: false,
+    alive: true, requestVersion: 0, ready: false, replies: [], total: 0,
+    loading: false, failed: false, nextFloor: 0, previousFloor: 0, sortByHeat: false, targetRpid: 0, initialIndex: 0,
     comment: { rpid: 1, oid: 2, rcount: 41 }, videoDetail: null,
-    loadReplies(reset = false) { return load.call(this, fetch, { from: value => value }, sortCommentReplies, reset); },
+    loadReplies(direction) { return load.call(this, fetch, { from: value => value }, sortCommentReplies, () => {}, direction); },
   };
 }
 const rows = (start, length, total = 41) => ({
-  totalCount: total, replies: Array.from({ length }, (_, i) => ({ rpid: start + i })),
+  totalCount: total, replies: Array.from({ length }, (_, i) => ({ rpid: start + i, root: 1 })),
+});
+const replyWindow = (page, prev = 0, next = 0) => ({
+  root: { rpid: 1, rcount: page.totalCount, replies: page.replies },
+  cursor: { prev, next, is_begin: !prev, is_end: !next },
 });
 const deferred = () => {
   let resolve;
@@ -34,22 +38,35 @@ const deferred = () => {
 };
 
 (async () => {
-  const queue = [rows(1, 20), rows(20, 20), rows(40, 2)];
+  const queue = [replyWindow(rows(20, 20), 18, 42), { replies: rows(40, 2).replies,
+    cursor: { prev: 39, next: 0, is_end: true } }, replyWindow(rows(1, 20), 0, 21)];
   const pages = [];
-  const thread = state(async (_aid, _root, page) => { pages.push(page); return queue.shift(); });
-  await thread.loadReplies(true);
-  await thread.loadReplies();
-  await thread.loadReplies();
-  await thread.loadReplies();
-  assert.deepEqual(pages, [1, 2, 3]);
+  const thread = state(async (...args) => { pages.push(args); return queue.shift(); });
+  thread.oidStr = '1002003004005006123';
+  thread.comment.type = 17;
+  thread.targetRpid = 35;
+  await thread.loadReplies('rpid');
+  assert.equal(thread.initialIndex, 3 + 15);
+  await thread.loadReplies('next');
+  await thread.loadReplies('prev');
+  await thread.loadReplies('next');
+  assert.deepEqual(pages, [
+    ['1002003004005006123', 17, 1, 'rpid', 35], ['1002003004005006123', 17, 1, 'next', 42],
+    ['1002003004005006123', 17, 1, 'prev', 18],
+  ]);
   assert.equal(thread.replies.length, 41);
-  assert.equal(thread.hasMore, false);
+  assert.equal(thread.previousFloor, 0);
+  assert.equal(thread.nextFloor, 0);
+  const mismatched = state(async () => ({ replies: [{ rpid: 8, root: 999 }], cursor: { next: 0, is_end: true } }));
+  await mismatched.loadReplies('rpid');
+  assert.equal(mismatched.failed, true);
+  assert.equal(mismatched.replies.length, 0);
 
   const pendingOldVideo = deferred();
   const changing = state(() => pendingOldVideo.promise);
-  const oldVideoLoad = changing.loadReplies(true);
+  const oldVideoLoad = changing.loadReplies('rpid');
   changing.comment = { rpid: 1, oid: 999, rcount: 0 };
-  pendingOldVideo.resolve(rows(50, 2, 2));
+  pendingOldVideo.resolve(replyWindow(rows(50, 2, 2)));
   await oldVideoLoad;
   assert.equal(changing.loading, false);
   assert.equal(changing.replies.length, 0, 'a late page must match both aid and root comment');
@@ -87,45 +104,45 @@ const deferred = () => {
   assert.equal(row.loadingReplies, false);
   assert.deepEqual(inlineCalls, [[7, 6, 1, 20], [7, 6, 2, 20], [7, 6, 3, 20]]);
 
-  const retries = [null, rows(1, 2, 2)];
+  const retries = [null, replyWindow(rows(1, 2, 2))];
   const retry = state(async () => retries.shift());
-  await retry.loadReplies(true);
+  await retry.loadReplies('rpid');
   assert.equal(retry.failed, true);
-  assert.equal(retry.page, 0);
-  await retry.loadReplies(true);
+  assert.equal(retry.ready, false);
+  await retry.loadReplies('rpid');
   assert.equal(retry.failed, false);
   assert.equal(retry.replies.length, 2);
 
   const sortingResponse = deferred();
   const sorting = state(() => sortingResponse.promise);
-  const loadingSort = sorting.loadReplies(true);
+  const loadingSort = sorting.loadReplies('rpid');
   sorting.sortByHeat = true; // User switches while the chronological page is pending.
-  sortingResponse.resolve({ totalCount: 3, replies: [
-    { rpid: 1, ctime: 10, like: 1 }, { rpid: 2, ctime: 20, like: 50 }, { rpid: 3, ctime: 30, like: 10 },
-  ] });
+  sortingResponse.resolve(replyWindow({ totalCount: 4, replies: [
+    { rpid: 1, root: 1, ctime: 10, like: 1 }, { rpid: 2, root: 1, ctime: 20, like: 50 }, { rpid: 3, root: 1, ctime: 30, like: 10 },
+  ] }, 0, 5));
   await loadingSort;
   assert.deepEqual(sorting.replies.map(reply => reply.rpid), [2, 3, 1]);
   sorting.replies = sortCommentReplies(sorting.replies, false);
   assert.deepEqual(sorting.replies.map(reply => reply.rpid), [1, 2, 3]);
-  assert.equal(sorting.page, 1, 'local sort must not reset the API page cursor');
+  assert.equal(sorting.nextFloor, 5, 'local sort must not reset the API floor cursor');
 
   const oldRequest = deferred();
   let requests = 0;
-  const refreshed = state(() => ++requests === 1 ? oldRequest.promise : Promise.resolve(rows(100, 1, 1)));
-  const old = refreshed.loadReplies(true);
-  await refreshed.loadReplies(); // Loading guard must not start a second page.
+  const refreshed = state(() => ++requests === 1 ? oldRequest.promise : Promise.resolve(replyWindow(rows(100, 1, 1))));
+  const old = refreshed.loadReplies('rpid');
+  await refreshed.loadReplies('next'); // Loading guard must not start a second page.
   assert.equal(requests, 1);
-  await refreshed.loadReplies(true);
-  oldRequest.resolve(rows(1, 20));
+  await refreshed.loadReplies('rpid');
+  oldRequest.resolve(replyWindow(rows(1, 20)));
   await old;
   assert.deepEqual(refreshed.replies.map(reply => reply.rpid), [100]);
 
   const pending = deferred();
   const closed = state(() => pending.promise);
-  const work = closed.loadReplies(true);
+  const work = closed.loadReplies('rpid');
   closed.alive = false;
   closed.requestVersion++;
-  pending.resolve(rows(1, 20));
+  pending.resolve(replyWindow(rows(1, 20)));
   await work;
   assert.equal(closed.replies.length, 0);
 

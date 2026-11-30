@@ -1,4 +1,4 @@
-import { CommentItem, CommentMember, CommentContent } from '../api/BilibiliApi';
+import { CommentItem, CommentMember, CommentContent, getCommentThreadWindow } from '../api/BilibiliApi';
 
 /**
  * 可观察的评论数据模型
@@ -32,6 +32,18 @@ export class ObservableComment {
   @Track replyPage: number = 1;               // 回复当前页码
   @Track hasMoreReplies: boolean = false;     // 是否还有更多回复
   @Track loadingReplies: boolean = false;     // 是否正在加载回复
+
+  /** 旧回复正文可能保留了父评论作者的旧昵称，优先按父评论 ID 找到本人。 */
+  async replyParentMember(oidStr: string, known: ObservableComment[] = []): Promise<CommentMember | null> {
+    if (!this.root || !this.parent) return null;
+    const cached = known.find(comment => comment.rpid === this.parent)?.member;
+    if (cached) return cached;
+    const result = await getCommentThreadWindow(oidStr || String(this.oid), this.type || 1, this.root,
+      'rpid', this.parent === this.root ? 0 : this.parent);
+    if (!result || (result.root?.rpid && result.root.rpid !== this.root)) return null;
+    if (this.parent === this.root) return result.root?.member ?? null;
+    return (result.root?.replies ?? result.replies)?.find(reply => reply.root === this.root && reply.rpid === this.parent)?.member ?? null;
+  }
 
   /**
    * 从 CommentItem 创建 ObservableComment

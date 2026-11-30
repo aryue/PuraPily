@@ -11,7 +11,7 @@
 import { common } from '@kit.AbilityKit';
 import { fileIo as fs } from '@kit.CoreFileKit';
 import { http } from '@kit.NetworkKit';
-import { getVideoPlayUrl, PlayUrlResult } from '../api/BilibiliApi';
+import { getVideoPlayUrl, getPgcPlayUrl, PlayUrlResult } from '../api/BilibiliApi';
 import {
   OfflineCacheItem, CacheStatus,
   CACHE_ROOT_DIR, ENTRY_FILE_NAME, VIDEO_FILE_NAME, AUDIO_FILE_NAME, cacheEntryDirName
@@ -34,6 +34,8 @@ interface ActiveTask {
 }
 
 export interface OfflineCacheRequest {
+  epId?: number;
+  seasonId?: number;
   bvid: string;
   cid: number;
   title: string;
@@ -84,6 +86,8 @@ export class OfflineCacheService {
       this.completedFilesMatch(cached)) return CacheStatus.COMPLETED;
     const now = Date.now();
     const item: OfflineCacheItem = {
+      epId: request.epId,
+      seasonId: request.seasonId,
       bvid: request.bvid,
       cid: request.cid,
       title: request.title || '未命名视频',
@@ -129,7 +133,8 @@ export class OfflineCacheService {
     this.activeTasks_.set(taskKey, myTask);
     let playUrl: PlayUrlResult | null = null;
     try {
-      playUrl = await getVideoPlayUrl(item.bvid, item.cid, item.quality);
+      playUrl = item.epId ? await getPgcPlayUrl(item.epId, item.cid, item.quality, item.seasonId, true) :
+        await getVideoPlayUrl(item.bvid, item.cid, item.quality);
     } catch (e) {
       logError(`[OfflineCache] 获取播放地址失败: ${JSON.stringify(e)}`);
       // ⭐ 仅当仍是本任务时才改写状态（暂停后可能已被续传的新任务接管）
