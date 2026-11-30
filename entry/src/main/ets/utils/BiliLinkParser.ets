@@ -15,6 +15,17 @@ export class BiliLinkResult {
 }
 
 export class BiliLinkParser {
+  static fromSharedText(text: string): BiliLinkResult | null {
+    const links = text.match(/https?:\/\/[^\s<>"'，。！？、；：（）【】《》]+/gi) || [];
+    for (const link of links) {
+      const candidate = link.replace(/[.,!;:)\]}]+$/, '');
+      if (!/^https?:\/\/(?:(?:[\w-]+\.)*bilibili\.(?:com|cn|tv)|b23\.tv)\//i.test(candidate)) continue;
+      const result = BiliLinkParser.parse(candidate.split('#')[0]);
+      if (result) return result;
+    }
+    return null;
+  }
+
   static parse(uri: string): BiliLinkResult | null {
     if (!uri || uri.length === 0) {
       return null;
@@ -69,7 +80,7 @@ export class BiliLinkParser {
           const seasonId = parseInt(pathBody.substring('season/'.length), 10);
           if (seasonId > 0) {
             const params: Record<string, Object> = {};
-            params['seasonId'] = seasonId;
+            params['mediaId'] = seasonId;
             return new BiliLinkResult('pages/VideoPlayerPage', params);
           }
         } else if (pathBody.startsWith('ep/')) {
@@ -87,7 +98,7 @@ export class BiliLinkParser {
         if (roomId > 0) {
           const params: Record<string, Object> = {};
           params['roomId'] = roomId;
-          return new BiliLinkResult('pages/LivePage', params);
+          return new BiliLinkResult('pages/LivePlayerPage', params);
         }
         break;
       }
@@ -183,7 +194,7 @@ export class BiliLinkParser {
           const seasonId = parseInt(seg.substring(2), 10);
           if (seasonId > 0) {
             const params: Record<string, Object> = {};
-            params['seasonId'] = seasonId;
+            params['mediaId'] = seasonId;
             return new BiliLinkResult('pages/VideoPlayerPage', params);
           }
         }
@@ -203,7 +214,7 @@ export class BiliLinkParser {
         if (roomId > 0) {
           const params: Record<string, Object> = {};
           params['roomId'] = roomId;
-          return new BiliLinkResult('pages/LivePage', params);
+          return new BiliLinkResult('pages/LivePlayerPage', params);
         }
       }
 
@@ -216,8 +227,12 @@ export class BiliLinkParser {
         }
       }
 
-      if (hostPart.startsWith('t.')) {
-        return new BiliLinkResult('pages/DynamicsPage', {});
+      const dynamic = hostPart.startsWith('t.') ? pathname.match(/^\/(\d+)\/?$/) :
+        pathname.match(/^\/(?:opus|dynamic)\/(\d+)\/?$/);
+      if (dynamic) {
+        const params: Record<string, Object> = {};
+        params['dynIdStr'] = dynamic[1];
+        return new BiliLinkResult('pages/DynamicDetailPage', params);
       }
     }
 

@@ -3,10 +3,11 @@ const ts = require('D:/Program Files/Huawei/DevEco Studio/sdk/default/openharmon
 const file = 'entry/build/default/cache/default/default@CompileArkTS/esmodule/debug/entry/src/main/ets/pages/SearchPage.ts';
 const ast = ts.createSourceFile(file, fs.readFileSync(file, 'utf8'), ts.ScriptTarget.Latest, true);
 const pageClass = ast.statements.find(n => ts.isClassDeclaration(n) && n.name.text === 'SearchPage');
-const names = ['aboutToAppear', 'goBack', 'performSearch', 'returnToSearchLanding', 'switchToTab', 'onBackPress', 'clearSearchText'];
+const names = ['aboutToAppear', 'goBack', 'performSearch', 'loadMore', 'searchLiveFeedRooms', 'returnToSearchLanding', 'switchToTab', 'onBackPress', 'clearSearchText'];
 const body = names.map(name => pageClass.members.find(n => ts.isMethodDeclaration(n) && n.name.getText(ast) === name).getText(ast)).join('\n');
 const calls = [], animations = [], toasts = [];
-const context = { exports: {}, Curve: { FastOutSlowIn: 0 }, clearTimeout() {}, logError() {}, logWarn() {},
+const context = { exports: {}, Curve: { FastOutSlowIn: 0 }, clearTimeout() {}, logError() {}, logWarn() {}, logInfo() {},
+  AppStorage: { get: () => 116 }, prefetchPlayUrlsOnly() {}, RecommendItem: class {},
   AppNavigation: { back() { backs++; return Promise.resolve(); } },
   RecommendFilterService: { filterSearchResults: items => items },
   searchByType: (...args) => new Promise((resolve, reject) => calls.push({ args, resolve, reject })) };
@@ -97,5 +98,67 @@ function page() {
   assert.equal(p.activeResults[0].id, 'user');
   p.cachedResults.set('article', [{ id: 'cached' }]); p.cachedHasMore.set('article', false);
   p.switchToTab('article'); assert.equal(p.activeHasMore, false, 'cached final-page state survives');
-  console.log('PASS: compiled search entry: immediate loading, slow/empty/error responses, back/reentry, stale keywords/tabs and cache isolation.');
+
+  for (const tab of ['video', 'article', 'bili_user', 'media_bangumi', 'media_ft']) {
+    p = page();
+    p.activeTab = tab;
+    const first = { id: 'a', title: 'same title' };
+    const second = { id: 'b', title: 'same title' };
+    const start = p.performSearch();
+    calls.at(-1).resolve([first, { id: 'a', title: 'duplicate' }, second]);
+    await start;
+    assert.deepEqual(Array.from(p.activeResults), [first, second]);
+
+    p.searchText = 'unsubmitted edit';
+    const next = p.performSearch(false);
+    const inFlight = calls.length;
+    p.loadMore();
+    assert.equal(calls.length, inFlight, 'concurrent reach-end callbacks share the in-flight page');
+    assert.deepEqual(calls.at(-1).args.slice(0, 3), ['one', tab, 2]);
+    calls.at(-1).resolve([second, first]);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(calls.at(-1).args.slice(0, 3), ['one', tab, 3]);
+    calls.at(-1).resolve([second, { id: 'c' }, { id: 'c' }]);
+    await next;
+    assert.deepEqual(Array.from(p.cachedResults.get(tab), item => item.id), ['a', 'b', 'c']);
+    assert.equal(p.cachedPages.get(tab), 3);
+
+    const failedPage = p.performSearch(false);
+    calls.at(-1).reject(Error('offline'));
+    await failedPage;
+    const retry = p.performSearch(false);
+    assert.deepEqual(calls.at(-1).args.slice(0, 3), ['one', tab, 4], 'retry the uncommitted page');
+    calls.at(-1).resolve([]);
+    await retry;
+    assert.equal(p.activeHasMore, false);
+
+    const reset = p.performSearch();
+    calls.at(-1).resolve([second, first]);
+    await reset;
+    assert.deepEqual(Array.from(p.activeResults), [second, first], 'a fresh ranking owns its order');
+  }
+
+  p = page();
+  p.activeTab = 'live_user';
+  const roomPages = [];
+  context.searchLive = async (_keyword, page) => {
+    roomPages.push(page);
+    if (page === 1) return Array(20).fill({ id: 'live_1' });
+    if (page === 2) return Array.from({ length: 20 }, (_, i) => ({ id: 'live_' + (i + 1) }));
+    return [];
+  };
+  context.fetchRecommendedLiveRooms = async () => [{ roomId: 2, title: 'one', uname: 'host' }];
+  const live = p.performSearch();
+  await new Promise(resolve => setImmediate(resolve));
+  calls.at(-1).resolve([{ id: 'live_99' }, { id: 'live_99' }]);
+  await live;
+  assert.deepEqual(roomPages, [1, 2], 'duplicate rooms in a full page must allow backfill');
+  assert.deepEqual(Array.from(p.activeResults, item => item.id),
+    Array.from({ length: 20 }, (_, i) => 'live_' + (i + 1)));
+  assert.equal(p.liveStreamers.length, 1);
+  await p.performSearch(false);
+  assert.deepEqual(roomPages, [1, 2, 3]);
+  assert.equal(p.activeResults.length, 20, 'a recommended room already shown stays unique');
+  assert.equal(p.activeHasMore, false, 'the last fetched room page determines exhaustion');
+  console.log('PASS: compiled search entry, request isolation, cached pagination and result deduplication across all tabs.');
 })().catch(error => { console.error(error); process.exitCode = 1; });

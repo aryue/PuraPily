@@ -156,10 +156,10 @@ async function main() {
   cold.registerCalleeHandlers = () => {};
   cold.onCreate({ uri: 'bilibili://ignored', parameters: { [key]: JSON.stringify(snapshot) } }, { launchReason: 3 });
   assert.equal(cold.pendingContinuation.destination.params.initialProgress, 91.25);
-  assert.equal(cold.pendingUri, null);
+  assert.equal(cold.pendingLinkWant, null);
   a.onNewWant({ uri: 'bilibili://ignored', parameters: { [key]: JSON.stringify(snapshot) } }, { launchReason: 3 });
   assert.equal(storage.get('continuationMainTab'), 2);
-  assert.equal(a.pendingUri, null);
+  assert.equal(a.pendingLinkWant, null);
   assert.ok(calls.some(c => c[0] === 'restore'));
   await a.restoreContinuationWindow(stage);
   // 字号/密度下发挪到了 loadContent 之前（多一拍 await），恢复回调晚一拍微任务才清 pendingContinuation。

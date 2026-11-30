@@ -17,7 +17,10 @@ import { AppNavigation, AppRouteListener, EMPTY_ROUTE_PARAMS } from '../services
 import { preferences } from '@kit.ArkData';
 import { rpc } from '@kit.IPCKit';
 import { BusinessError } from '@kit.BasicServicesKit';
-import { http } from '@kit.NetworkKit';
+import { rcp } from '@kit.RemoteCommunicationKit';
+import { url } from '@kit.ArkTS';
+import { systemShare } from '@kit.ShareKit';
+import { loginHeaderValues } from '../utils/LoginCookie';
 import FormUtils from '../utils/FormUtils';
 import { PlayerService } from '../services/PlayerService';
 import { FloatingPiP } from '../services/FloatingPiP';
@@ -37,7 +40,9 @@ const DOMAIN = 0x0000;
 const TAG = 'EntryAbility';
 
 export default class EntryAbility extends UIAbility {
-  private pendingUri: string | null = null;
+  private pendingLinkWant: Want | null = null;
+  private linkWindowReady: boolean = false;
+  private linkGeneration: number = 0;
   private pendingIjkLab: boolean = false;
   private pendingAudioLab: boolean = false;
   private pendingSurfaceLab: string = '';
@@ -179,10 +184,7 @@ export default class EntryAbility extends UIAbility {
       return;
     }
 
-    if (want.uri && want.uri.length > 0) {
-      this.pendingUri = want.uri;
-      hilog.info(DOMAIN, TAG, 'onCreate received deep link: %{public}s', redactPrivateLog(want.uri));
-    }
+    this.receiveLinkWant(want);
     if (want.parameters?.['surfaceLab'] !== undefined) {
       this.pendingSurfaceLab = String(want.parameters['surfaceLab']);
     }
@@ -280,6 +282,8 @@ export default class EntryAbility extends UIAbility {
   }
 
   onDestroy(): void {
+    this.linkGeneration++;
+    this.pendingLinkWant = null;
     if (this.continuationObserverRegistered) {
       AppNavigation.unsubscribeTopChanged(this.continuationRouteChanged);
       this.continuationObserverRegistered = false;
@@ -337,10 +341,7 @@ export default class EntryAbility extends UIAbility {
       this.receiveContinuation(want);
       return;
     }
-    if (want.uri && want.uri.length > 0) {
-      hilog.info(DOMAIN, TAG, 'onNewWant received deep link: %{public}s', redactPrivateLog(want.uri));
-      this.handleDeepLink(want.uri);
-    }
+    this.receiveLinkWant(want);
   }
 
   onContinue(wantParam: Record<string, Object>): AbilityConstant.OnContinueResult {
@@ -376,7 +377,9 @@ export default class EntryAbility extends UIAbility {
   }
 
   private receiveContinuation(want: Want): void {
-    this.pendingUri = null;
+    this.linkGeneration++;
+    this.pendingLinkWant = null;
+    this.linkWindowReady = false;
     this.pendingContinuation = AppContinuation.decode(want.parameters?.[CONTINUATION_KEY]);
     // Invalid/newer payloads land safely at the root, without loading arbitrary routes.
     const snapshot = this.pendingContinuation;
@@ -406,46 +409,64 @@ export default class EntryAbility extends UIAbility {
     }
   }
 
-  private handleDeepLink(uri: string): void {
-    const result = BiliLinkParser.parse(uri);
-    if (!result) {
-      hilog.info(DOMAIN, TAG, 'deep link not recognized: %{public}s', redactPrivateLog(uri));
-      return;
-    }
-
-    if (result.page === '__shortlink__') {
-      this.resolveShortLink(uri);
-      return;
-    }
-
-    hilog.info(DOMAIN, TAG, 'deep link navigating to: %{public}s', result.page);
-    try {
-      AppNavigation.pushUrl({ url: result.page, params: result.params });
-    } catch (e) {
-      hilog.error(DOMAIN, TAG, 'deep link navigation failed: %{public}s', JSON.stringify(e));
+  private receiveLinkWant(want: Want): void {
+    if (want.action !== 'ohos.want.action.sendData' && !want.uri) return;
+    this.linkGeneration++;
+    if (this.linkWindowReady) {
+      this.openLinkWant(want, this.linkGeneration);
+    } else {
+      this.pendingLinkWant = want;
     }
   }
 
-  private async resolveShortLink(url: string): Promise<void> {
+  private async sharedLink(want: Want): Promise<BiliLinkResult | null> {
     try {
-      const httpRequest = http.createHttp();
-      const response = await httpRequest.request(url, {
-        method: http.RequestMethod.GET,
-        header: { 'User-Agent': 'Mozilla/5.0' },
-        connectTimeout: 5000,
-        readTimeout: 5000
-      });
-      httpRequest.destroy();
-
-      const location = response.header?.['location'] as string ?? '';
-      if (location && location.length > 0) {
-        hilog.info(DOMAIN, TAG, 'short link resolved');
-        this.handleDeepLink(location);
-      } else {
-        hilog.info(DOMAIN, TAG, 'short link no redirect, responseCode=%{public}d', response.responseCode);
+      const data = await systemShare.getSharedData(want);
+      for (const record of data.getRecords()) {
+        const result = BiliLinkParser.fromSharedText(record.content ?? '') ||
+          BiliLinkParser.fromSharedText(record.uri ?? '');
+        if (result) return result;
       }
-    } catch (e) {
-      hilog.error(DOMAIN, TAG, 'short link resolve failed: %{public}s', JSON.stringify(e));
+    } catch (_error) {
+      hilog.warn(DOMAIN, TAG, 'Could not read Share Kit records');
+    }
+    return BiliLinkParser.parse(want.uri ?? '');
+  }
+
+  private async openLinkWant(want: Want, generation: number): Promise<void> {
+    const shared = want.action === 'ohos.want.action.sendData';
+    try {
+      let result = shared ? await this.sharedLink(want) : BiliLinkParser.parse(want.uri ?? '');
+      for (let hop = 0; result?.page === '__shortlink__' && hop < 4; hop++) {
+        if (generation !== this.linkGeneration) return;
+        result = await this.resolveShortLink(result.params['url'] as string);
+      }
+      if (generation !== this.linkGeneration) return;
+      if (!result || result.page === '__shortlink__') {
+        if (shared) this.continuationToast('未识别到可打开的哔哩哔哩链接');
+        return;
+      }
+      hilog.info(DOMAIN, TAG, 'Opening external link: %{public}s', result.page);
+      await AppNavigation.pushUrl({ url: result.page, params: result.params });
+    } catch (error) {
+      hilog.warn(DOMAIN, TAG, 'Failed to open external link: code=%{public}d', (error as BusinessError).code ?? 0);
+      if (shared && generation === this.linkGeneration) this.continuationToast('打开分享链接失败，请重试');
+    }
+  }
+
+  private async resolveShortLink(shortUrl: string): Promise<BiliLinkResult | null> {
+    const session = rcp.createSession({
+      headers: { 'User-Agent': 'Mozilla/5.0' },
+      requestConfiguration: { transfer: { autoRedirect: false, timeout: { connectMs: 5000, transferMs: 5000 } } }
+    });
+    try {
+      const response = await session.get(shortUrl);
+      if (response.statusCode < 300 || response.statusCode >= 400) return null;
+      const location = loginHeaderValues(response.headers as Record<string, Object>, 'location')[0];
+      if (!location) return null;
+      return BiliLinkParser.parse(new url.URL(location, shortUrl).href.split('#')[0]);
+    } finally {
+      session.close();
     }
   }
 
@@ -576,10 +597,11 @@ export default class EntryAbility extends UIAbility {
         });
       }
 
-      if (this.pendingUri) {
-        const uri = this.pendingUri;
-        this.pendingUri = null;
-        setTimeout(() => { this.handleDeepLink(uri); }, 500);
+      this.linkWindowReady = true;
+      if (this.pendingLinkWant) {
+        const want = this.pendingLinkWant;
+        this.pendingLinkWant = null;
+        this.openLinkWant(want, this.linkGeneration);
       }
 
       if (this.pendingIjkLab) {
@@ -638,6 +660,8 @@ export default class EntryAbility extends UIAbility {
   }
 
   onWindowStageDestroy(): void {
+    this.linkWindowReady = false;
+    this.linkGeneration++;
     this.continuationPage = '';
     this.setContinuationAvailable(false);
     HighRefreshService.getInstance().setForeground(false);

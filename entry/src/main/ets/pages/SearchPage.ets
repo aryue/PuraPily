@@ -514,7 +514,7 @@ export struct SearchPage {
   }
 
   async performSearch(reset: boolean = true): Promise<void> {
-    const keyword = this.searchText.trim();
+    const keyword = reset ? this.searchText.trim() : this.resultsKeyword;
     if (!keyword) {
       this.suppressSuggestDebounce = false;
       this.getUIContext().getPromptAction().showToast({ message: '请输入搜索关键词' });
@@ -558,26 +558,29 @@ export struct SearchPage {
       this.hasActiveSearch = true;
     }
     try {
-      let page = this.activePage;
-      const rawItems = tab === 'live_user'
-        ? await this.searchLiveFeedRooms(keyword, page, request)
-        : await searchByType(keyword, tab, page, 20, order);
-      if (request !== this.searchRequestVersion) return;
-      // 过滤只影响展示，不改变“接口是否还有下一页”的判断。
-      let collected = RecommendFilterService.filterSearchResults(rawItems, tab, tab);
-      if (tab === 'live_user' && reset) {
-        let hasMore = rawItems.length >= 20;
-        let searched = 1;
-        while (collected.length < 10 && hasMore && searched < 10) {
-          const more = await this.searchLiveFeedRooms(keyword, ++page, request);
-          if (request !== this.searchRequestVersion) return;
-          collected = collected.concat(more);
-          hasMore = more.length >= 20;
-          searched++;
+      let page = reset ? 0 : this.activePage;
+      const seen = new Set<string>();
+      if (!reset) this.activeResults.forEach(item => seen.add(item.id));
+      const collected: RecommendItem[] = [];
+      const minimumNewRows = tab === 'live_user' && reset ? 10 : 1;
+      let hasMore = false;
+      for (let searched = 0; searched < 10; searched++) {
+        page++;
+        const rawItems = tab === 'live_user'
+          ? await this.searchLiveFeedRooms(keyword, page, request)
+          : await searchByType(keyword, tab, page, 20, order);
+        if (request !== this.searchRequestVersion) return;
+        hasMore = tab === 'live_user' ? rawItems.length >= 20 : rawItems.length > 0;
+        for (const item of RecommendFilterService.filterSearchResults(rawItems, tab, tab)) {
+          if (!item.id || seen.has(item.id)) continue;
+          seen.add(item.id);
+          collected.push(item);
         }
+        // 整页重叠时列表不会变长，不能依赖再次触底来请求下一页。
+        if (!hasMore || collected.length >= minimumNewRows) break;
       }
       this.activePage = page;
-      this.activeHasMore = tab === 'live_user' ? collected.length >= 20 : rawItems.length > 0;
+      this.activeHasMore = hasMore;
       this.activeResults = reset ? collected : this.activeResults.concat(collected);
       // 搜索结果没有首页那种列表阶段预取：点击瞬间才发取流请求，实测要多等 ~200ms。
       // 结果一回来就把前几条的地址备好（只取地址，不下媒体、不建播放器）。
@@ -589,6 +592,7 @@ export struct SearchPage {
       this.cachedResults.set(tab, this.activeResults);
       this.cachedPages.set(tab, this.activePage);
       this.cachedHasMore.set(tab, this.activeHasMore);
+      this.cachedOrders.set(tab, order);
       if (tab === 'bili_user') await this.initFollowedUsers();
     } catch (error) {
       if (request !== this.searchRequestVersion) return;
@@ -648,9 +652,9 @@ export struct SearchPage {
       const roomResults = await searchLive(keyword, page, 20);
       if (request !== this.searchRequestVersion) return [];
       for (const item of roomResults) {
-        if (item.id && !existingIds.has(item.id)) {
+        if (item.id) {
           rooms.push(item);
-          if (item.id) existingIds.add(item.id);
+          existingIds.add(item.id);
         }
       }
       logInfo(`[SearchPage] searchLive(room) → ${roomResults.length} 条`);
@@ -658,6 +662,7 @@ export struct SearchPage {
       logWarn(`[SearchPage] searchLive(room) 失败: ${err}`);
     }
 
+    const roomCount = existingIds.size;
     // 2) 搜索正在直播的主播（live_user），只取第一页
     if (page === 1) {
       try {
@@ -669,8 +674,6 @@ export struct SearchPage {
           if (item.id && !streamerIds.has(item.id)) {
             newStreamers.push(item);
             streamerIds.add(item.id);
-            // 也标记到已有 ID 集，避免与直播间重复
-            if (item.id) existingIds.add(item.id);
           }
         }
         this.liveStreamers = newStreamers.sort((a, b) => (b.pubdate || 0) - (a.pubdate || 0));
@@ -682,7 +685,8 @@ export struct SearchPage {
     }
 
     // 3) 如果房间不足 20 条，从推荐流补全（不包含主播列表中的房间）
-    if (rooms.length < 20) {
+    if (roomCount < 20) {
+      this.liveStreamers.forEach(item => existingIds.add(item.id));
       try {
         const lowerKw = keyword.toLowerCase();
         const feedRooms = await fetchRecommendedLiveRooms(page, 50);
@@ -703,12 +707,12 @@ export struct SearchPage {
           return item;
         });
         for (const fi of feedItems) {
-          if (!existingIds.has(fi.id)) {
+          if (fi.id && !existingIds.has(fi.id)) {
             rooms.push(fi);
             existingIds.add(fi.id);
           }
         }
-        logInfo(`[SearchPage] 推荐流补全 ${feedItems.length} 条，去重后共 ${rooms.length} 条`);
+        logInfo(`[SearchPage] 推荐流匹配 ${feedItems.length} 条，合并后共 ${rooms.length} 条`);
       } catch (err) {
         logWarn(`[SearchPage] 推荐流补全失败: ${err}`);
       }
@@ -794,7 +798,6 @@ export struct SearchPage {
 
   loadMore() {
     if (!this.activeHasMore || this.isLoading) return;
-    this.activePage++;
     this.performSearch(false);
   }
 
