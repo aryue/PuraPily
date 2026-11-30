@@ -41,10 +41,10 @@ export class WarmPlayback {
 }
 
 /**
- * 单槽"预热播放器"：点击后建 DASH 转播站 + 播放器，绑在首页常驻的宿主 surface 上 prepare（不播放）。
+ * 单槽预热播放器：点击后建 DASH 转播站和播放器，绑在共享的宿主 Surface 上 prepare。
  * 播放页 initP 命中就接管：改绑到页面 surface → 复用冷启动那套 prepared 收尾。
  *
- * 只在宿主 surface 就绪时工作；关闭开关 AppStorage.playbackWarmPlayerOff = true。
+ * 系统内核显式开启 playbackWarmPlayer 时，首次预热会申请宿主。
  */
 export class PlaybackWarmPlayer {
   private static shared: PlaybackWarmPlayer = new PlaybackWarmPlayer();
@@ -74,9 +74,8 @@ export class PlaybackWarmPlayer {
     if (cid <= 0 || this.building || !PlaybackWarmPlayer.enabled()) {
       return;
     }
-    const host: string = WarmSurfaceHost.get();
     const dash = source.dash;
-    if (host.length === 0 || dash === undefined || dash === null || !source.audioUrl) {
+    if (dash === undefined || dash === null || !source.audioUrl) {
       return;
     }
     const ready: WarmPlayback | null = this.entry;
@@ -97,8 +96,13 @@ export class PlaybackWarmPlayer {
     const quality: number = dash.quality;
     this.pendingQuality = quality;
     const startedAt: number = Date.now();
-    this.prepare(cid, quality, bridge, dash, referer, agent, host, startedAt)
+    this.prepare(cid, quality, bridge, dash, referer, agent, startedAt)
       .then((entry: WarmPlayback | null) => {
+        if (this.buildingBridge !== bridge) {
+          if (entry) entry.release();
+          else bridge.stopIfRunning().catch(() => {});
+          return;
+        }
         this.building = false;
         if (entry === null) {
           this.buildingBridge = null;
@@ -116,19 +120,28 @@ export class PlaybackWarmPlayer {
         hilog.info(DOMAIN, TAG, '%{public}s', `warm ready cid=${cid} qn=${quality} ${Date.now() - startedAt}ms`);
       })
       .catch(() => {
-        this.building = false;
         bridge.stopIfRunning().catch(() => {});
+        if (this.buildingBridge !== bridge) return;
+        this.buildingBridge = null;
+        this.buildingPlayer = null;
+        this.building = false;
         this.finishPending(null);
       });
   }
 
   private async prepare(cid: number, quality: number, bridge: DashPlayerBridge, dash: DashFullInfo,
-    referer: string, agent: string, host: string, startedAt: number): Promise<WarmPlayback | null> {
+    referer: string, agent: string, startedAt: number): Promise<WarmPlayback | null> {
+    const host = WarmSurfaceHost.get() || await WarmSurfaceHost.request();
+    if (!host || host !== WarmSurfaceHost.get() || this.buildingBridge !== bridge || !PlaybackWarmPlayer.enabled()) return null;
     const url: string | null = await bridge.buildAndStart(dash, referer, agent, '', 0);
-    if (url === null || url.length === 0) {
+    if (!url || this.buildingBridge !== bridge || host !== WarmSurfaceHost.get()) {
       return null;
     }
     const player: PlaybackPlayer = await media.createAVPlayer();
+    if (this.buildingBridge !== bridge || host !== WarmSurfaceHost.get()) {
+      await player.release();
+      return null;
+    }
     this.buildingPlayer = player;
     const headers: Record<string, string> = { 'User-Agent': agent, 'Referer': referer };
     let settled: boolean = false;

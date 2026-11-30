@@ -78,7 +78,30 @@ async function main() {
   assert.equal(page.commentCursor, 30);
   assert.equal(page.hm, false);
   assert.equal(page.isLoadingMore, false);
-  console.log('PASS: stale pagination isolation, target lookup after initial results, and current cursor commits');
+
+  const tabHandler = /\.onChange\(\(index: number\) => \{\s*(this\.at = index;[\s\S]*?)\n\s*\}\)/.exec(source);
+  assert.ok(tabHandler, 'player detail tab change handler');
+  const changeTab = new Function('index', 'logInfo', tabHandler[1]);
+  for (const minimalMode of [true, false]) {
+    for (const comments of [[103], []]) {
+      const before = requests.length;
+      data.length = 0;
+      Object.assign(page, { minimalMode, at: 0, commentRootId_: 0, referenceFeedComments: false,
+        pendingCommentAid: 0, commentCursor: 0, hm: true });
+      page.commentDataSource.totalCount = () => data.length;
+      const preload = page.loadC(33);
+      assert.equal(requests.length, before + 1, 'first page starts on the introduction tab');
+      changeTab.call(page, 1, context.logInfo);
+      assert.equal(requests.length, before + 1, 'switching during preload reuses the request');
+      requests[before].resolve({ comments, nextCursor: 0, isEnd: true });
+      await preload;
+      changeTab.call(page, 0, context.logInfo);
+      changeTab.call(page, 1, context.logInfo);
+      assert.equal(requests.length, before + 1, 'a completed first page, including an empty one, is reused');
+      assert.deepEqual(data, comments);
+    }
+  }
+  console.log('PASS: intro-tab preload and reuse in both modes, stale pagination isolation, target lookup and cursor commits');
 }
 
 main().catch(error => { console.error(error); process.exitCode = 1; });

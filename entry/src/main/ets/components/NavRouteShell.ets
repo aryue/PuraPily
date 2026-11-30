@@ -98,7 +98,7 @@ export struct NavRouteShell {
     } else if (this.routeName === 'SponsorBlockPage') {
       SponsorBlockPage()
     } else if (this.routeName === 'SurfaceRebindLab') {
-      SurfaceRebindLab({ navParams: this.routeParam as Record<string, string> | null })
+      SurfaceRebindLab({ navParams: this.routeParam as Record<string, string> | null, navHost: this.host })
     } else if (this.routeName === 'UpSpacePage') {
       UpSpacePage({
         navHost: this.host,

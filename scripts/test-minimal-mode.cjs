@@ -8,12 +8,12 @@ const read = file => fs.readFileSync(path.join(root, file + '.ets'), 'utf8');
 const storage = new Map();
 const imports = {};
 const globals = { AppStorage: { get: key => storage.get(key), set: (key, value) => storage.set(key, value) } };
-function compile(code) {
+function compile(code, bindings = {}) {
   const exports = {};
   const js = ts.transpileModule(code, { compilerOptions: {
     target: ts.ScriptTarget.ES2020, module: ts.ModuleKind.CommonJS
   } }).outputText;
-  vm.runInNewContext(js, { exports, require: name => imports[name] || {}, ...globals });
+  vm.runInNewContext(js, { exports, require: name => imports[name] || {}, ...globals, ...bindings });
   return exports;
 }
 function method(file, start, end) {
@@ -25,6 +25,34 @@ function method(file, start, end) {
 }
 
 async function main() {
+  let requested = false;
+  let timeout;
+  const { WarmSurfaceHost: host, WarmSurfaceController } = compile(read('services/WarmSurfaceHost'), {
+    XComponentController: class {},
+    AppStorage: { setOrCreate(key, value) { assert.equal(key, 'warmSurfaceRequested'); requested = value; } },
+    setTimeout(callback) { timeout = callback; return 1; }, clearTimeout() { timeout = undefined; }
+  });
+  const controller = new WarmSurfaceController();
+  const first = host.request();
+  assert.equal(host.request(), first, 'concurrent requests share the first mount');
+  assert.equal(requested, true);
+  controller.onSurfaceCreated('surface-a');
+  assert.equal(await first, 'surface-a');
+  assert.equal(timeout, undefined);
+  controller.onSurfaceCreated('surface-b');
+  controller.onSurfaceDestroyed('surface-a');
+  assert.equal(host.get(), 'surface-b', 'a late destroy must not clear its replacement');
+  controller.onSurfaceDestroyed('surface-b');
+  assert.equal(host.ready(), false);
+  const cancelled = host.request();
+  host.resetRequest();
+  assert.equal(await cancelled, '');
+  assert.equal(requested, false);
+  const expired = host.request();
+  timeout();
+  assert.equal(await expired, '');
+  assert.equal(requested, false);
+
   const { PlaybackProgress: p } = compile(read('utils/PlaybackProgress'));
   const entry = (key, position, completed = false) => ({ key, position, completed, duration: 90 });
   const rows = [
@@ -89,6 +117,8 @@ async function main() {
   globals.clearTimeout = clearTimeout;
   globals.Curve = { EaseInOut: 'EaseInOut' };
   const homeSource = read('components/MinimalHome');
+  assert.match(homeSource, /if \(this\.editing \|\| this\.panelsChanging\) \{\s*Scroll\(\) \{/,
+    'the search subtree must leave the component tree after the latest fade-out');
   assert.match(homeSource, /TextInput\(\{ text: this\.query/);
   assert.match(homeSource, /\.onEditChange\(\(editing: boolean\) => this\.editSearch\(editing\)\)/);
   assert.match(homeSource, /NativeGlassInput\([\s\S]*?TextInput\(\{ text: this\.query/, 'use the shared input surface');

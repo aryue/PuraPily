@@ -202,7 +202,8 @@ export class PlaybackListPrefetch {
         // 池实例要按「用户会看到的位置」准备首帧：只传续播点才能在 prepare 之前
         // setPlaybackRange，避免接管后再 seek（seekDone 实测要 ~900ms 才回来）。
         const resumeMs: number = Math.round(resumeSec * 1000);
-        IjkWarmPool.get().warm(item.cid, source, resumeMs, scene).catch(() => {});
+        IjkWarmPool.get().warm(item.cid, source, resumeMs, scene, String(item.cid),
+          () => this.enabled() && this.warmScene() === scene && this.instanceAttempted.has(key)).catch(() => {});
       }
     }
     this.prefixAttempted.forEach((key: string) => {

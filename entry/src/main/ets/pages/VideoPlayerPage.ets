@@ -6948,7 +6948,6 @@ export struct VideoPlayerPage {
   }
 
   private async loadC(aid: number): Promise<void> {
-    if (this.minimalMode && this.at !== 1 && !this.referenceFeedComments && !this.commentRootId_) return;
     const generation = this.referenceSwitchGeneration;
     const cursor = this.commentCursor;
     const sort = this.commentSort;
@@ -13204,9 +13203,6 @@ export struct VideoPlayerPage {
     this.referenceFeedCommentAnimating = true;
     // 关闭收尾前保持评论树，避免面板尚未离屏就切回简介。
     this.referenceFeedComments = true;
-    if (this.minimalMode && open && this.vd?.aid && this.commentDataSource.totalCount() === 0) {
-      this.loadC(this.vd.aid);
-    }
     this.cv = false;
     const finish = (): void => {
       if (this.referenceFeedCommentGen !== gen) return;
@@ -15218,7 +15214,8 @@ export struct VideoPlayerPage {
             })
             .onChange((index: number) => {
               this.at = index;
-              if (index === 1 && this.vd?.aid && !this.ldc && this.commentDataSource.totalCount() === 0) {
+              if (index === 1 && this.vd?.aid && !this.ldc && this.commentDataSource.totalCount() === 0 &&
+                (this.hm || this.pendingCommentAid === this.vd.aid)) {
                 this.pendingCommentAid = 0;
                 this.loadC(this.vd.aid);
               }

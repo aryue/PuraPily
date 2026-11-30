@@ -234,22 +234,23 @@ export struct MinimalHome {
           .alignRules({ middle: { anchor: '__container__', align: HorizontalAlign.Center },
             center: { anchor: '__container__', align: VerticalAlign.Center } })
         // The panel starts below the same input. Its contents never move the touch target.
-        Scroll() {
-          Column() {
-            if (!this.query.trim()) {
-              SearchHistoryPanel({ words: $history, dark: this.dark, onSelect: word => this.submit(word) })
-            } else if (this.suggestions.length > 0) {
-              SearchSuggestions({ words: this.suggestions, onSelect: word => this.submit(word) })
-            }
-          }.width('100%')
-        }.width('100%').align(Alignment.Top).scrollBar(BarState.Off)
-          .margin({ top: SEARCH_BAR_HEIGHT + CONTENT_GAP })
-          .alignRules({ top: { anchor: 'minimal-home-content', align: VerticalAlign.Top },
-            bottom: { anchor: '__container__', align: VerticalAlign.Bottom } })
-          .opacity(this.editing ? 1 : 0)
-          .visibility(this.editing || this.panelsChanging ? Visibility.Visible : Visibility.Hidden)
-          .hitTestBehavior(this.editing ? HitTestMode.Default : HitTestMode.BLOCK_DESCENDANTS)
-          .accessibilityLevel(this.editing ? 'auto' : 'no-hide-descendants')
+        if (this.editing || this.panelsChanging) {
+          Scroll() {
+            Column() {
+              if (!this.query.trim()) {
+                SearchHistoryPanel({ words: $history, dark: this.dark, onSelect: word => this.submit(word) })
+              } else if (this.suggestions.length > 0) {
+                SearchSuggestions({ words: this.suggestions, onSelect: word => this.submit(word) })
+              }
+            }.width('100%')
+          }.id('minimal-home-search-panel').width('100%').align(Alignment.Top).scrollBar(BarState.Off)
+            .margin({ top: SEARCH_BAR_HEIGHT + CONTENT_GAP })
+            .alignRules({ top: { anchor: 'minimal-home-content', align: VerticalAlign.Top },
+              bottom: { anchor: '__container__', align: VerticalAlign.Bottom } })
+            .opacity(this.editing ? 1 : 0)
+            .hitTestBehavior(this.editing ? HitTestMode.Default : HitTestMode.BLOCK_DESCENDANTS)
+            .accessibilityLevel(this.editing ? 'auto' : 'no-hide-descendants')
+        }
       }.width('100%').height(this.keyboardTop > 0 ? Math.min(this.keyboardTop, this.viewportHeight) :
         (this.viewportHeight > 0 ? this.viewportHeight : '100%'))
         .constraintSize({ maxWidth: 760 })

@@ -4,6 +4,7 @@ import { BusinessError } from '@kit.BasicServicesKit';
 import { getVideoDetail, getVideoPlayUrl, PlayUrlResult, VideoDetail } from '../api/BilibiliApi';
 import { DashPlayerBridge } from '../services/DashPlayerBridge';
 import { WarmSurfaceHost } from '../services/WarmSurfaceHost';
+import { NavPageHost } from '../services/AppNavigation';
 import { PlayerSurface, PlayerSurfaceAuxHost, PlayerSurfaceHost, PlayerSurfaceNode } from '../services/PlayerSurfaceNode';
 import PiPWindow from '@ohos.PiPWindow';
 
@@ -34,21 +35,48 @@ export struct SurfaceRebindLab {
   private origin: number = 0;
   private playerA: media.AVPlayer | null = null;
   private bridge: DashPlayerBridge | null = null;
+  private comparisonRevision: number = 0;
+  private visible: boolean = true;
   private nodeSurface: PlayerSurface = new PlayerSurface();
   private nodeHost: PlayerSurfaceHost = new PlayerSurfaceHost(this.nodeSurface);
   private auxiliaryHost: PlayerSurfaceAuxHost = new PlayerSurfaceAuxHost();
   private nodePip: PiPWindow.PiPController | null = null;
   private nodePipActive: boolean = false;
   private nodeAv: media.AVPlayer | null = null;
+  private nodeBridge: DashPlayerBridge | null = null;
+  navHost?: NavPageHost;
   navParams: Record<string, string> | null = null;
 
   aboutToAppear(): void {
+    this.navHost?.attach(() => { this.visible = true; this.maybeRun(); }, () => {
+      this.visible = false;
+      this.stopComparison();
+    }, null);
     PlayerSurfaceNode.setActive(this.nodeSurface);
     const params = this.navParams;
     const passed: string = params !== null && params !== undefined ? (params['bvid'] as string) : '';
     // 默认用模拟器/真机都验证过能播的一次推荐流条目（数字 aid 也可被 getVideoDetail 归一）。
     this.bvid = passed !== undefined && passed !== null && passed.length > 0 ? passed : '117444957970302';
     this.note(`bvid=${this.bvid}`);
+  }
+
+  aboutToDisappear(): void {
+    this.visible = false;
+    this.navHost?.detach();
+    this.stopComparison();
+    this.nodeAv?.release().catch(() => {});
+    this.nodeAv = null;
+    this.nodeBridge?.stopIfRunning().catch(() => {});
+    this.nodeBridge = null;
+  }
+
+  private stopComparison(): void {
+    this.comparisonRevision++;
+    this.playerA?.release().catch(() => {});
+    this.playerA = null;
+    this.bridge?.stopIfRunning().catch(() => {});
+    this.bridge = null;
+    this.running = false;
   }
 
   private note(text: string): void {
@@ -92,19 +120,24 @@ export struct SurfaceRebindLab {
     });
   }
 
-  private async source(): Promise<string> {
+  private async source(bridge: DashPlayerBridge, current: () => boolean): Promise<string> {
     const detail: VideoDetail | null = await getVideoDetail(this.bvid);
+    if (!current()) return '';
     const cid: number = detail?.cid || detail?.pages?.[0]?.cid || 0;
     this.note(`detail cid=${cid} bv=${detail?.bvid || '-'}`);
     if (cid <= 0) return '';
     const result: PlayUrlResult = await getVideoPlayUrl(detail?.bvid || this.bvid, cid,
       AppStorage.get<number>('defaultVideoQn') ?? 116);
+    if (!current()) return '';
     this.note(`playurl qn=${result.actualQn} dash=${result.dash !== undefined && result.dash !== null}`);
     const referer: string = result.mediaReferer ?? 'https://www.bilibili.com/';
     const agent: string = result.mediaUserAgent || UA;
     if (result.dash !== undefined && result.dash !== null && result.audioUrl) {
-      this.bridge = new DashPlayerBridge(null);
-      const url: string | null = await this.bridge.buildAndStart(result.dash, referer, agent, '', 0);
+      const url: string | null = await bridge.buildAndStart(result.dash, referer, agent, '', 0);
+      if (!current()) {
+        await bridge.stopIfRunning();
+        return '';
+      }
       this.note(`bridge ${url !== null ? 'ok' : 'fail'}`);
       if (url !== null) return url;
     }
@@ -112,18 +145,23 @@ export struct SurfaceRebindLab {
   }
 
   private async run(): Promise<void> {
-    if (this.running) return;
+    if (this.running || !this.visible) return;
     if (!this.warmSurface || !this.mainSurface) {
       this.phase = '等 surface';
       return;
     }
     this.running = true;
+    const revision = ++this.comparisonRevision;
+    const current = (): boolean => revision === this.comparisonRevision;
+    const bridge = new DashPlayerBridge(null);
+    this.bridge = bridge;
     this.lines = [];
     this.origin = Date.now();
     this.phase = '取流';
     this.note(`start warm=${this.warmSurface.slice(-6)} main=${this.mainSurface.slice(-6)}`);
     try {
-      const url: string = await this.source();
+      const url: string = await this.source(bridge, current);
+      if (!current()) return;
       if (url.length === 0) {
         this.note('abort: no url');
         this.running = false;
@@ -136,13 +174,16 @@ export struct SurfaceRebindLab {
       // ---- A: 隐藏 surface 上 prepare，然后改绑 ----
       this.phase = 'A: prepare(隐藏 surface)';
       const a: media.AVPlayer = await media.createAVPlayer();
+      if (!current()) { await a.release(); return; }
       this.playerA = a;
       let preparedAt: number = 0;
       a.on('stateChange', async (state: string) => {
+        if (!current()) return;
         this.note(`A: state=${state}`);
         if (state === 'initialized') {
           try {
-            const hostSurface: string = WarmSurfaceHost.get();
+            const hostSurface: string = WarmSurfaceHost.get() || await WarmSurfaceHost.request();
+            if (!current()) return;
             const target: string = hostSurface.length > 0 ? hostSurface : this.warmSurface;
             this.note(`A: bind ${hostSurface.length > 0 ? 'HOST' : 'page'} ${target.slice(-6)} age=${WarmSurfaceHost.ageMs()}ms`);
             a.surfaceId = target;
@@ -167,6 +208,7 @@ export struct SurfaceRebindLab {
       this.note(`A: after setMediaSource state=${a.state}`);
       for (let i = 0; i < 10; i++) {
         await new Promise<void>((resolve: () => void) => setTimeout(() => resolve(), 400));
+        if (!current()) return;
         this.note(`A: poll ${i} state=${a.state} surf=${(a.surfaceId || '').slice(-6)}`);
         if (a.state === 'prepared' || a.state === 'error') {
           break;
@@ -176,11 +218,9 @@ export struct SurfaceRebindLab {
       if (!okPrepared) {
         okPrepared = await this.waitState(a, 'prepared', 6000);
       }
+      if (!current()) return;
       this.note(`A: prepared ok=${okPrepared}`);
       if (!okPrepared) {
-        a.release();
-        this.playerA = null;
-        this.running = false;
         this.phase = 'A 失败';
         return;
       }
@@ -193,6 +233,7 @@ export struct SurfaceRebindLab {
         this.note(`A: re-prepare throw ${(e as BusinessError).message}`);
       }
       await new Promise<void>((resolve: () => void) => setTimeout(() => resolve(), 400));
+      if (!current()) return;
       this.note(`A: after re-prepare state=${a.state}`);
 
       const rebindAt: number = Date.now();
@@ -205,11 +246,13 @@ export struct SurfaceRebindLab {
       this.note(`A: rebind ${rebindError.length > 0 ? 'throw ' + rebindError : 'ok'} ${Date.now() - rebindAt}ms`);
       const framePromise: Promise<number> = this.waitFrame(a, 8000);
       try {
+        a.setVolume(0);
         await a.play();
       } catch (e) {
         this.note(`A: play throw ${(e as BusinessError).message}`);
       }
       const frameAt: number = await framePromise;
+      if (!current()) return;
       if (frameAt > 0) {
         this.note(`A: frame after rebind ${frameAt - rebindAt}ms; prepare→frame ${frameAt - preparedAt}ms`);
       } else {
@@ -219,17 +262,22 @@ export struct SurfaceRebindLab {
 
       // ---- B: 对照，直接建在可见 surface ----
       await new Promise<void>((resolve: () => void) => setTimeout(() => resolve(), 6000));
+      if (!current()) return;
       try {
         await a.stop();
       } catch (e) { }
-      a.release();
+      if (!current()) return;
       this.playerA = null;
+      await a.release();
+      if (!current()) return;
 
       this.phase = 'B: 直接建在可见 surface';
       const b: media.AVPlayer = await media.createAVPlayer();
+      if (!current()) { await b.release(); return; }
       this.playerA = b;
       let bPreparedAt: number = 0;
       b.on('stateChange', async (state: string) => {
+        if (!current()) return;
         this.note(`B: state=${state}`);
         if (state === 'initialized') {
           try {
@@ -252,25 +300,30 @@ export struct SurfaceRebindLab {
       let bOk: boolean = b.state === 'prepared';
       for (let i = 0; i < 20 && !bOk; i++) {
         await new Promise<void>((resolve: () => void) => setTimeout(() => resolve(), 200));
+        if (!current()) return;
         this.note(`B: poll ${i} state=${b.state}`);
         bOk = b.state === 'prepared';
       }
       if (!bOk) {
         bOk = await this.waitState(b, 'prepared', 4000);
       }
+      if (!current()) return;
       this.note(`B: prepared ok=${bOk}`);
       if (bOk) {
         const playback: Promise<number> = this.waitFrame(b, 8000);
+        b.setVolume(0);
         await b.play();
         const bFrame: number = await playback;
+        if (!current()) return;
         this.note(`B: prepare→frame ${bFrame > 0 ? bFrame - bPreparedAt : -1}ms`);
         this.phase = `B 完成 prepare→frame ${bFrame > 0 ? bFrame - bPreparedAt : -1}ms`;
       }
     } catch (e) {
+      if (!current()) return;
       this.note(`error ${(e as BusinessError).message}`);
       this.phase = '异常';
     } finally {
-      this.running = false;
+      if (current()) this.stopComparison();
     }
   }
 
@@ -330,9 +383,7 @@ export struct SurfaceRebindLab {
       Row({ space: 10 }) {
         Button('重跑').onClick(() => { this.run(); })
         Button('停止').onClick(() => {
-          const p = this.playerA;
-          this.playerA = null;
-          if (p !== null) { p.release(); }
+          this.stopComparison();
           this.phase = '已停止';
         })
       }.width('100%')
@@ -352,7 +403,7 @@ export struct SurfaceRebindLab {
   }
 
   private maybeRun(): void {
-    if (this.warmReady && this.mainReady && !this.autoStarted) {
+    if (this.visible && this.warmReady && this.mainReady && !this.autoStarted) {
       this.autoStarted = true;
       this.run();
     }
@@ -445,13 +496,19 @@ export struct SurfaceRebindLab {
     const ui = this.getUIContext();
     PlayerSurfaceNode.ensure(ui, 360, 220);
     if (this.nodeAv) { this.note('playOnNode: already playing'); return; }
-    const url: string = await this.source();
+    const bridge = this.nodeBridge ?? new DashPlayerBridge(null);
+    this.nodeBridge = bridge;
+    const current = (): boolean => this.nodeBridge === bridge;
+    const url: string = await this.source(bridge, current);
+    if (!current()) return;
     if (url.length === 0) { this.note('playOnNode: no url'); return; }
     const headers: Record<string, string> = { 'User-Agent': UA, 'Referer': 'https://www.bilibili.com/' };
     const src: media.MediaSource = media.createMediaSourceWithUrl(url, headers);
     const av: media.AVPlayer = await media.createAVPlayer();
+    if (!current()) { await av.release(); return; }
     this.nodeAv = av;
     av.on('stateChange', async (state: string) => {
+      if (!current()) return;
       this.note(`nodeAv state=${state}`);
       if (state === 'initialized') {
         av.surfaceId = PlayerSurfaceNode.controller.getXComponentSurfaceId();

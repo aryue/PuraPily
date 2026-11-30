@@ -38,12 +38,18 @@ function load(file, imports) {
   return context.exports;
 }
 
+let hostId = 'warm-surface';
+let completeMount;
+const host = {
+  ready: () => !!hostId, get: () => hostId,
+  request: () => new Promise(resolve => { completeMount = resolve; })
+};
 const { IjkWarmPool } = load('services/IjkWarmPool', {
   '@kit.MediaKit': { media: { VideoScaleType: { VIDEO_SCALE_TYPE_FIT: 0 } } },
   '@kit.PerformanceAnalysisKit': { hilog: { info() {} } },
   '../api/BilibiliApi': {},
   './FeedPlaybackSession': { FeedPlaybackSession: FakeSession },
-  './WarmSurfaceHost': { WarmSurfaceHost: { ready: () => true, get: () => 'warm-surface' } },
+  './WarmSurfaceHost': { WarmSurfaceHost: host },
   './PlaybackFactory': { ijkPlaybackRequested: () => true },
   '../utils/NetworkGate': { NetworkGate: { isMetered: () => false } }
 });
@@ -132,6 +138,22 @@ async function main() {
   assert.equal(recordedDelays.at(-1), 10000, 'a ready homepage decoder has a short idle retention window');
   pool.activateHomeScene('');
   assert.equal(pool.take(23, 112), null, 'a channel without prewarming releases the old home instance');
+  hostId = '';
+  let wanted = true;
+  const deferred = pool.warm(24, source, 0, 'feed', '24', () => wanted);
+  const beforeMount = sessions.length;
+  wanted = false;
+  hostId = 'new-surface';
+  completeMount(hostId);
+  await deferred;
+  assert.equal(sessions.length, beforeMount, 'leaving the queue during the first mount must not start a decoder');
+  hostId = '';
+  const next = pool.warm(25, source, 0, 'feed');
+  assert.equal(sessions.length, beforeMount);
+  hostId = 'next-surface';
+  completeMount(hostId);
+  await next;
+  assert.equal(pool.take(25, 112).surfaceId, hostId, 'first demand binds to the newly created surface');
   console.log('Warm pool resume-position handoff passed');
 }
 
@@ -152,7 +174,7 @@ storage.playbackProgressV1 = '[]';
 const prefetch = fs.readFileSync(ROOT + 'services/PlaybackListPrefetch.ets', 'utf8');
 assert.match(prefetch, /Math\.round\(resumeSec \* 1000\)/,
   'list prefetch computes the resume position in milliseconds');
-assert.match(prefetch, /\.warm\(item\.cid, source, resumeMs, scene\)/,
+assert.match(prefetch, /\.warm\(item\.cid, source, resumeMs, scene,/,
   'list prefetch forwards the resume position into the instance pool');
 assert.match(prefetch, /PlaybackProgress\.prewarmPosition\(item\.id, item\.cid \|\| 0,/,
   'list prefetch falls back to cid when the exact progress key misses');

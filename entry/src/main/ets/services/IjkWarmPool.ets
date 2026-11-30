@@ -143,7 +143,7 @@ export class IjkWarmPool {
     // 默认开启（IJK 内核 + 宿主 surface + 非计费网络三个条件同时满足才真预热）；
     // --ps ijkWarm off 可一键关闭做 A/B。
     if (AppStorage.get<boolean>('ijkWarmPool') === false) return false;
-    if (!ijkPlaybackRequested() || !WarmSurfaceHost.ready()) return false;
+    if (!ijkPlaybackRequested()) return false;
     // 蜂窝网络不预热：一条预热要真下载首段，不能悄悄吃流量。
     return !NetworkGate.isMetered();
   }
@@ -164,7 +164,7 @@ export class IjkWarmPool {
    * 已在槽内或正在构建的 cid 会被忽略。
    */
   async warm(cid: number, result: PlayUrlResult, resumeMs: number = 0, scene: string = 'home',
-    videoId: string = String(cid)): Promise<void> {
+    videoId: string = String(cid), stillWanted: () => boolean = () => true): Promise<void> {
     if (cid <= 0) {
       log('skip cid=0');
       return;
@@ -172,6 +172,10 @@ export class IjkWarmPool {
     if (!this.enabled()) {
       log(`skip disabled ijk=${ijkPlaybackRequested() ? 1 : 0} off=${AppStorage.get<boolean>('ijkWarmPool') === false ? 1 : 0} host=${WarmSurfaceHost.ready() ? 1 : 0} metered=${NetworkGate.isMetered() ? 1 : 0}`);
       return;
+    }
+    if (!WarmSurfaceHost.ready()) {
+      const id = await WarmSurfaceHost.request();
+      if (!id || id !== WarmSurfaceHost.get() || !stillWanted() || !this.enabled()) return;
     }
     for (const s of this.slots) {
       if (s.cid === cid || s.building === cid) return;

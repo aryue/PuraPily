@@ -1,5 +1,4 @@
 import { HeaderGlassControl } from '../components/HeaderGlassControl';
-import { GlassMaterial } from '../utils/GlassMaterial';
 import { pageBackgroundColor } from '../utils/SurfaceColors';
 import { PageWallpaper } from '../components/PageWallpaper';
 import { NativeHeaderGlass } from '../components/NativeHeaderGlass';
@@ -9,9 +8,6 @@ import { NavRouteShell } from '../components/NavRouteShell';
 import { HOME_SEARCH_ROW_HEIGHT, HOME_CHANNEL_ROW_HEIGHT } from '../utils/HomeHeaderLayout';
 import { common } from '@kit.AbilityKit';
 import { window, uiMaterial } from '@kit.ArkUI';
-import { hdsMaterial } from '@kit.UIDesignKit';
-import deviceInfo from '@ohos.deviceInfo';
-import { drawing } from '@kit.ArkGraphics2D';
 import { preferences } from '@kit.ArkData';
 import { HomeChannelContainer, CHANNEL_TABS, ChannelTabDef, channelPagerIndex } from '../components/HomeChannelContainer';
 import { FloatingBottomBar } from '../components/FloatingBottomBar';
@@ -20,9 +16,9 @@ import { DynamicsPage } from './DynamicsPage';
 import { ProfilePage } from './ProfilePage';
 import { initializeReferenceAppearance } from '../utils/ReferenceAppearance';
 import { StatusBarUtils } from '../utils/StatusBarUtils';
-import { logError } from '../utils/Logger';
+import { logError, logInfo } from '../utils/Logger';
 import { tabIndicatorCenter } from '../utils/TabIndicatorGeometry';
-import { WarmSurfaceHost } from '../services/WarmSurfaceHost';
+import { WarmSurfaceController, WarmSurfaceHost } from '../services/WarmSurfaceHost';
 import { ImGrpcService } from '../services/ImGrpcService';
 import { IjkWarmPool } from '../services/IjkWarmPool';
 import { FloatingPiP } from '../services/FloatingPiP';
@@ -44,7 +40,8 @@ struct Index {
   private homeSurfaceActive: boolean = true;
   private homeSurfaceInitialized: boolean = false;
   private mainWindow: window.Window | null = null;
-  private warmHostCtl: XComponentController = new XComponentController();
+  private warmHostCtl: WarmSurfaceController = new WarmSurfaceController();
+  @StorageProp('warmSurfaceRequested') private warmSurfaceRequested: boolean = false;
   private playerSurfaceGlobalHost: PlayerSurfaceGlobalHost = new PlayerSurfaceGlobalHost();
   // 全局 Surface 宿主在窗口里的位置/尺寸（vp，窗口坐标）。平时 -3000 离屏隐藏；
   // 进入小窗时由播放页按视频矩形赋值，让系统据此算出小窗的放大起点。
@@ -63,13 +60,6 @@ struct Index {
   private messagePollTimer: number = -1;
   private messagePollGeneration: number = 0;
   private messagePollInFlight: boolean = false;
-  private darkHeaderMaterial: uiMaterial.Material | undefined = undefined;
-  private lightHeaderMaterial: uiMaterial.Material | undefined = undefined;
-  private darkMenuFilter: drawing.ColorFilter = drawing.ColorFilter.createBlendModeColorFilter(
-    { alpha: 255, red: 216, green: 220, blue: 225 }, drawing.BlendMode.SRC_IN);
-  private lightMenuFilter: drawing.ColorFilter = drawing.ColorFilter.createBlendModeColorFilter(
-    { alpha: 255, red: 69, green: 74, blue: 80 }, drawing.BlendMode.SRC_IN);
-  @State immersiveHeader: boolean = false;
   @State ready: boolean = false;
   @StorageLink('continuationMainTab') @Watch('updateHomeActivity') activeTab: number = 0;
   @StorageLink('navStackDepth') @Watch('onNavDepthChanged') navStackDepth: number = 0;
@@ -113,7 +103,6 @@ struct Index {
     }
     try {
       await initializeReferenceAppearance(context);
-      this.initializeHeaderMaterial();
       const pref = await preferences.getPreferences(context, 'my_app_settings');
       const cookie = AppStorage.get<string>('biliCookie') ?? '';
       const cachedFace = await pref.get('userProfileFace', '') as string;
@@ -143,29 +132,12 @@ struct Index {
       logError('[Index] initialize failed', error);
     }
     this.ready = true;
-  }
-
-  private initializeHeaderMaterial(): void {
-    try {
-      this.immersiveHeader = deviceInfo.apiAvailable('26.0.0') && hdsMaterial.getSystemMaterialTypes().length > 0;
-      if (this.immersiveHeader) {
-        this.darkHeaderMaterial = GlassMaterial.createWithStyle({
-          style: uiMaterial.ImmersiveStyle.THIN, interactive: true,
-          light: { color: undefined }, tint: '#18000000', shadow: false
-        });
-        this.lightHeaderMaterial = GlassMaterial.createWithStyle({
-          style: uiMaterial.ImmersiveStyle.THIN, interactive: true,
-          light: { color: undefined }, tint: '#18FFFFFF', shadow: false
-        });
-      }
-    } catch (error) {
-      this.immersiveHeader = false;
-      logError('[Index] header material unavailable', error);
-    }
+    this.updateHomeActivity();
   }
 
   aboutToDisappear(): void {
     this.pageVisible = false;
+    WarmSurfaceHost.resetRequest();
     this.stopMessagePolling();
     if (this.mainWindow && this.sizeListener) {
       this.mainWindow.off('windowSizeChange', this.sizeListener);
@@ -193,7 +165,8 @@ struct Index {
   private updateHomeActivity(): void {
     AppStorage.setOrCreate('homeNavCovered', this.navStackDepth > 0);
     const surfaceActive = this.pageVisible && this.activeTab === 0 && this.navStackDepth === 0;
-    AppStorage.setOrCreate('homeFeedActive', surfaceActive && !this.minimalMode);
+    AppStorage.setOrCreate('homeFeedActive', this.ready && surfaceActive && !this.minimalMode);
+    if (this.minimalMode && this.activeTab === 0 && this.navStackDepth === 0) WarmSurfaceHost.resetRequest();
     if (this.homeSurfaceInitialized && surfaceActive && !this.homeSurfaceActive) {
       this.bumpHomeEntranceSettle();
     }
@@ -213,7 +186,7 @@ struct Index {
   }
 
   private updateMessagePolling(): void {
-    if (this.minimalMode || !this.pageVisible || this.activeTab !== 0 || this.navStackDepth !== 0 || this.appInBackground ||
+    if (!this.ready || this.minimalMode || !this.pageVisible || this.activeTab !== 0 || this.navStackDepth !== 0 || this.appInBackground ||
       !this.messageCookie.includes('SESSDATA=')) {
       this.stopMessagePolling();
       return;
@@ -237,6 +210,7 @@ struct Index {
     const generation = this.messagePollGeneration;
     const cookie = this.messageCookie;
     try {
+      logInfo('[Index] refresh home unread counts');
       const results = await Promise.allSettled([
         ImGrpcService.fetchPrivateUnread(), ImGrpcService.fetchTotalUnread()
       ]);
@@ -519,14 +493,15 @@ struct Index {
   build() {
     Stack() {
       PageWallpaper()
-      // 全局预热 surface 宿主：1x1 隐藏，随首页常驻；只给预热播放器做 prepare 的落点。
-      XComponent({ id: 'warm_host_xc', type: XComponentType.SURFACE, controller: this.warmHostCtl })
-        .onLoad(() => { WarmSurfaceHost.set(this.warmHostCtl.getXComponentSurfaceId()); })
-        .width(2)
-        .height(2)
-        .opacity(0.01)
-        .hitTestBehavior(HitTestMode.None)
-        .position({ x: 0, y: 0 })
+      // 普通首页提前给卡片预热准备宿主；极简模式在其他页面有预热请求时才创建。
+      if (this.ready && (!this.minimalMode || (this.warmSurfaceRequested &&
+        (this.activeTab !== 0 || this.navStackDepth > 0)))) {
+        XComponent({ id: 'warm_host_xc', type: XComponentType.SURFACE, controller: this.warmHostCtl })
+          .id('warm-host-surface')
+          .width(2).height(2).opacity(0.01)
+          .hitTestBehavior(HitTestMode.None)
+          .position({ x: 0, y: 0 })
+      }
       // 全局常驻 Surface 宿主：播放页 pop 后（PiP 小窗 / 卡片返回）仍持有同一个
       // XComponent Surface，避免改绑造成的黑帧/快照遮罩。离屏摆放，不参与命中。
       NodeContainer(this.playerSurfaceGlobalHost)
