@@ -1,4 +1,5 @@
 import { FirstScreenDataSource } from '../model/FirstScreenDataSource';
+import { dynamicPublicationText, openDynamicAuthor } from '../utils/DynamicPublication';
 import { FollowGlassButton } from '../components/FollowGlassButton';
 import { HeaderGlassControl } from '../components/HeaderGlassControl';
 import { NativeGlassInput } from '../components/NativeGlassInput';
@@ -97,18 +98,6 @@ function fmtDuration(sec: number): string {
     return `${h}:${String(m % 60).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
   }
   return `${m}:${String(s).padStart(2, '0')}`;
-}
-
-/** 格式化发布时间戳 → 相对时间 */
-function fmtPubdate(ts: number): string {
-  const t: number = ts || 0;
-  const now = Math.floor(Date.now() / 1000);
-  const diff = now - t;
-  if (diff < 3600) return `${Math.floor(diff / 60)}分钟前`;
-  if (diff < 86400) return `${Math.floor(diff / 3600)}小时前`;
-  if (diff < 2592000) return `${Math.floor(diff / 86400)}天前`;
-  if (diff < 31536000) return `${Math.floor(diff / 2592000)}个月前`;
-  return `${Math.floor(diff / 31536000)}年前`;
 }
 
 @Component({ freezeWhenInactive: true })
@@ -1763,11 +1752,11 @@ export struct UpSpacePage {
       Column() {
         Row({ space: 8 }) {
           Image(item.authorFace).width(40).height(40).borderRadius(20).objectFit(ImageFit.Cover)
-            .onClick(() => this.openUpSpace(item))
+            .onClick(() => openDynamicAuthor(item))
           Column({ space: 5 }) {
             Text(item.authorName || this.upName).fontSize(14).fontColor(this.ink()).maxLines(1)
-              .onClick(() => this.openUpSpace(item))
-            Text(`${this.spaceDate(item.pubTs)}${item.video ? ' · 投稿了视频' : ''}`)
+              .onClick(() => openDynamicAuthor(item))
+            Text(dynamicPublicationText(item))
               .fontSize(11).fontColor(this.muted())
           }.alignItems(HorizontalAlign.Start).layoutWeight(1)
           Image($r('app.media.comment_more')).width(18).height(24).fillColor(this.muted())
@@ -2087,7 +2076,7 @@ export struct UpSpacePage {
    *    （内部各分支既没挂 onTapSelf，也没有跳转方法），用户报"有些卡片点击后打不开"就包括这里。
    */
   private openDynDetail(item: SpaceDynamicItem): void {
-    if (item.type === DYN_TYPE_AV && item.video) {
+    if ((item.type === DYN_TYPE_AV || item.type === 'DYNAMIC_TYPE_UGC_SEASON') && item.video) {
       this.playDynVideo(item.video);
       return;
     }
@@ -2099,19 +2088,6 @@ export struct UpSpacePage {
       url: 'pages/DynamicDetailPage',
       params: { dynIdStr: item.idStr, preload: item }
     }).catch(() => {});
-  }
-
-  /** 点击作者行 → 打开该作者的空间 */
-  private openUpSpace(item: SpaceDynamicItem): void {
-    if (!item.authorName) return;
-    AppNavigation.pushUrl({
-      url: 'pages/UpSpacePage',
-      params: {
-        mid: item.authorMid,
-        upName: item.authorName,
-        upFace: item.authorFace
-      }
-    });
   }
 
   // ── 图片网格辅助（与动态页同款）──

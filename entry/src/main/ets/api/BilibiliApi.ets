@@ -5450,6 +5450,7 @@ interface DynRawAuthor {
   name?: string;
   face?: string;
   pub_ts?: number;
+  pub_action?: string;
   /** ⭐ B 站新版发布时间（可能为秒级时间戳字符串，或"08-15"等相对文本；pub_ts=0 时兜底用） */
   pub_time?: string;
 }
@@ -5493,14 +5494,15 @@ export interface DynTextSegment {
 
 /** 动态-视频统计原始结构 */
 interface DynRawStat {
-  play?: number;
-  danmaku?: number;
+  play?: number | string;
+  danmaku?: number | string;
 }
 
-/** 动态-视频信息原始结构（MAJOR_TYPE_ARCHIVE） */
+/** 视频投稿与合集更新共用这些视频字段。合集通常只给 aid 和 jump_url。 */
 interface DynRawArchive {
-  aid?: number;
+  aid?: number | string;
   bvid?: string;
+  jump_url?: string;
   title?: string;
   cover?: string;
   desc?: string;
@@ -5532,6 +5534,7 @@ interface DynRawCommon {
 interface DynRawMajor {
   type?: string;
   archive?: DynRawArchive;
+  ugc_season?: DynRawArchive;
   draw?: DynRawDraw;
   common?: DynRawCommon;
   article?: DynRawArticle;
@@ -5670,6 +5673,7 @@ export interface SpaceDynamicItem {
   type: string;        // DYNAMIC_TYPE_AV / DRAW / FORWARD / WORD ...
   majorType: string;   // MAJOR_TYPE_ARCHIVE / DRAW / COMMON ...
   pubTs: number;
+  pubAction?: string;
   authorMid: number;
   authorName: string;
   authorFace: string;
@@ -5810,7 +5814,7 @@ function parseDynRelativeTime(pubTime: string): number {
     const m = parseInt(pubTime.substring(0, monthIdx), 10);
     const d = parseInt(pubTime.substring(monthIdx + 1, dayEndIdx), 10);
     if (!isNaN(m) && !isNaN(d) && m >= 1 && m <= 12 && d >= 1 && d <= 31) {
-      const ts = Date.UTC(new Date(now * 1000).getFullYear(), m - 1, d);
+      const ts = new Date(new Date(now * 1000).getFullYear(), m - 1, d).getTime();
       if (!isNaN(ts) && ts > 0) return Math.floor(ts / 1000);
     }
   }
@@ -5820,11 +5824,20 @@ function parseDynRelativeTime(pubTime: string): number {
     const m2 = parseInt(pubTime.substring(5, 7), 10);
     const d2 = parseInt(pubTime.substring(8, 10), 10);
     if (!isNaN(y) && !isNaN(m2) && !isNaN(d2) && m2 >= 1 && m2 <= 12 && d2 >= 1 && d2 <= 31) {
-      const ts2 = Date.UTC(y, m2 - 1, d2);
+      const ts2 = new Date(y, m2 - 1, d2).getTime();
       if (!isNaN(ts2) && ts2 > 0) return Math.floor(ts2 / 1000);
     }
   }
   return 0;
+}
+
+function dynVideoCount(value: number | string | undefined): number {
+  if (typeof value === 'number') return value;
+  const count = value?.match(/^(\d+(?:\.\d+)?)([千万亿]?)$/);
+  if (!count) return 0;
+  const unit = count[2];
+  const scale = unit === '亿' ? 100000000 : unit === '万' ? 10000 : unit === '千' ? 1000 : 1;
+  return Math.round(Number(count[1]) * scale);
 }
 
 /** 将单条原始动态转换为扁平渲染结构（不支持的类型返回 null） */
@@ -5838,19 +5851,22 @@ function parseSpaceDynItem(raw: DynRawItem): SpaceDynamicItem | null {
   const majorType = major?.type ?? '';
 
   let video: DynVideoInfo | null = null;
-  if (majorType === 'MAJOR_TYPE_ARCHIVE' && major?.archive) {
-    const a = major.archive;
-    const v: DynVideoInfo = {
-      aid: a.aid ?? 0,
-      bvid: a.bvid ?? '',
+  const a = majorType === 'MAJOR_TYPE_UGC_SEASON' ? major?.ugc_season :
+    majorType === 'MAJOR_TYPE_ARCHIVE' ? major?.archive : undefined;
+  if (a) {
+    const linkedId = a.jump_url?.match(/\/video\/(BV[0-9A-Za-z]+|av[1-9]\d*)(?:[/?#]|$)/)?.[1] ?? '';
+    const aid = Number(a.aid) || (linkedId.startsWith('av') ? Number(linkedId.substring(2)) : 0);
+    video = {
+      aid: aid,
+      // 播放页接受 BV 号及纯数字 aid，后者用 aid 查询视频详情。
+      bvid: a.bvid || (linkedId.startsWith('BV') ? linkedId : (aid > 0 ? String(aid) : '')),
       title: a.title ?? '',
       cover: a.cover ?? '',
       desc: a.desc ?? '',
       durationText: a.duration_text ?? '',
-      play: a.stat?.play ?? 0,
-      danmaku: a.stat?.danmaku ?? 0
+      play: dynVideoCount(a.stat?.play),
+      danmaku: dynVideoCount(a.stat?.danmaku)
     };
-    video = v;
   }
 
   const images: DynImageInfo[] = [];
@@ -5953,7 +5969,9 @@ function parseSpaceDynItem(raw: DynRawItem): SpaceDynamicItem | null {
       : (pubTimeTs > 0 ? pubTimeTs
       : (pubTimeRelativeTs > 0 ? pubTimeRelativeTs
       : (dynamic?.desc?.timestamp ?? 0))),
-    authorMid: author?.mid ?? 0,
+    pubAction: author?.pub_action,
+    // 合集作者栏展示合集本身，mid 是视频 aid，不能用于打开或关注 UP 主。
+    authorMid: raw.type === 'DYNAMIC_TYPE_UGC_SEASON' ? 0 : (author?.mid ?? 0),
     authorName: author?.name ?? '',
     authorFace: author?.face ?? '',
     text: itemText,

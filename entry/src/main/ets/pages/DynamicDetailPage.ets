@@ -28,7 +28,7 @@ import { CommentThreadPanel } from '../components/CommentThreadPanel';
 import { CommentInputBar, CommentImageDraft, CommentInputBarCtrl } from '../components/CommentInputBar';
 import { FullImagePreview } from '../components/FullImagePreview';
 import { fmtCount } from '../utils/NumberFormat';
-import { fmtRelativeTime } from '../utils/TimeFormat';
+import { dynamicPublicationText, openDynamicAuthor } from '../utils/DynamicPublication';
 import { resizeImageUrl } from '../utils/ImageUrl';
 import { themeHexAlpha } from '../utils/ThemeColor';
 import { secondaryTextColor, tertiaryTextColor } from '../utils/SurfaceColors';
@@ -1177,17 +1177,6 @@ export struct DynamicDetailPage {
     }
   }
 
-  // ────────────── 跳转 ──────────────
-
-  private openUpSpace(): void {
-    const it = this.item;
-    if (!it || !it.authorName) return;
-    AppNavigation.pushUrl({
-      url: 'pages/UpSpacePage',
-      params: { mid: it.authorMid, upName: it.authorName, upFace: it.authorFace }
-    }).catch(() => {});
-  }
-
   // ────────────── UI ──────────────
 
   private useSplitLayout(): boolean {
@@ -1225,14 +1214,14 @@ export struct DynamicDetailPage {
         .borderRadius(16)
         .objectFit(ImageFit.Cover)
         .backgroundColor('#E8E8E8')
-        .onClick(() => { this.openUpSpace(); })
+        .onClick(() => { openDynamicAuthor(it); })
       Column() {
         Text(it.authorName)
           .fontSize(13)
           .fontWeight(FontWeight.Medium)
           .fontColor(this.isDarkMode ? '#FFFFFF' : '#000000')
           .maxLines(1)
-        Text(fmtRelativeTime(it.pubTs))
+        Text(dynamicPublicationText(it))
           .fontSize(11)
           .fontColor(tertiaryTextColor(this.isDarkMode))
           .margin({ top: 2 })
@@ -1240,7 +1229,7 @@ export struct DynamicDetailPage {
       .alignItems(HorizontalAlign.Start)
       .layoutWeight(1)
       .margin({ left: 9 })
-      .onClick(() => { this.openUpSpace(); })
+      .onClick(() => { openDynamicAuthor(it); })
 
       if (it.authorMid > 0 && this.followLoaded) {
         FollowGlassButton({ followed: this.following, buttonWidth: 76, buttonHeight: 30, fontSize: 12,

@@ -22,7 +22,7 @@ import { DynamicTextContent } from '../components/DynamicTextContent';
 import { ObservableDynLike } from '../model/ObservableDynLike';
 import { fmtCount } from '../utils/NumberFormat';
 import { cardItemBg, cardItemBorder } from '../utils/CardStyle';
-import { fmtRelativeTime } from '../utils/TimeFormat';
+import { dynamicPublicationText, openDynamicAuthor } from '../utils/DynamicPublication';
 import { themeRgba } from '../utils/ThemeColor';
 import { tabIndicatorCenter } from '../utils/TabIndicatorGeometry';
 import { GenericDataSource } from '../model/GenericDataSource';
@@ -93,11 +93,6 @@ const DYN_FEED_CACHE_MAX = 8;
 /** 格式化计数：万单位（实现在 utils/NumberFormat.ets，点赞胶囊组件共用同一份） */
 function fmtN(n: number): string {
   return fmtCount(n);
-}
-
-/** 格式化发布时间戳 → 相对时间（实现在 utils/TimeFormat.ets，详情页共用同一份） */
-function fmtPubdate(ts: number): string {
-  return fmtRelativeTime(ts);
 }
 
 @Component({ freezeWhenInactive: true })
@@ -840,9 +835,9 @@ export struct DynamicsPage {
   }
 
   /** 视频投稿进入播放页；普通动态携带预加载内容进入动态详情。 */
-  private openDynDetail(item: SpaceDynamicItem): void {
-    if (item.type === 'DYNAMIC_TYPE_AV' && item.video) {
-      this.playDynVideo(item.video);
+  private openDynDetail(item: SpaceDynamicItem, openComments: boolean = false): void {
+    if ((item.type === 'DYNAMIC_TYPE_AV' || item.type === 'DYNAMIC_TYPE_UGC_SEASON') && item.video) {
+      this.playDynVideo(item.video, openComments);
       return;
     }
     if (!item.idStr) {
@@ -856,11 +851,7 @@ export struct DynamicsPage {
   }
 
   private openDynComments(item: SpaceDynamicItem): void {
-    if (item.type === 'DYNAMIC_TYPE_AV' && item.video) {
-      this.playDynVideo(item.video, true);
-      return;
-    }
-    this.openDynDetail(item);
+    this.openDynDetail(item, true);
   }
 
   private openDynForward(item: SpaceDynamicItem): void {
@@ -940,18 +931,6 @@ export struct DynamicsPage {
       return;
     }
     this.playDynVideo(item.orig?.video ?? null);
-  }
-
-  /** 打开 UP 主空间 */
-  private openUpSpace(item: SpaceDynamicItem): void {    if (!item.authorName) return;
-    AppNavigation.pushUrl({
-      url: 'pages/UpSpacePage',
-      params: {
-        mid: item.authorMid,
-        upName: item.authorName,
-        upFace: item.authorFace
-      }
-    });
   }
 
   /** 打开 UP 空间（面板头像） */
@@ -1375,14 +1354,14 @@ export struct DynamicsPage {
             .width(40).height(40).borderRadius(20)
             .objectFit(ImageFit.Cover)
             .backgroundColor(this.isDarkMode ? '#242628' : '#F1F2F3')
-            .onClick(() => this.openUpSpace(item))
+            .onClick(() => openDynamicAuthor(item))
             Column({ space: 4 }) {
               Text(item.authorName).fontSize(16).fontWeight(FontWeight.Medium)
               // ⭐ UP 名字颜色与正文一致（详情页 authorRow 同口径），不再用粉色高亮
               .fontColor(this.isDarkMode ? '#FFFFFF' : '#000000').maxLines(1)
               .textOverflow({ overflow: TextOverflow.Ellipsis })
-              .onClick(() => this.openUpSpace(item))
-              Text(`${fmtPubdate(item.pubTs)}${item.video ? ' · 投稿了视频' : ''}`)
+              .onClick(() => openDynamicAuthor(item))
+              Text(dynamicPublicationText(item))
               .fontSize(12).fontColor(secondaryTextColor(this.isDarkMode)).maxLines(1)
             }.layoutWeight(1).alignItems(HorizontalAlign.Start)
             if (this.isLargeScreen() && item.video) {

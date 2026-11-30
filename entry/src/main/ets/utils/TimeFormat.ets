@@ -4,9 +4,8 @@
  * ⭐ 统一实现：动态页/UP 空间页/动态详情页都要显示"x分钟前"，
  *    各写一份会出现同一时间戳在不同页面显示不一致。
  */
-export function fmtRelativeTime(ts: number): string {
+export function fmtRelativeTime(ts: number, now: number = Math.floor(Date.now() / 1000)): string {
   if (ts <= 0) return '';
-  const now = Math.floor(Date.now() / 1000);
   const diff = now - ts;
   if (diff < 60) return '刚刚';
   if (diff < 3600) return `${Math.floor(diff / 60)}分钟前`;
