@@ -1,6 +1,7 @@
 import { FollowGlassButton } from '../components/FollowGlassButton';
 import { GlassMaterial } from '../utils/GlassMaterial';
-import { HistoryDustChip } from '../components/HistoryDustChip';
+import { SearchSuggestions } from '../components/SearchSuggestions';
+import { SearchHistoryPanel } from '../components/SearchHistoryPanel';
 import { HeaderGlassControl } from '../components/HeaderGlassControl';
 import { HeaderBackButton } from '../components/HeaderBackButton';
 import { PageSurface } from '../components/PageSurface';
@@ -33,6 +34,8 @@ import { HdsMiniBarButton } from '../components/infra/HdsMiniBarButton';
 import { HdsTabs } from '@kit.UIDesignKit';
 import { StatusBarUtils } from '../utils/StatusBarUtils';
 import { HomeBarScrollTracker } from '../utils/HomeBarScrollTracker';
+import { BiliLinkParser } from '../utils/BiliLinkParser';
+import { readSearchHistory, rememberSearchWord } from '../utils/SearchHistory';
 
 // ── Tab 类型 ──
 const TAB_KEYS: string[] = ['video', 'media_bangumi', 'live_user', 'bili_user', 'media_ft', 'article'];
@@ -40,6 +43,8 @@ const RESULT_ORDER_KEYS: string[] = ['totalrank', 'pubdate', 'click', 'dm'];
 
 @Component({ freezeWhenInactive: true })
 export struct SearchPage {
+  @StorageProp('minimalMode') minimalMode: boolean = false;
+  private submitGeneration: number = 0;
   @StorageLink('pageWallpaperEnabled') pageWallpaperEnabled: boolean = false;
   @State searchText: string = '';
   @State isLoading: boolean = false;
@@ -48,9 +53,6 @@ export struct SearchPage {
   @State showSkeleton: boolean = false;
   @State showAllHistory: boolean = false;
   @State searchHistory: string[] = [];
-  @State dissolvingHistory: string[] = [];
-  private completedHistoryDust: string[] = [];
-  private visibleHistoryDust: string[] = [];
   // ⭐ 路由传入的待搜索关键词（搜索历史加载完成后执行，防止覆盖历史）
   private pendingKeyword_: string = '';
   // ⭐ 路由传入的待搜索 Tab（如 'all' 综合搜索）
@@ -213,7 +215,7 @@ export struct SearchPage {
 
   aboutToAppear() {
     if (this.navHost) {
-      this.navHost.attach((): void => {}, (): void => {}, (): boolean | void => this.onBackPress());
+      this.navHost.attach((): void => {}, (): void => { this.submitGeneration++; }, (): boolean | void => this.onBackPress());
     }
     this.saveAndSetStatusBarTransparent();
     this.initOrientationAndListen();
@@ -250,8 +252,10 @@ export struct SearchPage {
     const request = this.searchRequestVersion;
     this.isInitialLoading = false;
     // Remote suggestions must not delay local history or a keyword search.
-    this.loadHotSearch().catch((error: Error) => logWarn('热搜加载失败', error));
-    this.loadSearchDiscovery().catch((error: Error) => logWarn('搜索发现加载失败', error));
+    if (!this.minimalMode) {
+      this.loadHotSearch().catch((error: Error) => logWarn('热搜加载失败', error));
+      this.loadSearchDiscovery().catch((error: Error) => logWarn('搜索发现加载失败', error));
+    }
     this.loadSearchEditSettings().catch((error: Error) => logWarn('搜索设置加载失败', error));
     try { await this.loadSearchHistory(); } catch (error) { logWarn('搜索历史加载失败', error); }
     if (request !== this.searchRequestVersion) return;
@@ -389,10 +393,10 @@ export struct SearchPage {
   }
 
   aboutToDisappear() {
+    this.submitGeneration++;
     if (this.navHost) this.navHost.detach();
     this.searchRequestVersion++;
     this.sceneVersion++;
-    this.settleHistoryDisintegration();
     if (this.hideHistoryTimeout) {
       clearTimeout(this.hideHistoryTimeout);
       this.hideHistoryTimeout = 0;
@@ -465,24 +469,9 @@ export struct SearchPage {
     try {
       const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
       const pref = await preferences.getPreferences(context, 'my_app_settings');
-      const savedHistory = await pref.get('searchHistory', '[]') as string;
-      const historyArray: string[] = JSON.parse(savedHistory);
-      if (Array.isArray(historyArray)) {
-        this.searchHistory = historyArray;
-      }
+      this.searchHistory = readSearchHistory(pref);
     } catch (error) {
       logError('加载搜索历史失败:', error);
-    }
-  }
-
-  async saveSearchHistory() {
-    try {
-      const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
-      const pref = await preferences.getPreferences(context, 'my_app_settings');
-      await pref.put('searchHistory', JSON.stringify(this.searchHistory.filter(word => !this.dissolvingHistory.includes(word))));
-      await pref.flush();
-    } catch (error) {
-      logError('保存搜索历史失败:', error);
     }
   }
 
@@ -510,6 +499,32 @@ export struct SearchPage {
       await pref.flush();
     } catch (error) {
       logError('保存搜索编辑设置失败:', error);
+    }
+  }
+
+  private async submitSearch(): Promise<void> {
+    const generation = ++this.submitGeneration;
+    const keyword = this.searchText.trim();
+    const target = this.minimalMode ? BiliLinkParser.searchVideo(keyword) : null;
+    if (!target) {
+      await this.performSearch(true);
+      return;
+    }
+    this.showSuggestions = false;
+    this.suggestionWords = [];
+    this.suppressSuggestDebounce = false;
+    const current = (): boolean => generation === this.submitGeneration;
+    try {
+      const result = await BiliLinkParser.resolveShortLinks(target, current);
+      if (!current()) return;
+      if (result?.page !== 'pages/VideoPlayerPage') {
+        this.getUIContext().getPromptAction().showToast({ message: '未识别到视频链接' });
+        return;
+      }
+      this.addToSearchHistory(keyword);
+      await AppNavigation.pushUrl({ url: result.page, params: result.params });
+    } catch (_) {
+      if (current()) this.getUIContext().getPromptAction().showToast({ message: '打开视频链接失败，请重试' });
     }
   }
 
@@ -730,71 +745,14 @@ export struct SearchPage {
   }
 
   addToSearchHistory(keyword: string) {
-    this.settleHistoryDisintegration();
-    const index = this.searchHistory.indexOf(keyword);
-    if (index !== -1) {
-      this.searchHistory.splice(index, 1);
-    }
-    this.searchHistory.unshift(keyword);
-    if (this.searchHistory.length > 30) {
-      this.searchHistory = this.searchHistory.slice(0, 30);
-    }
-    this.saveSearchHistory();
-  }
-
-  private beginHistoryDisintegration(words: string[]): void {
-    if (this.dissolvingHistory.length > 0 || words.length === 0) return;
-    this.completedHistoryDust = [];
-    this.visibleHistoryDust = (this.showAllHistory ? this.searchHistory :
-      this.searchHistory.slice(0, this.searchHistoryRows * (this.isLandscape ? 8 : 5)))
-      .filter(word => words.includes(word));
-    this.dissolvingHistory = words.slice();
-    // Persist intent now; navigation or snapshot failure must not undo a confirmed deletion.
-    this.saveSearchHistory();
-    if (this.visibleHistoryDust.length === 0) this.settleHistoryDisintegration();
-  }
-
-  private settleHistoryDisintegration(): void {
-    if (this.dissolvingHistory.length === 0) return;
-    this.searchHistory = this.searchHistory.filter(word => !this.dissolvingHistory.includes(word));
-    this.dissolvingHistory = [];
-    this.completedHistoryDust = [];
-    this.visibleHistoryDust = [];
-  }
-
-  private finishHistoryDisintegration(word: string): void {
-    if (!this.visibleHistoryDust.includes(word) || this.completedHistoryDust.includes(word)) return;
-    this.completedHistoryDust.push(word);
-    if (this.completedHistoryDust.length !== this.visibleHistoryDust.length) return;
-    const removed = this.dissolvingHistory.slice();
-    this.getUIContext().animateTo({ expectedFrameRateRange: { min: 60, max: 120, expected: 120 }, duration: 220, curve: Curve.EaseOut }, () => {
-      this.searchHistory = this.searchHistory.filter(item => !removed.includes(item));
-      this.dissolvingHistory = [];
-      this.completedHistoryDust = [];
-      this.visibleHistoryDust = [];
-    });
-  }
-
-  removeFromSearchHistory(index: number): void {
-    if (index >= 0 && index < this.searchHistory.length) {
-      this.beginHistoryDisintegration([this.searchHistory[index]]);
+    try {
+      const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
+      const pref = preferences.getPreferencesSync(context, { name: 'my_app_settings' });
+      this.searchHistory = rememberSearchWord(pref, keyword);
+    } catch (error) {
+      logError('保存搜索历史失败:', error);
     }
   }
-
-  clearSearchHistory() {
-      this.getUIContext().getPromptAction().showDialog({
-        title: '确认清空',
-        message: '确定要清空所有搜索历史吗？',
-        buttons: [
-          { text: '取消', color: '#666666' },
-          { text: '清空', color: '#FB7299' }
-        ]
-      }).then((result) => {
-        if (result.index === 1) {
-          this.beginHistoryDisintegration(this.searchHistory);
-        }
-      }).catch(() => {});
-    }
 
   loadMore() {
     if (!this.activeHasMore || this.isLoading) return;
@@ -900,6 +858,7 @@ export struct SearchPage {
   }
 
   onBackPress(): boolean | void {
+    this.submitGeneration++;
     if (this.returnToCaller) return false;
     if (this.hasActiveSearch || this.searchText.trim().length > 0) {
       this.returnToSearchLanding();
@@ -1016,6 +975,7 @@ export struct SearchPage {
   }
 
   onSearchTextChange(value: string) {
+    this.submitGeneration++;
     this.searchText = value;
     this.showClearButton = value.length > 0;
 
@@ -1041,11 +1001,11 @@ export struct SearchPage {
     }
 
     // 输入不为空时，延迟 300ms 请求搜索建议
-    if (value.trim().length > 0) {
+    if (value.trim().length > 0 && !(this.minimalMode && BiliLinkParser.searchVideo(value))) {
       this.suggestTimer = setTimeout(async () => {
         this.suggestTimer = 0;
         const words = await fetchSearchSuggestions(value.trim());
-        if (words.length > 0 && this.searchText.trim().length > 0) {
+        if (words.length > 0 && this.searchText.trim() === value.trim()) {
           this.suggestionWords = words;
           this.showSuggestions = true;
         }
@@ -1206,7 +1166,7 @@ export struct SearchPage {
     this.triggerHaptic();
     this.searchText = word;
     this.inputController.stopEditing();
-    this.performSearch(true);
+    this.submitSearch();
   }
 
   @Builder
@@ -1238,7 +1198,7 @@ export struct SearchPage {
   @Builder
   SearchLanding() {
     Column() {
-      if (this.showHotSearch && this.hotSearchItems.length > 0) {
+      if (!this.minimalMode && this.showHotSearch && this.hotSearchItems.length > 0) {
         Column() {
           Row() {
             Text('bilibili 热搜')
@@ -1275,47 +1235,13 @@ export struct SearchPage {
         }
         .width('100%').margin({ bottom: 12 })
       }
-      if (this.showSearchHistory && this.searchHistory.length > 0) {
-        Column() {
-        PageSurface({ radius: 20, forceGlass: true }) {
-        Column() {
-          Row() {
-            Text('搜索历史').fontSize(16).fontWeight(FontWeight.Medium)
-              .fontColor(this.isDarkMode ? '#E6E7E8' : '#18191C')
-            Blank()
-            Row() {
-              Image($r('app.media.trash')).width(18).height(18)
-                .fillColor(this.isDarkMode ? '#85898E' : '#9499A0')
-            }
-            .width(32).height(32).justifyContent(FlexAlign.End)
-            .onClick(() => this.clearSearchHistory())
-          }
-          .width('100%').margin({ bottom: 4 })
-          Flex({ wrap: FlexWrap.Wrap }) {
-            ForEach(this.showAllHistory ? this.searchHistory :
-              this.searchHistory.slice(0, this.searchHistoryRows * (this.isLandscape ? 8 : 5)),
-              (word: string, index: number) => {
-                HistoryDustChip({ word: word, dark: this.isDarkMode,
-                  dissolving: this.dissolvingHistory.includes(word), staggerMs: (index % 7) * 22,
-                  onActivate: () => { if (this.dissolvingHistory.length === 0) this.searchLandingWord(word); },
-                  onDelete: () => this.removeFromSearchHistory(index),
-                  onGone: () => this.finishHistoryDisintegration(word) })
-                  .margin({ right: 6, bottom: 6 })
-              }, (word: string) => word)
-            if (this.searchHistory.length > this.searchHistoryRows * (this.isLandscape ? 8 : 5)) {
-              Text(this.showAllHistory ? '收起' : '展开')
-                .fontSize(13).fontColor('#9499A0').height(30)
-                .padding({ left: 12, right: 12 })
-                .onClick(() => { this.showAllHistory = !this.showAllHistory; })
-            }
-          }
-          .width('100%')
-        }
-        .width('100%').padding({ left: 12, right: 12, top: 8, bottom: 4 })
-        }
-        }.width('100%').id('search-history-surface').margin({ bottom: 10 })
+      if (this.showSearchHistory) {
+        SearchHistoryPanel({ words: $searchHistory, dark: this.isDarkMode,
+          limit: this.searchHistoryRows * (this.isLandscape ? 8 : 5), expanded: this.showAllHistory, bottomMargin: 10,
+          onToggleExpanded: () => { this.showAllHistory = !this.showAllHistory; },
+          onSelect: word => this.searchLandingWord(word) })
       }
-      if (this.showSearchDiscovery && this.searchDiscoveryWords.length > 0) {
+      if (!this.minimalMode && this.showSearchDiscovery && this.searchDiscoveryWords.length > 0) {
         Column() {
         PageSurface({ radius: 20, forceGlass: true }) {
         Column() {
@@ -1667,7 +1593,7 @@ export struct SearchPage {
                 HeaderGlassControl({ label: '搜索', controlId: 'search-header-submit', onActivate: () => {
                   this.triggerHaptic();
                   this.inputController.stopEditing();
-                  this.performSearch(true);
+                  this.submitSearch();
                 } }) {
                   Image($r('app.media.ic_public_search_filled')).width(22).height(22)
                     .fillColor(this.isDarkMode ? '#F2F4F8' : '#18191C').hitTestBehavior(HitTestMode.None)
@@ -1724,38 +1650,15 @@ export struct SearchPage {
         Column() {
           // 占位：将面板推到搜索栏下方
           Column() {}.height((this.hideStatusBar ? 0 : this.globalStatusBarHeight) + this.SEARCH_BAR_SPACER + this.SEARCH_BAR_STACK_HEIGHT)
-          Column() {
-            ForEach(this.suggestionWords.slice(0, 10), (word: string) => {
-              Row() {
-                Image($r('app.media.ic_public_search_filled'))
-                  .width(14).height(14)
-                  .fillColor(this.isDarkMode ? '#999999' : '#888888')
-                  .margin({ right: 10 })
-                Text(word)
-                  .fontSize(14)
-                  .fontColor(this.isDarkMode ? '#E0E0E0' : '#000000')
-              }
-              .width('100%')
-              .height(40)
-              .justifyContent(FlexAlign.Center)
-              .hitTestBehavior(HitTestMode.Default)
-              .onClick(() => {
-                this.triggerHaptic();
-                this.suppressSuggestDebounce = true;
-                this.searchText = word;
-                this.inputController.stopEditing();
-                this.showSuggestions = false;
-                this.suggestionWords = [];
-                this.performSearch(true);
-              })
-            })
-          }
-          .width('100%')
-          .borderRadius(20)
-          .backgroundColor(Color.Transparent)
-          // 与直播页分类面板一致：系统磨砂毛玻璃 + clip 裁切成型
-          .backgroundBlurStyle(GlassMaterial.fallbackBlur('panel'))
-          .clip(true)
+          SearchSuggestions({ words: this.suggestionWords.slice(0, 10), onSelect: (word: string) => {
+            this.triggerHaptic();
+            this.suppressSuggestDebounce = true;
+            this.searchText = word;
+            this.inputController.stopEditing();
+            this.showSuggestions = false;
+            this.suggestionWords = [];
+            this.submitSearch();
+          } })
         }
         .width('100%')
         .margin({ top: 8 })
@@ -2102,12 +2005,12 @@ export struct SearchPage {
         .fillColor(this.isDarkMode ? '#8B8E93' : '#9499A0')
 
       TextInput({
-        placeholder: '搜索 B 站视频',
+        placeholder: this.minimalMode ? '关键词、BV 号或视频链接' : '搜索 B 站视频',
         text: this.searchText,
         controller: this.inputController
       })
         .id('search-text-input')
-        .defaultFocus(!this.fromHotRanking)
+        .defaultFocus(!this.fromHotRanking && !(this.minimalMode && this.returnToCaller))
         .layoutWeight(1)
         .height('100%')
 
@@ -2127,7 +2030,7 @@ export struct SearchPage {
         .onSubmit(() => {
           this.showSuggestions = false;
           this.suggestionWords = [];
-          this.performSearch(true);
+          this.submitSearch();
         })
         .onEditChange((isEditing) => {
           this.searchBarFocused = isEditing;

@@ -3658,6 +3658,7 @@ export struct VideoPlayerPage {
   @State referenceCustomSleep: string = ''
   @State referenceShowCustomSleep: boolean = false
   @StorageLink('referencePlaybackMode') referencePlaybackMode: string = 'single'
+  @StorageProp('minimalMode') minimalMode: boolean = false
   @State referenceFeedPortraitScaleMode: string = 'fill'
   @State referenceFeedPortraitScaleScope: string = 'standard'
   private referenceSleepTimer_: PlaybackSleepTimer = new PlaybackSleepTimer();
@@ -5388,7 +5389,7 @@ export struct VideoPlayerPage {
     }
     let aidFromParams = 0;
     if (p) {
-      this.setPlaybackCid(typeof p['cid'] === 'number' ? p['cid'] : parseInt(p['cid'] as string, 10),
+      this.setPlaybackCid(Number(p['cid']) || 0,
         (p['bvid'] as string) || '');
       this.vi.title = (p['title'] as string) || '';
       this.vi.cover = (p['coverUrl'] as string) || '';
@@ -5432,6 +5433,13 @@ export struct VideoPlayerPage {
         this.tryStartCoverMorph();
       }
       const entryGeneration = this.referenceSwitchGeneration;
+      const requestedPart = Number(p['page']);
+      if (!epIdParam && !mediaIdParam && !this.vi.cid && Number.isInteger(requestedPart) && requestedPart > 1) {
+        const detail = await getVideoDetail(this.vi.bvid || String(aidFromParams));
+        if (!this.referenceAlive || this.coverMorphReturning || this.referenceSwitchGeneration !== entryGeneration) return;
+        const part = detail?.pages?.find(page => page.page === requestedPart);
+        if (part) this.setPlaybackCid(part.cid, detail?.bvid || this.vi.bvid);
+      }
       if (epIdParam > 0) {
         this.epId_ = epIdParam;
         this.isPgc_ = true;
@@ -6609,6 +6617,7 @@ export struct VideoPlayerPage {
     }
     PlaybackProgress.saveConfirmed({
       bvid: this.vi.bvid, cid: this.vi.cid, epId: this.epId_, state,
+      preview: { title: this.vi.title || '', cover: this.vi.cover || '', aid: this.aidFromParams_ },
       position: this.ct, duration: this.dur, completed
     });
     if (completed || confirmed > 0) this.progressCommitted_ = true;
@@ -6885,7 +6894,7 @@ export struct VideoPlayerPage {
   }
 
   private async fetchRelatedVideos(bvid: string): Promise<void> {
-    if (!bvid) {
+    if (this.minimalMode || !bvid) {
       this.relatedLoading = false;
       return;
     }
@@ -6939,6 +6948,7 @@ export struct VideoPlayerPage {
   }
 
   private async loadC(aid: number): Promise<void> {
+    if (this.minimalMode && this.at !== 1 && !this.referenceFeedComments && !this.commentRootId_) return;
     const generation = this.referenceSwitchGeneration;
     const cursor = this.commentCursor;
     const sort = this.commentSort;
@@ -10614,8 +10624,10 @@ export struct VideoPlayerPage {
   }
 
   private async referenceOnCompleted(): Promise<void> {
-    const action = playbackCompletionAction(this.referencePlaybackMode, this.referenceStopAtEnd,
-      this.referencePortraitFeedActive(), this.isPgc_);
+    const singleVideo = this.minimalMode && !this.isPgc_ && this.pagesForCurrentVideo().length <= 1 &&
+      this.seasonTotalEpisodeCount() <= 1;
+    const action = playbackCompletionAction(singleVideo ? 'single' : this.referencePlaybackMode, this.referenceStopAtEnd,
+      !this.minimalMode && this.referencePortraitFeedActive(), this.isPgc_);
     if (action === 'sleep') {
       this.referenceStopAtEnd = false;
       this.referenceSetSleep(0);
@@ -13192,6 +13204,9 @@ export struct VideoPlayerPage {
     this.referenceFeedCommentAnimating = true;
     // 关闭收尾前保持评论树，避免面板尚未离屏就切回简介。
     this.referenceFeedComments = true;
+    if (this.minimalMode && open && this.vd?.aid && this.commentDataSource.totalCount() === 0) {
+      this.loadC(this.vd.aid);
+    }
     this.cv = false;
     const finish = (): void => {
       if (this.referenceFeedCommentGen !== gen) return;
@@ -13306,7 +13321,7 @@ export struct VideoPlayerPage {
     if (!surfaceId) return;
     this.referencePreviewSurfaceId = surfaceId;
     if (this.referenceFeedPreview) this.requestReferenceFeedPreview(this.referenceFeedPreview);
-    else if (this.referenceLayout) {
+    else if (this.referenceLayout && (!this.minimalMode || this.referenceFeed)) {
       this.ensureReferenceRecommendQueue().then(() => {
         if (!this.referenceAlive || this.referencePreviewRequestedId) return;
         this.referenceFeedPreview = this.referenceFeedNeighbor(1);
@@ -14965,10 +14980,38 @@ export struct VideoPlayerPage {
   }
 
   @Builder
+  ReferenceEpisodeChoices() {
+    if (this.vd?.ugc_season?.id) {
+      Row({ space: 6 }) {
+        Text(`合集 · ${this.vd.ugc_season.title || ''}`).fontSize(14)
+          .fontColor(this.isDarkMode ? '#E7E9EB' : '#18191C').maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
+        Text(`${this.seasonCurrentEpisodeIndex() + 1}/${this.seasonTotalEpisodeCount()}`)
+          .fontSize(11).fontColor('#757A81')
+        Image($r('app.media.ref_chevron_right')).width(16).height(16).fillColor('#757A81')
+      }.width('100%').height(34).padding({ left: 12, right: 10 }).borderRadius(4)
+        .backgroundColor(this.isDarkMode ? '#101112' : '#F1F2F3')
+        .onClick(() => { this.openSeasonSheet(); })
+        .margin({ bottom: 12 })
+    }
+    if (this.pagesForCurrentVideo().length > (this.isPgc_ ? 0 : 1)) {
+      ReferenceEpisodeStrip({ pages: this.pagesForCurrentVideo(), isDarkMode: this.isDarkMode, posters: this.isPgc_,
+        playing: this.play && !this.waitingForFirstFrame,
+        selectedIndex: this.referenceEpisodeSelection >= 0 ? this.referenceEpisodeSelection : this.currentPageIndex,
+        onSelect: (index: number) => { this.triggerHaptic(); this.switchEpisode(index); },
+        onShowAll: () => { this.openEpisodeSheet(); }
+      }).margin({ bottom: 12 })
+    }
+  }
+
+  @Builder
   ReferenceIntro() {
     List({ scroller: this.detailScroller }) {
       ListItem() {
       Column() {
+        if (this.minimalMode && this.isLs) {
+          this.ReferenceEpisodeChoices()
+        }
         if (this.isPgc_) {
           if (this.pgcSeason) {
             PgcPlayerIntro({
@@ -15007,26 +15050,8 @@ export struct VideoPlayerPage {
           }
           ReferencePlayerAction({ icon: $r('app.media.ref_share_solid'), label: this.fmtN(this.detailIsCurrentVideo() ? (this.vd?.stat.share || 0) : 0), intro: true, onAction: () => { this.referencePortraitAction('share:intro'); } })
         }.width('100%').padding({ top: 4, bottom: 12 })
-        if (this.vd?.ugc_season?.id) {
-          Row({ space: 6 }) {
-            Text(`合集 · ${this.vd.ugc_season.title || ''}`).fontSize(14)
-              .fontColor(this.isDarkMode ? '#E7E9EB' : '#18191C').maxLines(1)
-              .textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
-            Text(`${this.seasonCurrentEpisodeIndex() + 1}/${this.seasonTotalEpisodeCount()}`)
-              .fontSize(11).fontColor('#757A81')
-            Image($r('app.media.ref_chevron_right')).width(16).height(16).fillColor('#757A81')
-          }.width('100%').height(34).padding({ left: 12, right: 10 }).borderRadius(4)
-            .backgroundColor(this.isDarkMode ? '#101112' : '#F1F2F3')
-            .onClick(() => { this.openSeasonSheet(); })
-            .margin({ bottom: 12 })
-        }
-        if (this.pagesForCurrentVideo().length > (this.isPgc_ ? 0 : 1)) {
-          ReferenceEpisodeStrip({ pages: this.pagesForCurrentVideo(), isDarkMode: this.isDarkMode, posters: this.isPgc_,
-            playing: this.play && !this.waitingForFirstFrame,
-            selectedIndex: this.referenceEpisodeSelection >= 0 ? this.referenceEpisodeSelection : this.currentPageIndex,
-            onSelect: (index: number) => { this.triggerHaptic(); this.switchEpisode(index); },
-            onShowAll: () => { this.openEpisodeSheet(); }
-          }).margin({ bottom: 12 })
+        if (!this.minimalMode || !this.isLs) {
+          this.ReferenceEpisodeChoices()
         }
         if (this.referenceIntroTags.length > 0) {
           PlayerVideoIntroTags({
@@ -15037,27 +15062,29 @@ export struct VideoPlayerPage {
         Column().height(10)
       }.width('100%')
       }.width('100%')
-        if (this.relatedLoading && this.relatedVideos.length === 0) {
-          ForEach([0, 1, 2, 3], (slot: number) => {
+        if (!this.minimalMode) {
+          if (this.relatedLoading && this.relatedVideos.length === 0) {
+            ForEach([0, 1, 2, 3], (slot: number) => {
+              ListItem() {
+                VideoListItem({
+                  availableWidth: Math.max(1, (this.isLs ? this.referenceLandscapeTabWidth(0) : this.cw) - 24),
+                  loading: true
+                })
+              }.width('100%')
+            }, (slot: number) => `related-skeleton-${slot}`)
+          }
+          ForEach(this.relatedVideos, (item: RecommendItem) => {
             ListItem() {
-              VideoListItem({
-                availableWidth: Math.max(1, (this.isLs ? this.referenceLandscapeTabWidth(0) : this.cw) - 24),
-                loading: true
-              })
+            VideoListItem({
+              availableWidth: Math.max(1, (this.isLs ? this.referenceLandscapeTabWidth(0) : this.cw) - 24),
+              title: item.title, cover: item.coverUrl, duration: item.duration,
+              videoId: item.pgcSeasonId > 0 ? '' : item.id, ownerMid: item.ownerMid,
+              owner: item.ownerName, playCount: item.playCount,
+              onActivate: () => this.onRelatedVideoClick(item)
+            })
             }.width('100%')
-          }, (slot: number) => `related-skeleton-${slot}`)
+          }, (item: RecommendItem) => item.id)
         }
-        ForEach(this.relatedVideos, (item: RecommendItem) => {
-          ListItem() {
-          VideoListItem({
-            availableWidth: Math.max(1, (this.isLs ? this.referenceLandscapeTabWidth(0) : this.cw) - 24),
-            title: item.title, cover: item.coverUrl, duration: item.duration,
-            videoId: item.pgcSeasonId > 0 ? '' : item.id, ownerMid: item.ownerMid,
-            owner: item.ownerName, playCount: item.playCount,
-            onActivate: () => this.onRelatedVideoClick(item)
-          })
-          }.width('100%')
-        }, (item: RecommendItem) => item.id)
         // 末尾占位代替 List 的 bottom padding：ArkUI 内边距会把视口内缩，
         // 内容在距屏幕底边约 20vp 处被裁出一条空带；占位项让列表贴到面板底边，
         // 滚到底时仍保留同样的收尾留白。

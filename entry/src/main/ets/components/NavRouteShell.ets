@@ -24,6 +24,7 @@ import { SurfaceRebindLab } from '../pages/SurfaceRebindLab';
 import { UpSpacePage } from '../pages/UpSpacePage';
 import { VideoPlayerPage } from '../pages/VideoPlayerPage';
 import { WatchHistoryPage } from '../pages/WatchHistoryPage';
+import { WatchLaterPage } from '../pages/WatchLaterPage';
 import { WhisperDetailPage } from '../pages/WhisperDetailPage';
 
 /**
@@ -111,6 +112,8 @@ export struct NavRouteShell {
           removeCoveredPlayer: () => { this.playerRemoved = true; }
         })
       }
+    } else if (this.routeName === 'WatchLaterPage') {
+      WatchLaterPage()
     } else if (this.routeName === 'WatchHistoryPage') {
       WatchHistoryPage({ navHost: this.host })
     } else if (this.routeName === 'WhisperDetailPage') {

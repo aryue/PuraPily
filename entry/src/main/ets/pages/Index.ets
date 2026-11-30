@@ -15,6 +15,7 @@ import { drawing } from '@kit.ArkGraphics2D';
 import { preferences } from '@kit.ArkData';
 import { HomeChannelContainer, CHANNEL_TABS, ChannelTabDef, channelPagerIndex } from '../components/HomeChannelContainer';
 import { FloatingBottomBar } from '../components/FloatingBottomBar';
+import { MinimalHome } from '../components/MinimalHome';
 import { DynamicsPage } from './DynamicsPage';
 import { ProfilePage } from './ProfilePage';
 import { initializeReferenceAppearance } from '../utils/ReferenceAppearance';
@@ -36,6 +37,7 @@ const IMAGE_FILE_CACHE_BYTES: number = 1024 * 1024 * 1024;
 @Component({ freezeWhenInactive: true })
 struct Index {
   @StorageLink('pageWallpaperEnabled') pageWallpaperEnabled: boolean = false;
+  @StorageProp('minimalMode') @Watch('updateHomeActivity') minimalMode: boolean = false;
   private tabs: TabsController = new TabsController();
   @State private homeHeaderSearchWidth: number = 200;
   private lastExitBackTime: number = 0;
@@ -185,19 +187,19 @@ struct Index {
   onChannelChange(): void {
     this.homeScrollOffset = 0;
     const scene = this.channel === 2 ? 'home:recommend' : this.channel === 3 ? 'home:popular' : '';
-    IjkWarmPool.get().activateHomeScene(scene);
+    IjkWarmPool.get().activateHomeScene(this.minimalMode ? '' : scene);
   }
 
   private updateHomeActivity(): void {
     AppStorage.setOrCreate('homeNavCovered', this.navStackDepth > 0);
     const surfaceActive = this.pageVisible && this.activeTab === 0 && this.navStackDepth === 0;
-    AppStorage.setOrCreate('homeFeedActive', surfaceActive);
+    AppStorage.setOrCreate('homeFeedActive', surfaceActive && !this.minimalMode);
     if (this.homeSurfaceInitialized && surfaceActive && !this.homeSurfaceActive) {
       this.bumpHomeEntranceSettle();
     }
     this.homeSurfaceActive = surfaceActive;
     this.homeSurfaceInitialized = true;
-    if (this.activeTab !== 0) IjkWarmPool.get().activateHomeScene('');
+    if (this.minimalMode || this.activeTab !== 0) IjkWarmPool.get().activateHomeScene('');
     this.updateMessagePolling();
     this.updateSearchVisibility();
   }
@@ -211,7 +213,7 @@ struct Index {
   }
 
   private updateMessagePolling(): void {
-    if (!this.pageVisible || this.activeTab !== 0 || this.navStackDepth !== 0 || this.appInBackground ||
+    if (this.minimalMode || !this.pageVisible || this.activeTab !== 0 || this.navStackDepth !== 0 || this.appInBackground ||
       !this.messageCookie.includes('SESSDATA=')) {
       this.stopMessagePolling();
       return;
@@ -538,7 +540,13 @@ struct Index {
           Column() {
             Stack({ alignContent: Alignment.Top }) {
               Tabs({ controller: this.tabs, index: this.activeTab }) {
-                TabContent() { HomeChannelContainer() }
+                TabContent() {
+                  if (this.minimalMode) {
+                    MinimalHome({ visible: this.pageVisible && this.activeTab === 0 && this.navStackDepth === 0 })
+                  } else {
+                    HomeChannelContainer()
+                  }
+                }
                 TabContent() { DynamicsPage() }
                 TabContent() { ProfilePage() }
               }
@@ -547,7 +555,7 @@ struct Index {
               .width('100%').height('100%')
               // Keep the controls mounted while the search row slides. Only the clipped
               // viewport changes height; each glass surface retains its native title scope.
-              if (this.activeTab === 0) {
+              if (this.activeTab === 0 && !this.minimalMode) {
                 this.HomeTitle()
               }
             }.width('100%').layoutWeight(1).clip(true)
@@ -578,7 +586,7 @@ struct Index {
             FloatingBottomBar({
               activeIndex: this.activeTab,
               pageActive: this.pageVisible,
-              hidden: this.bottomBarAutoHide && this.activeTab === 0 && this.bottomBarHidden,
+              hidden: !this.minimalMode && this.bottomBarAutoHide && this.activeTab === 0 && this.bottomBarHidden,
               onSelect: (index: number) => this.selectTab(index)
             })
           }.width('100%').height('100%').hitTestBehavior(HitTestMode.Transparent).zIndex(10)

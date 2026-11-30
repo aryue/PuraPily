@@ -22,8 +22,8 @@ function load(path) {
   vm.runInNewContext(code, scope);
   return scope.exports;
 }
+modules['./LoginCookie'] = load('utils/LoginCookie.ets');
 modules['../utils/BiliLinkParser'] = load('utils/BiliLinkParser.ets');
-modules['../utils/LoginCookie'] = load('utils/LoginCookie.ets');
 const EntryAbility = load('entryability/EntryAbility.ets').default;
 const ability = new EntryAbility();
 ability.applyOrientationLockFromPrefs = () => {};

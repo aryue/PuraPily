@@ -4,6 +4,23 @@ export interface PlaybackProgressEntry {
   duration: number;
   completed: boolean;
   updatedAt: number;
+  preview?: PlaybackPreview;
+}
+
+export interface PlaybackPreview {
+  title: string;
+  cover: string;
+  aid?: number;
+}
+
+export interface ContinueWatchingItem {
+  bvid: string;
+  aid: number;
+  cid: number;
+  epId: number;
+  position: number;
+  title: string;
+  cover: string;
 }
 
 export interface PlaybackStartupResume {
@@ -13,6 +30,7 @@ export interface PlaybackStartupResume {
 }
 
 export interface PlaybackProgressSample {
+  preview?: PlaybackPreview;
   bvid: string;
   cid: number;
   epId: number;
@@ -39,10 +57,10 @@ export class PlaybackProgress {
     return PlaybackProgress.read(AppStorage.get<string>('playbackProgressV1') || '[]', key);
   }
 
-  static saveLocal(key: string, position: number, duration: number, completed: boolean): void {
+  static saveLocal(key: string, position: number, duration: number, completed: boolean, preview?: PlaybackPreview): void {
     const raw = AppStorage.get<string>('playbackProgressV1') || '[]';
     AppStorage.set('playbackProgressV1', PlaybackProgress.write(raw, {
-      key, position, duration, completed, updatedAt: Date.now()
+      key, position, duration, completed, updatedAt: Date.now(), preview
     }));
   }
 
@@ -58,7 +76,7 @@ export class PlaybackProgress {
       sample.duration, sample.completed);
     if (position === null) return;
     const key = PlaybackProgress.storageKey(sample.bvid, sample.cid, sample.epId);
-    PlaybackProgress.saveLocal(key, position, sample.duration, sample.completed);
+    PlaybackProgress.saveLocal(key, position, sample.duration, sample.completed, sample.preview);
   }
   static key(account: string, bvid: string, cid: number, epId: number): string {
     return `${account || 'guest'}:${epId > 0 ? `ep${epId}` : bvid}:${cid}`;
@@ -75,6 +93,27 @@ export class PlaybackProgress {
 
   static read(raw: string, key: string): PlaybackProgressEntry | undefined {
     return PlaybackProgress.entries(raw).find((entry: PlaybackProgressEntry) => entry.key === key);
+  }
+
+  static latestUnfinished(raw: string): ContinueWatchingItem | null {
+    const account = PlaybackProgress.currentAccount() || 'guest';
+    const seen = new Set<number>();
+    // Writes prepend the newest sample. A CID may have both an old numeric aid key and a BV key.
+    for (const entry of PlaybackProgress.entries(raw)) {
+      const parts = entry.key.split(':');
+      const cid = Number(parts[2]);
+      if (parts.length !== 3 || parts[0] !== account || !(cid > 0) || seen.has(cid)) continue;
+      seen.add(cid);
+      const position = PlaybackProgress.resume(entry.position, entry.duration, entry.completed);
+      if (position < 1 || !Number.isFinite(entry.duration)) continue;
+      const id = parts[1];
+      const epId = /^ep\d+$/.test(id) ? Number(id.slice(2)) : 0;
+      const aid = entry.preview?.aid || (/^\d+$/.test(id) ? Number(id) : 0);
+      const bvid = id.startsWith('BV') ? id : '';
+      if (!epId && !aid && !bvid) continue;
+      return { bvid, aid, cid, epId, position, title: entry.preview?.title || '', cover: entry.preview?.cover || '' };
+    }
+    return null;
   }
 
   static write(raw: string, entry: PlaybackProgressEntry): string {

@@ -17,41 +17,53 @@ function subject(body, globals = {}) {
   return new context.exports.Subject();
 }
 (async () => {
-  const writes = [];
-  const page = subject(methods('pages/SearchPage.ts', ['beginHistoryDisintegration', 'settleHistoryDisintegration',
-    'finishHistoryDisintegration', 'removeFromSearchHistory', 'saveSearchHistory', 'addToSearchHistory']), {
-    Curve: { EaseOut: 0 }, logError() {},
-    preferences: { getPreferences: async () => ({ put: async (key, value) => writes.push(JSON.parse(value)), flush: async () => {} }) }
-  });
-  page.getUIContext = () => ({ getHostContext: () => ({}), animateTo: (_, action) => action() });
-  const reset = words => Object.assign(page, { searchHistory: words.slice(), dissolvingHistory: [],
-    completedHistoryDust: [], visibleHistoryDust: [], searchHistoryRows: 1, showAllHistory: false, isLandscape: false });
-  const saved = async () => { await new Promise(resolve => setImmediate(resolve)); return writes.at(-1); };
-  reset(['A', 'B', 'C']);
-  page.removeFromSearchHistory(1);
-  assert.deepEqual(Array.from(page.searchHistory), ['A', 'B', 'C'], 'retain layout while particles fly');
-  assert.deepEqual(await saved(), ['A', 'C'], 'persist deletion before the animation finishes');
-  page.finishHistoryDisintegration('not pending');
-  assert.equal(page.searchHistory.length, 3);
-  page.finishHistoryDisintegration('B');
-  assert.deepEqual(Array.from(page.searchHistory), ['A', 'C']);
-  page.finishHistoryDisintegration('B');
-  assert.deepEqual(Array.from(page.searchHistory), ['A', 'C'], 'duplicate/late callbacks cannot delete another word');
-  const words = Array.from({ length: 30 }, (_, i) => `word-${i}`);
-  reset(words); page.beginHistoryDisintegration(page.searchHistory);
-  assert.equal(page.visibleHistoryDust.length, 5);
-  assert.deepEqual(await saved(), [], 'clear also persists the folded entries');
-  page.beginHistoryDisintegration(['other']);
-  for (const word of words.slice(0, 4)) page.finishHistoryDisintegration(word);
-  assert.equal(page.searchHistory.length, 30, 'clear keeps every chip in place until the visible batch finishes');
-  page.finishHistoryDisintegration(words[4]);
-  assert.equal(page.searchHistory.length, 0, 'hidden entries do not need impossible animation callbacks');
-  reset(['A', 'B']); page.removeFromSearchHistory(0); page.settleHistoryDisintegration();
-  assert.deepEqual(Array.from(page.searchHistory), ['B'], 'leaving during animation commits the pending deletion');
-  page.finishHistoryDisintegration('A'); assert.equal(page.searchHistory.length, 1);
-  reset(['A', 'B']); page.removeFromSearchHistory(0); page.addToSearchHistory('A');
-  assert.deepEqual(Array.from(page.searchHistory), ['A', 'B'], 'a subsequent explicit search may add the word again');
-  assert.deepEqual(await saved(), ['A', 'B']);
+  let saved, dialogChoice;
+  const pref = { getSync: () => JSON.stringify(saved), putSync: (_key, value) => { saved = JSON.parse(value); }, flushSync() {} };
+  const historyContext = { exports: {}, require: () => ({}) };
+  const storageSource = fs.readFileSync('entry/src/main/ets/utils/SearchHistory.ets', 'utf8');
+  vm.runInNewContext(ts.transpileModule(storageSource, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 }
+  }).outputText, historyContext);
+  const env = { Curve: { EaseOut: 0 }, preferences: { getPreferencesSync: () => pref }, ...historyContext.exports };
+  const makePanel = (words, limit = 6) => {
+    const panel = subject(methods('components/SearchHistoryPanel.ts', ['displayed', 'remove', 'finish', 'confirmClear']), env);
+    Object.assign(panel, { words: words.slice(), limit, heldWords: [], dissolving: [], remaining: new Set(), expanded: false });
+    panel.getUIContext = () => ({ getHostContext: () => ({}), animateTo: (_, apply) => apply(),
+      getPromptAction: () => ({ showDialog: async () => ({ index: dialogChoice }) }) });
+    return panel;
+  };
+  const reset = words => { saved = words.slice(); return makePanel(words); };
+  let panel = reset(['A', 'B', 'C']);
+  panel.remove('B');
+  assert.deepEqual(Array.from(panel.displayed()), ['A', 'B', 'C'], 'retain layout while particles fly');
+  assert.deepEqual(saved, ['A', 'C'], 'persist before the animation finishes');
+  panel.remove('C'); panel.finish('not pending');
+  assert.equal(panel.displayed().length, 3);
+  panel.finish('B'); panel.finish('B');
+  assert.deepEqual(Array.from(panel.displayed()), ['A', 'C'], 'late callbacks cannot delete another word');
+  const words = Array.from({ length: 30 }, (_, i) => 'word-' + i);
+  panel = reset(words);
+  dialogChoice = 0; panel.confirmClear(); await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(saved, words, 'cancel keeps every entry');
+  dialogChoice = 1; panel.confirmClear(); await new Promise(resolve => setImmediate(resolve));
+  assert.equal(panel.remaining.size, 6);
+  assert.deepEqual(saved, [], 'clear also persists the folded entries');
+  panel.limit = 2;
+  for (const word of words.slice(0, 5)) panel.finish(word);
+  assert.equal(panel.displayed().length, 6, 'the batch keeps its original visible slots when the viewport changes');
+  panel.finish(words[5]);
+  assert.equal(panel.displayed().length, 0, 'folded entries do not need animation callbacks');
+
+  panel = reset(words); panel.remove(words[2]); panel.finish(words[2]);
+  assert.deepEqual(Array.from(panel.displayed()), words.filter(w => w !== words[2]).slice(0, 6), 'refill from folded entries');
+  panel = reset(['A', 'B']); panel.remove('A');
+  assert.deepEqual(Array.from(makePanel(saved).displayed()), ['B'], 'leaving during deletion cannot restore the word');
+  const page = subject(methods('pages/SearchPage.ts', ['addToSearchHistory']), env);
+  page.getUIContext = panel.getUIContext;
+  page.addToSearchHistory('A');
+  panel.words = page.searchHistory; panel.finish('A');
+  assert.deepEqual(saved, ['A', 'B'], 'a subsequent explicit search can re-add the word');
+  assert.deepEqual(Array.from(panel.displayed()), ['A', 'B'], 'late visual completion never overwrites a new search');
 
   let now = 0, frame, released = 0, gone = 0;
   const draws = [], transforms = [], alphas = [];

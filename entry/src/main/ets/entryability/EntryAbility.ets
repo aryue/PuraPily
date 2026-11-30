@@ -17,10 +17,7 @@ import { AppNavigation, AppRouteListener, EMPTY_ROUTE_PARAMS } from '../services
 import { preferences } from '@kit.ArkData';
 import { rpc } from '@kit.IPCKit';
 import { BusinessError } from '@kit.BasicServicesKit';
-import { rcp } from '@kit.RemoteCommunicationKit';
-import { url } from '@kit.ArkTS';
 import { systemShare } from '@kit.ShareKit';
-import { loginHeaderValues } from '../utils/LoginCookie';
 import FormUtils from '../utils/FormUtils';
 import { PlayerService } from '../services/PlayerService';
 import { FloatingPiP } from '../services/FloatingPiP';
@@ -436,11 +433,9 @@ export default class EntryAbility extends UIAbility {
   private async openLinkWant(want: Want, generation: number): Promise<void> {
     const shared = want.action === 'ohos.want.action.sendData';
     try {
-      let result = shared ? await this.sharedLink(want) : BiliLinkParser.parse(want.uri ?? '');
-      for (let hop = 0; result?.page === '__shortlink__' && hop < 4; hop++) {
-        if (generation !== this.linkGeneration) return;
-        result = await this.resolveShortLink(result.params['url'] as string);
-      }
+      const parsed = shared ? await this.sharedLink(want) : BiliLinkParser.parse(want.uri ?? '');
+      const result = parsed?.page === '__shortlink__'
+        ? await BiliLinkParser.resolveShortLinks(parsed, () => generation === this.linkGeneration) : parsed;
       if (generation !== this.linkGeneration) return;
       if (!result || result.page === '__shortlink__') {
         if (shared) this.continuationToast('未识别到可打开的哔哩哔哩链接');
@@ -451,22 +446,6 @@ export default class EntryAbility extends UIAbility {
     } catch (error) {
       hilog.warn(DOMAIN, TAG, 'Failed to open external link: code=%{public}d', (error as BusinessError).code ?? 0);
       if (shared && generation === this.linkGeneration) this.continuationToast('打开分享链接失败，请重试');
-    }
-  }
-
-  private async resolveShortLink(shortUrl: string): Promise<BiliLinkResult | null> {
-    const session = rcp.createSession({
-      headers: { 'User-Agent': 'Mozilla/5.0' },
-      requestConfiguration: { transfer: { autoRedirect: false, timeout: { connectMs: 5000, transferMs: 5000 } } }
-    });
-    try {
-      const response = await session.get(shortUrl);
-      if (response.statusCode < 300 || response.statusCode >= 400) return null;
-      const location = loginHeaderValues(response.headers as Record<string, Object>, 'location')[0];
-      if (!location) return null;
-      return BiliLinkParser.parse(new url.URL(location, shortUrl).href.split('#')[0]);
-    } finally {
-      session.close();
     }
   }
 

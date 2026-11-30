@@ -90,6 +90,7 @@ export struct ProfilePage {
   @StorageProp('bottomBarAutoHide') bottomBarAutoHide: boolean = true;
   @StorageProp('commentEntryAutoHide') commentEntryAutoHide: boolean = true;
   @StorageLink('floatingBottomBar') floatingBottomBar: boolean = true;
+  @StorageProp('minimalMode') minimalMode: boolean = false;
   @StorageLink('bottomBarSmartGrip') bottomBarSmartGrip: boolean = false;
   @StorageLink('navIndicatorHeight') navIndicatorHeight: number = 0;
   /** 启动静默更新检查结果（UpdateChecker 写入），关于入口红点。 */
@@ -432,6 +433,13 @@ export struct ProfilePage {
     });
   }
 
+  private goToWatchLater(): void {
+    AppNavigation.pushUrl({ url: 'pages/WatchLaterPage' }).catch((err: Error) => {
+      logError('打开稍后再看失败', err);
+      this.getUIContext().getPromptAction().showToast({ message: '稍后再看页面暂不可用' });
+    });
+  }
+
   private showLogoutConfirm(): void {
     this.getUIContext().getPromptAction().showDialog({
       title: '确认退出登录',
@@ -469,11 +477,9 @@ export struct ProfilePage {
   }
 
   @Builder
-  QuickEntry(icon: Resource, label: string, action: () => void) {
+  QuickEntry(icon: Resource, label: string, darkTint: string, lightTint: string, action: () => void) {
     Column({ space: 10 }) {
-      Image(icon).width(28).height(28)
-        .fillColor(label === '历史记录' ? (this.isDarkMode ? '#76C8FA' : '#237CBD')
-          : label === '我的收藏' ? (this.isDarkMode ? '#FFCD70' : '#BD780E') : (this.isDarkMode ? '#78D8BE' : '#18846A'))
+      Image(icon).width(28).height(28).fillColor(this.isDarkMode ? darkTint : lightTint)
       Text(label).fontSize(13).fontColor(this.isDarkMode ? '#E7E9EB' : '#18191C')
     }.layoutWeight(1).height(90).justifyContent(FlexAlign.Center).onClick(action)
   }
@@ -549,9 +555,14 @@ export struct ProfilePage {
             Column() {
               this.SectionTitle('常用功能')
               Row() {
-                this.QuickEntry($r('app.media.ref_history'), '历史记录', () => this.goToWatchHistory())
-                this.QuickEntry($r('app.media.ref_favorites_folder'), '我的收藏', () => this.goToFavorites())
-                this.QuickEntry($r('app.media.ref_cache'), '离线缓存', () => this.goToOfflineCache())
+                this.QuickEntry($r('app.media.ref_history'), '历史记录',
+                  '#76C8FA', '#237CBD', () => this.goToWatchHistory())
+                this.QuickEntry($r('app.media.ref_favorites_folder'), '我的收藏',
+                  '#FFCD70', '#BD780E', () => this.goToFavorites())
+                this.QuickEntry($r('app.media.ref_cache'), '离线缓存',
+                  '#78D8BE', '#18846A', () => this.goToOfflineCache())
+                this.QuickEntry($r('app.media.ref_watch_later'), '稍后再看',
+                  '#FF8DB1', '#C92F68', () => this.goToWatchLater())
               }.width('100%')
             }.width('100%').padding({ left: 10, right: 10, top: 10, bottom: 8 })
           }
@@ -1302,6 +1313,16 @@ export struct ProfilePage {
       Column() {
         PageSurface() {
           Column() {
+            Row({ space: 12 }) {
+              Column({ space: 4 }) {
+                Text('极简模式').fontSize(15).fontColor(this.isDarkMode ? '#E7E9EB' : '#18191C')
+                Text('首页只显示搜索和继续观看，收起热搜与相关推荐').fontSize(12)
+                  .fontColor(this.isDarkMode ? '#C9CDD3' : '#61666D')
+              }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+              Toggle({ type: ToggleType.Switch, isOn: this.minimalMode }).selectedColor('#D34E7E')
+                .id('setting-minimal-mode').accessibilityText('极简模式')
+                .onChange((value: boolean) => this.referenceSaveBoolean('minimalMode', value))
+            }.width('100%').constraintSize({ minHeight: 64 }).padding({ left: 16, right: 16, top: 8, bottom: 8 })
             this.SettingsEntryRow('外观与交互', 'setting-entry-appearance', () => this.openSettingsSection('appearance'))
             this.SettingsEntryRow('播放设置', 'setting-entry-playback', () => this.openSettingsSection('playback'))
             this.SettingsEntryRow('内容过滤', 'setting-entry-filter', () => this.openSettingsSection('filter'))

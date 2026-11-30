@@ -8,6 +8,7 @@ import { logWarn } from './Logger';
 /** Loads existing functional preferences, then applies the replacement visual system. */
 export async function initializeReferenceAppearance(context: common.UIAbilityContext): Promise<void> {
   const pref = await preferences.getPreferences(context, 'my_app_settings');
+  AppStorage.setOrCreate('minimalMode', await pref.get('minimalMode', false) as boolean);
   AppStorage.setOrCreate('videoCardEdgeLight', await pref.get('videoCardEdgeLight', false) as boolean);
   AppStorage.setOrCreate('videoCardGlassTint', await pref.get('videoCardGlassTint', true) as boolean);
   AppStorage.setOrCreate('videoCardGlassInvert', await pref.get('videoCardGlassInvert', false) as boolean);

@@ -5,7 +5,7 @@
 // BilibiliHistoryApi.ets - B站历史记录API服务
 import { http } from '@kit.NetworkKit';
 import { logInfo, logWarn, logError } from '../utils/Logger';
-import { HistoryItem, HistoryListResponse, HistoryData } from '../model/WatchHistoryItem';
+import { HistoryItem, HistoryListResponse, HistoryData, WatchHistoryItem } from '../model/WatchHistoryItem';
 import { extractCsrfFromCookie } from './FeedbackService';
 
 /**
@@ -16,6 +16,9 @@ interface BiliApiResponse {
   message: string;
   ttl?: number;
 }
+
+interface WatchLaterList { list: HistoryItem[] | null; }
+interface WatchLaterResponse extends BiliApiResponse { data?: WatchLaterList; }
 
 /**
  * ⭐ 观看进度上报的可选项（番剧/影视/课程）
@@ -46,6 +49,24 @@ export class BilibiliHistoryApi {
       BilibiliHistoryApi.instance = new BilibiliHistoryApi();
     }
     return BilibiliHistoryApi.instance;
+  }
+
+  async getWatchLater(cookie: string): Promise<WatchHistoryItem[]> {
+    const request = http.createHttp();
+    try {
+      const response = await request.request(this.baseUrl + '/x/v2/history/toview', {
+        method: http.RequestMethod.GET,
+        header: { 'Cookie': cookie, 'Referer': 'https://www.bilibili.com/', 'User-Agent': 'Mozilla/5.0' },
+        connectTimeout: 10000, readTimeout: 10000
+      });
+      if (response.responseCode !== 200) throw new Error('稍后再看加载失败');
+      const body = JSON.parse(response.result as string) as WatchLaterResponse;
+      if (body.code !== 0 || !body.data) throw new Error(body.message || '稍后再看加载失败');
+      return (body.data.list || []).map(item => WatchHistoryItem.fromBilibiliHistory(item))
+        .filter(item => !!item.bvid || item.aid > 0);
+    } finally {
+      request.destroy();
+    }
   }
 
   /**

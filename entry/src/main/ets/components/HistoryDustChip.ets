@@ -50,7 +50,14 @@ export struct HistoryDustChip {
   private tiles: HistoryDustTile[] = [];
 
   private onDissolvingChanged(): void {
-    if (this.dissolving) this.startDust();
+    if (this.dissolving) {
+      this.startDust();
+    } else {
+      // A new search can re-add the same keyed chip while its old pixels are dissolving.
+      this.captured = false;
+      this.running = false;
+      this.canvasReady = false;
+    }
   }
 
   private async startDust(): Promise<void> {

@@ -1,5 +1,8 @@
 import { redactPrivateLog } from './PrivacyLog';
 import { hilog } from '@kit.PerformanceAnalysisKit';
+import { rcp } from '@kit.RemoteCommunicationKit';
+import { url } from '@kit.ArkTS';
+import { loginHeaderValues } from './LoginCookie';
 
 const DOMAIN = 0x0000;
 const TAG = 'BiliLinkParser';
@@ -15,6 +18,37 @@ export class BiliLinkResult {
 }
 
 export class BiliLinkParser {
+  static searchVideo(text: string): BiliLinkResult | null {
+    const value = text.trim();
+    if (/^BV[0-9A-Za-z]{10}$/i.test(value)) {
+      const params: Record<string, Object> = {};
+      params['bvid'] = 'BV' + value.slice(2);
+      return new BiliLinkResult('pages/VideoPlayerPage', params);
+    }
+    const result = value.startsWith('bilibili://') ? BiliLinkParser.parse(value) : BiliLinkParser.fromSharedText(value);
+    return result?.page === 'pages/VideoPlayerPage' || result?.page === '__shortlink__' ? result : null;
+  }
+
+  static async resolveShortLinks(result: BiliLinkResult | null, current: () => boolean): Promise<BiliLinkResult | null> {
+    for (let hop = 0; result?.page === '__shortlink__' && hop < 4 && current(); hop++) {
+      const shortUrl = result.params['url'] as string;
+      const session = rcp.createSession({
+        headers: { 'User-Agent': 'Mozilla/5.0' },
+        requestConfiguration: { transfer: { autoRedirect: false, timeout: { connectMs: 5000, transferMs: 5000 } } }
+      });
+      try {
+        const response = await session.get(shortUrl);
+        if (response.statusCode < 300 || response.statusCode >= 400) return null;
+        const location = loginHeaderValues(response.headers as Record<string, Object>, 'location')[0];
+        if (!location) return null;
+        result = BiliLinkParser.parse(new url.URL(location, shortUrl).href.split('#')[0]);
+      } finally {
+        session.close();
+      }
+    }
+    return current() && result?.page !== '__shortlink__' ? result : null;
+  }
+
   static fromSharedText(text: string): BiliLinkResult | null {
     const links = text.match(/https?:\/\/[^\s<>"'，。！？、；：（）【】《》]+/gi) || [];
     for (const link of links) {
@@ -169,13 +203,15 @@ export class BiliLinkParser {
         if (seg.startsWith('BV') || seg.startsWith('bv')) {
           const bvid = seg.split('/')[0];
           const params: Record<string, Object> = {};
-          params['bvid'] = bvid;
+          params['bvid'] = 'BV' + bvid.slice(2);
+          if (Number(queryParams['p']) > 1) params['page'] = Number(queryParams['p']);
           return new BiliLinkResult('pages/VideoPlayerPage', params);
         } else if (seg.startsWith('av') || seg.startsWith('AV')) {
           const aid = parseInt(seg.substring(2), 10);
           if (aid > 0) {
             const params: Record<string, Object> = {};
             params['aid'] = aid;
+            if (Number(queryParams['p']) > 1) params['page'] = Number(queryParams['p']);
             return new BiliLinkResult('pages/VideoPlayerPage', params);
           }
         }
