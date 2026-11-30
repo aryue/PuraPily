@@ -1,3 +1,4 @@
+import { scrollHomeFeedToTop } from '../utils/HomeScrollOffset';
 import { readHomeCoverRect } from '../services/HomeCardMorphSource';
 import { HomeEntranceRows } from '../utils/HomeEntranceRows';
 import { CoverFlight } from '../components/HomeCoverNode';
@@ -96,7 +97,7 @@ export struct HomePage {
   @StorageLink('navIndicatorHeight') navIndicatorHeight: number = 0;
   @StorageLink('floatingBottomBar') floatingBottomBar: boolean = true;
   @StorageLink('refreshHomeFlag') @Watch('onRefreshFlagChange') refreshFlag: number = 0;
-  @StorageLink('scrollToTopFlag') @Watch('onScrollToTop') scrollToTopFlag: number = 0;
+  @StorageProp('reselectHomeChannel2') @Watch('onReselectHome') reselectHomeFlag: number = 0;
   @StorageLink('hideStatusBar') hideStatusBar: boolean = false;
   @StorageLink('pageShowCounter') @Watch('onPageShowReset') pageShowCounter: number = 0;
   @StorageLink('homeTabLeaving') @Watch('onHomeTabLeaving') homeTabLeaving: number = 0;
@@ -570,11 +571,12 @@ export struct HomePage {
     }
   }
 
-  private onScrollToTop() {
+  private onReselectHome(): void {
     if (!AppStorage.get<boolean>('homeFeedActive') || AppStorage.get<number>('homeChannelIndex') !== 2) return;
     this.homeAnchorIndex = -1;
-    if (this.externalScroller) {
-      this.externalScroller.scrollTo({ xOffset: 0, yOffset: 0, animation: { duration: this.da ? 0 : 300 } });
+    const scroller = this.externalScroller;
+    if (scroller && !scrollHomeFeedToTop(scroller, this.da)) {
+      this.isRefreshing = true;
     }
   }
 
@@ -984,6 +986,11 @@ export struct HomePage {
   }
 
   onRefreshFlagChange() {
+    if (this.isPageActive && this.playbackHomeActive && this.playbackHomeChannel === 2) {
+      // 让 Refresh 展开提示并从 onRefreshing 发起本次请求，与下拉刷新共用收尾。
+      this.isRefreshing = true;
+      return;
+    }
     this.refreshData();
   }
 

@@ -6,6 +6,7 @@ const ts = require('D:/Program Files/Huawei/DevEco Studio/sdk/default/openharmon
 const file = 'entry/build/default/cache/default/default@CompileArkTS/esmodule/debug/entry/src/main/ets/pages/DynamicsPage.ts';
 const source = fs.readFileSync(file, 'utf8');
 const names = ['isLargeScreen', 'contentWidth', 'railWidth', 'dynScroller', 'effectiveHostMid', 'effectiveType', 'saveTabFeed', 'resetScopeFeeds', 'switchFilter', 'selectUp', 'selectAllUp'];
+names.push('onReselectDynamics', 'feedStartInset');
 const methods = names.map(name => {
   const match = new RegExp('    private ' + name + '\\(').exec(source);
   assert.ok(match, `CompileArkTS must retain ordinary method ${name}`);
@@ -13,7 +14,7 @@ const methods = names.map(name => {
   while (depth) { i++; if (source[i] === '{') depth++; if (source[i] === '}') depth--; }
   return source.slice(match.index, i + 1);
 }).join('\n');
-const context = { exports: {} };
+const context = { exports: {}, Edge: { Top: 'top' } };
 vm.runInNewContext(ts.transpileModule('export class Page {' + methods + '}', {
   compilerOptions: { module: ts.ModuleKind.CommonJS }
 }).outputText, context);
@@ -55,6 +56,26 @@ for (const width of [600, 673, 1077, 1440]) {
   }
 }
 const phone = page(440, 0);
+for (const index of [0, 1]) {
+  const feed = page(440, index);
+  feed.isLoggedIn = feed.isDynLoaded = true;
+  let offset = 680, scrolls = 0, refreshes = 0;
+  const active = feed.dynScroller();
+  feed.statusBarHeight = 24;
+  active.getItemRect = () => offset > 0 ? { y: 0, height: 0 } : { y: 80, height: 120 };
+  active.currentOffset = () => ({ yOffset: offset });
+  active.scrollEdge = (edge, options) => {
+    assert.equal(edge, 'top');
+    assert.equal(options.velocity, 680 / 0.32);
+    offset = 0;
+    scrolls++;
+  };
+  feed.onRefresh = () => { refreshes++; };
+  feed.onReselectDynamics();
+  assert.deepEqual([offset, scrolls, refreshes], [0, 1, 0]);
+  feed.onReselectDynamics();
+  assert.deepEqual([scrolls, refreshes], [1, 1]);
+}
 assert.equal(phone.isLargeScreen(), false);
 phone.selectUp(phone.upList[0]);
 assert.equal(phone.filterType, 'up'); assert.equal(phone.lastTabsIndex, 1, 'phone keeps established selection flow');

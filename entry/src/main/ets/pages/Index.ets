@@ -72,6 +72,7 @@ struct Index {
   @StorageLink('continuationMainTab') @Watch('updateHomeActivity') activeTab: number = 0;
   @StorageLink('navStackDepth') @Watch('onNavDepthChanged') navStackDepth: number = 0;
   private readonly pageStack: NavPathStack = new NavPathStack();
+  @StorageProp('bottomBarAutoHide') bottomBarAutoHide: boolean = true;
   @StorageLink('floatingBottomBar') @Watch('updateSearchVisibility') floatingBottomBar: boolean = true;
   @StorageLink('homeBarsHidden') @Watch('updateSearchVisibility') bottomBarHidden: boolean = false;
   @StorageLink('homeSearchRowHeight') searchRowHeight: number = HOME_SEARCH_ROW_HEIGHT;
@@ -349,14 +350,10 @@ struct Index {
   private selectTab(index: number): void {
     this.lastExitBackTime = 0;
     if (index === this.activeTab) {
-      if (index === 0 || index === 1) {
-        const offset = index === 0 ? this.homeScrollOffset : (AppStorage.get<number>('dynScrollOffset') ?? 0);
-        if (Math.abs(offset) > 5) {
-          AppStorage.setOrCreate('scrollToTopFlag', Date.now());
-        } else {
-          const key = index === 0 ? 'refreshHomeFlag' : 'refreshDynamicsFlag';
-          AppStorage.setOrCreate(key, (AppStorage.get<number>(key) ?? 0) + 1);
-        }
+      if (index === 1) {
+        AppStorage.setOrCreate('reselectDynamicsFlag', Date.now());
+      } else if (index === 0) {
+        AppStorage.setOrCreate(`reselectHomeChannel${this.channel}`, Date.now());
       }
       return;
     }
@@ -581,7 +578,7 @@ struct Index {
             FloatingBottomBar({
               activeIndex: this.activeTab,
               pageActive: this.pageVisible,
-              hidden: this.activeTab === 0 && this.bottomBarHidden,
+              hidden: this.bottomBarAutoHide && this.activeTab === 0 && this.bottomBarHidden,
               onSelect: (index: number) => this.selectTab(index)
             })
           }.width('100%').height('100%').hitTestBehavior(HitTestMode.Transparent).zIndex(10)

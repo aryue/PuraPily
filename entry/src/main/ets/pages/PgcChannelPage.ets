@@ -10,7 +10,7 @@ import { GlassMaterial } from '../utils/GlassMaterial';
 import { HOME_SEARCH_ROW_HEIGHT, homeHeaderTopInset } from '../utils/HomeHeaderLayout';
 import { HomeBarScrollTracker } from '../utils/HomeBarScrollTracker';
 import { HomeRefreshIndicator } from '../components/HomeRefreshIndicator';
-import { publishHomeScrollOffset } from '../utils/HomeScrollOffset';
+import { publishHomeScrollOffset, scrollHomeFeedToTop } from '../utils/HomeScrollOffset';
 /**
  * PgcChannelPage.ets — 番剧/影视频道页（首页频道体系内嵌）
  *
@@ -59,7 +59,8 @@ export struct PgcChannelPage {
   @StorageLink('cardListMargin') cardListMargin: number = 12;
   @StorageLink('da') da: boolean = false;
   @StorageLink('refreshHomeFlag') @Watch('onRefreshFlagChange') refreshFlag: number = 0;
-  @StorageLink('scrollToTopFlag') @Watch('onScrollToTop') scrollToTopFlag: number = 0;
+  @StorageProp('reselectHomeChannel4') @Watch('onReselectHome') reselectAnimeFlag: number = 0;
+  @StorageProp('reselectHomeChannel5') @Watch('onReselectHome') reselectFilmFlag: number = 0;
   // ⭐ 番剧索引面板展开/收起信号（Index.ets 索引按钮驱动；仅番剧 seasonType=1 响应）
   @StorageLink('pgcIndexPanelSignal') @Watch('onIndexPanelSignal') pgcIndexPanelSignal: number = 0;
 
@@ -168,15 +169,24 @@ export struct PgcChannelPage {
   }
 
   private onRefreshFlagChange(): void {
-    this.loadData(true);
+    if (AppStorage.get<boolean>('homeFeedActive') && AppStorage.get<number>('homeChannelIndex') === this.channelIndex) {
+      this.isRefreshing = true;
+    }
   }
 
-  private onScrollToTop(): void {
-    this.readingPosition.reset();
+  private onReselectHome(property: string): void {
+    if (property !== (this.channelIndex === 4 ? 'reselectAnimeFlag' : 'reselectFilmFlag')) return;
     if (!AppStorage.get<boolean>('homeFeedActive') || AppStorage.get<number>('homeChannelIndex') !== this.channelIndex) return;
-    if (this.scroller) {
-      this.scroller.scrollToIndex(0, !this.da, ScrollAlign.START);
+    this.readingPosition.reset();
+    const scroller = this.scroller;
+    if (scroller && !scrollHomeFeedToTop(scroller, this.da, this.feedStartInset())) {
+      this.isRefreshing = true;
     }
+  }
+
+  private feedStartInset(): number {
+    return homeHeaderTopInset(this.statusBarHeight, this.hideStatusBar, this.homeSearchRowHeight) +
+        (this.isLoading && this.dataSource.totalCount() === 0 ? 0 : this.cardListMargin / 2);
   }
 
   // ⭐ 防重入：面板信号与 Refresh 回调可能同时触发加载，避免重复请求导致信息流重置
@@ -194,7 +204,7 @@ export struct PgcChannelPage {
       // 避免 Refresh 组件 onStateChange 回调再次触发 onRefresh 导致重复加载（信息流重置）
       if (!silent) {
         // 首次无内容时由统一的首次加载提示负责，不能再启动下拉刷新提示。
-        this.isRefreshing = this.dataSource.totalCount() > 0;
+        this.isRefreshing = this.isRefreshing || this.dataSource.totalCount() > 0;
       }
       this.pageNum = 1;
     }
@@ -204,7 +214,6 @@ export struct PgcChannelPage {
       const list = await fetchPgcSeasonsByParams(this.seasonType, this.pageNum, this.PAGE_SIZE, this.indexParams);
       if (generation !== this.loadGeneration) return;
       this.isLoading = false;
-      this.isRefreshing = false;
       if (list.length === 0) {
         this.hasMore = false;
         return;
@@ -218,7 +227,10 @@ export struct PgcChannelPage {
       this.pageNum++;
     } finally {
       if (generation === this.loadGeneration) {
-        if (isRefresh) this.isLoadingData = false;
+        if (isRefresh) {
+          this.isLoadingData = false;
+          this.isRefreshing = false;
+        }
         else this.isLoadingMore = false;
       }
     }
@@ -913,8 +925,7 @@ export struct PgcChannelPage {
       }
       .width('100%').height('100%')
       .id(`home-pgc-grid-${this.channelIndex}`)
-      .contentStartOffset(homeHeaderTopInset(this.statusBarHeight, this.hideStatusBar, this.homeSearchRowHeight) +
-        (this.isLoading && this.dataSource.totalCount() === 0 ? 0 : this.cardListMargin / 2))
+      .contentStartOffset(this.feedStartInset())
       .lanes(this.gridColumns(), this.cardListMargin)
       // Prepare one extra complete row while idle; keep the return fling free of speculative work.
       .cachedCount({ minCount: this.cacheMinRows, maxCount: PGC_IDLE_CACHE_ROWS }, false)
@@ -962,11 +973,8 @@ export struct PgcChannelPage {
     })
     .onStateChange((refreshStatus: RefreshStatus) => {
       this.refreshReady = refreshStatus === RefreshStatus.OverDrag;
-      // 长按下拉跳搜索暂不启用，只做普通刷新
-      if (refreshStatus === RefreshStatus.Refresh) {
-        this.onRefresh();
-      }
     })
+    .onRefreshing(() => this.onRefresh())
     .width('100%')
     .height('100%')
     .backgroundColor('transparent')

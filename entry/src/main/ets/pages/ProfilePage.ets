@@ -87,6 +87,8 @@ export struct ProfilePage {
   @StorageLink('otherCardGlassInvert') otherCardGlassInvert: boolean = false;
   @StorageLink('otherCardGlassThickness') otherCardGlassThickness: string = 'thick';
   @StorageLink('hideNavigationIndicator') hideNavigationIndicator: boolean = false;
+  @StorageProp('bottomBarAutoHide') bottomBarAutoHide: boolean = true;
+  @StorageProp('commentEntryAutoHide') commentEntryAutoHide: boolean = true;
   @StorageLink('floatingBottomBar') floatingBottomBar: boolean = true;
   @StorageLink('bottomBarSmartGrip') bottomBarSmartGrip: boolean = false;
   @StorageLink('navIndicatorHeight') navIndicatorHeight: number = 0;
@@ -1009,6 +1011,24 @@ export struct ProfilePage {
               Toggle({ type: ToggleType.Switch, isOn: this.floatingBottomBar }).selectedColor('#D34E7E')
               .accessibilityText('悬浮底栏')
               .onChange((value: boolean) => this.referenceSaveBoolean('floatingBottomBar', value))
+            }.width('100%').constraintSize({ minHeight: 56 }).padding({ left: 16, right: 16, top: 12, bottom: 12 })
+            Row({ space: 12 }) {
+              Column({ space: 4 }) {
+                Text('悬浮底栏随滚动隐藏').fontSize(15).fontColor(this.isDarkMode ? '#E7E9EB' : '#18191C')
+                Text('首页上滑隐藏，下滑显示').fontSize(12).fontColor('#757A81')
+              }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+              Toggle({ type: ToggleType.Switch, isOn: this.bottomBarAutoHide }).selectedColor('#D34E7E')
+                .accessibilityText('悬浮底栏随滚动隐藏')
+                .onChange((value: boolean) => this.referenceSaveBoolean('bottomBarAutoHide', value))
+            }.width('100%').constraintSize({ minHeight: 56 }).padding({ left: 16, right: 16, top: 12, bottom: 12 })
+            Row({ space: 12 }) {
+              Column({ space: 4 }) {
+                Text('评论输入框随滚动隐藏').fontSize(15).fontColor(this.isDarkMode ? '#E7E9EB' : '#18191C')
+                Text('播放页评论区上滑隐藏，下滑显示').fontSize(12).fontColor('#757A81')
+              }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+              Toggle({ type: ToggleType.Switch, isOn: this.commentEntryAutoHide }).selectedColor('#D34E7E')
+                .accessibilityText('评论输入框随滚动隐藏')
+                .onChange((value: boolean) => this.referenceSaveBoolean('commentEntryAutoHide', value))
             }.width('100%').constraintSize({ minHeight: 56 }).padding({ left: 16, right: 16, top: 12, bottom: 12 })
             Row({ space: 12 }) {
               Column({ space: 4 }) {

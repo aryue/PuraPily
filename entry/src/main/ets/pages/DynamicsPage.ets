@@ -241,8 +241,7 @@ export struct DynamicsPage {
   // ⭐ 登录 Cookie（变化时重载动态，覆盖登录/退出场景）
   @StorageLink('biliCookie') @Watch('onCookieChange') biliCookie: string = '';
   // ⭐ 底栏重复点击刷新信号 / 回顶信号
-  @StorageProp('refreshDynamicsFlag') @Watch('onRefreshDynamicsFlag') refreshDynamicsFlag: number = 0;
-  @StorageProp('scrollToTopFlag') @Watch('onScrollToTopFlag') scrollToTopFlag: number = 0;
+  @StorageProp('reselectDynamicsFlag') @Watch('onReselectDynamics') reselectDynamicsFlag: number = 0;
 
   private videoScroller: Scroller = new Scroller();
   private allScroller: Scroller = new Scroller();
@@ -362,25 +361,27 @@ export struct DynamicsPage {
     }
   }
 
-  /** 底栏重复点击动态 Tab（已置顶）→ 刷新 */
-  private onRefreshDynamicsFlag(): void {
-    if (this.isLoggedIn && this.isDynLoaded) {
+  /** 重复点击底栏时，按当前动态列表的实际位置决定回顶或刷新。 */
+  private onReselectDynamics(): void {
+    if (!this.isLoggedIn) return;
+    const scroller = this.dynScroller();
+    const firstItem = scroller.getItemRect(0);
+    if (firstItem.height <= 0 || firstItem.y < this.feedStartInset() - 5) {
+      // 按剩余距离调整速度，长列表也能在约 0.32 秒内滑回顶部。
+      const distance = firstItem.height > 0 ? this.feedStartInset() - firstItem.y :
+        scroller.currentOffset().yOffset;
+      scroller.scrollEdge(Edge.Top, { velocity: Math.max(1200, distance / 0.32) });
+    } else if (this.isDynLoaded) {
       this.onRefresh();
     }
   }
 
-  /** 底栏重复点击动态 Tab（未置顶）→ 回顶 */
-  private onScrollToTopFlag(): void {
-    this.dynScroller().scrollTo({
-      xOffset: 0,
-      yOffset: 0,
-      animation: { duration: 300, curve: Curve.EaseOut }
-    });
+  private feedStartInset(): number {
+    return 44 + this.statusBarHeight + 12;
   }
 
-  /** ⭐ 动态信息流滚动：上报偏移 + 显隐顶部分类栏/底部栏（仿 HomePage 阈值逻辑） */
+  /** 动态信息流滚动时显隐顶部分类栏和底栏。 */
   private onDynFeedScroll(absoluteOffset: number): void {
-    AppStorage.set('dynScrollOffset', absoluteOffset);
     const delta = absoluteOffset - this.lastDynScrollY;
     if (absoluteOffset < 5) {
       // 回到顶部：复位显示胶囊与底栏
@@ -1530,7 +1531,7 @@ export struct DynamicsPage {
       }
       .width('100%').height('100%').lanes(1)
       .padding({ left: 12, right: 12 })
-      .contentStartOffset(44 + this.statusBarHeight + 12)
+      .contentStartOffset(this.feedStartInset())
       .id(`dynamic-feed-${index}`)
       .contentEndOffset(this.floatingBottomBar ? 84 + this.navIndicatorHeight : 0)
       .scrollBar(BarState.Off).edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true }).cachedCount(4)

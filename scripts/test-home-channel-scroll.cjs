@@ -135,40 +135,35 @@ const index = Object.assign(new indexContext.exports.Subject(), {
   homeScrollOffset: 240,
   lastExitBackTime: 0
 });
-index.selectTab(0);
-assert.ok(indexStorage.get('scrollToTopFlag') > 0, 'home reselect still requests feed top');
-assert.equal(indexStorage.get('refreshHomeFlag'), undefined, 'a scrolled feed scrolls instead of refreshing');
-assert.equal(indexStorage.get('homeBarsHidden'), undefined, 'a visible home tab must not rewrite header visibility');
-assert.equal(indexStorage.get('tabBarHidden'), undefined);
-
-for (const [page, channel] of [['HomePage.ts', 2], ['DiscoverPage.ts', 3], ['LivePage.ts', 1]]) {
-  const source = fs.readFileSync(`${cache}/pages/${page}`, 'utf8');
-  const methodStart = source.indexOf('onScrollToTop()');
-  const methodEnd = source.indexOf('\n    private ', methodStart + 1);
-  const method = source.slice(methodStart, methodEnd < 0 ? source.length : methodEnd);
-  assert.ok(method.includes("homeChannelIndex') !== "),
-    `${page} must only return its active channel to top`);
-  assert.ok(method.includes(String(channel)), `${page} must check channel ${channel}`);
-  if (page === 'DiscoverPage.ts') {
-    assert.ok(method.includes('scrollToIndex(0'), `${page} must align the first item to the content start`);
-  }
-  if (page === 'LivePage.ts') {
-    assert.ok(method.includes('scrollTo({ xOffset: 0, yOffset: 0'),
-      'LivePage uses a Scroll and must return its padding origin to zero');
-  }
+for (const cachedOffset of [0, 240]) {
+  index.channel = 3;
+  index.homeScrollOffset = cachedOffset;
+  index.selectTab(0);
+  assert.ok(indexStorage.get('reselectHomeChannel3') > 0);
+  assert.equal(indexStorage.get('reselectHomeChannel2'), undefined);
+  assert.equal(indexStorage.get('refreshHomeFlag'), undefined);
 }
-const pgcSource = fs.readFileSync(`${cache}/pages/PgcChannelPage.ts`, 'utf8');
-const pgcStart = pgcSource.indexOf('onScrollToTop()');
-const pgcEnd = pgcSource.indexOf('\n    private ', pgcStart + 1);
-assert.ok(pgcSource.slice(pgcStart, pgcEnd).includes('this.channelIndex'),
-  'PgcChannelPage must only return its own season channel to top');
-assert.ok(pgcSource.slice(pgcStart, pgcEnd).includes('scrollToIndex(0, !this.da, ScrollAlign.START)'),
-  'return to the first group with the list header clearance visible');
 
-const regionSource = fs.readFileSync(`${cache}/pages/RegionChannelPage.ts`, 'utf8');
-const regionStart = regionSource.indexOf('onScrollToTop()');
-const regionEnd = regionSource.indexOf('\n    private ', regionStart + 1);
-assert.ok(regionSource.slice(regionStart, regionEnd).includes('scrollToIndex(0'),
-  'RegionChannelPage must align the first item to the content start');
+offsetContext.Edge = { Top: 'top' };
+const scrollToTop = offsetContext.exports.scrollHomeFeedToTop;
+for (const [offset, inset, first, shouldScroll] of [
+  [0, undefined, null, false], [240, undefined, null, true],
+  [0, 80, { width: 500, y: 80 }, false], [0, 80, { width: 500, y: 14 }, true], [0, 80, { width: 500, y: 78 }, true],
+  [1500, 80, { width: 500, y: -1420 }, true], [900, 80, { width: 0, y: 0 }, true]
+]) {
+  let calls = 0;
+  const scroller = { currentOffset: () => ({ yOffset: offset }), getItemRect: () => first,
+    scrollEdge(edge, options) { assert.equal(edge, 'top'); assert.ok(options.velocity > 0); calls++; } };
+  assert.equal(scrollToTop(scroller, false, inset), shouldScroll);
+  assert.equal(calls, Number(shouldScroll));
+}
+for (const page of ['HomePage', 'DiscoverPage', 'LivePage', 'RegionChannelPage', 'PgcChannelPage']) {
+  const source = fs.readFileSync(`${cache}/pages/${page}.ts`, 'utf8');
+  const start = source.indexOf('private onReselectHome(');
+  assert.ok(start >= 0);
+  const method = source.slice(start, source.indexOf('\n    }', start));
+  assert.ok(method.includes('homeChannelIndex') || method.includes('this.isActive()'));
+  assert.ok(method.includes('scrollHomeFeedToTop') && method.includes('this.isRefreshing = true'));
+}
 
 console.log(`PASS home channel scroll publishing and popular indexed viewport (${firstReads} reads)`);

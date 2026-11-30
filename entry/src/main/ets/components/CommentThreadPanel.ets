@@ -1,3 +1,4 @@
+import { HomeBarScrollTracker } from '../utils/HomeBarScrollTracker';
 import { FloatingCommentEntry } from './FloatingCommentEntry';
 import { VideoDetail, getCommentDetail } from '../api/BilibiliApi';
 import { ObservableComment } from '../model/ObservableComment';
@@ -22,6 +23,8 @@ export struct CommentThreadPanel {
   private page: number = 0;
   private requestVersion: number = 0;
   private alive: boolean = false;
+  @State private commentEntryHidden: boolean = false;
+  private commentEntryScroll: HomeBarScrollTracker = new HomeBarScrollTracker();
   private scroller: Scroller = new Scroller();
   onClose?: () => void;
   onViewConversation?: (reply: ObservableComment) => void;
@@ -136,9 +139,14 @@ export struct CommentThreadPanel {
       }.width('100%').layoutWeight(1).constraintSize({ minHeight: 0 }).scrollBar(BarState.Off)
         .contentEndOffset(56 + this.bottomInset)
         .edgeEffect(EdgeEffect.Spring).id('comment_thread_list')
+        .onWillScroll((offset: number, _state: ScrollState, source: ScrollSource) => {
+          const hidden = this.commentEntryScroll.update(offset, source);
+          if (hidden !== undefined) this.commentEntryHidden = hidden;
+          return { offsetRemain: offset };
+        })
         .onReachEnd(() => { if (!this.failed) this.loadReplies(); })
     }.width('100%').height('100%')
-      FloatingCommentEntry({ bottomInset: this.bottomInset,
+      FloatingCommentEntry({ scrollHidden: this.commentEntryHidden, bottomInset: this.bottomInset,
         onOpen: () => { this.onReply?.(this.comment.rpid, this.comment.rpid, this.comment.member?.uname ?? ''); } })
     }.width('100%').height('100%').backgroundColor(this.isDarkMode ? '#17181A' : '#FFFFFF')
       .borderRadius({ topLeft: 12, topRight: 12 }).clip(true)

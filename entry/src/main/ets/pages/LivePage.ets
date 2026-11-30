@@ -13,7 +13,7 @@ import { VideoCardMoreButton } from '../components/VideoCardMoreButton';
 import { HomeBarScrollTracker } from '../utils/HomeBarScrollTracker';
 import { HomeRefreshIndicator } from '../components/HomeRefreshIndicator';
 import { VibrateUtils } from '../utils/VibrateUtils';
-import { publishHomeScrollOffset } from '../utils/HomeScrollOffset';
+import { publishHomeScrollOffset, scrollHomeFeedToTop } from '../utils/HomeScrollOffset';
 /**
  * LivePage.ets — 直播信息流页面（B站风格）
  *
@@ -64,7 +64,7 @@ export struct LivePage {
   @StorageLink('statusBarHeight') statusBarHeight: number = 0;
   @StorageLink('hideStatusBar') hideStatusBar: boolean = false;
   @StorageLink('homeSearchRowHeight') homeSearchRowHeight: number = HOME_SEARCH_ROW_HEIGHT;
-  @StorageLink('scrollToTopFlag') @Watch('onScrollToTop') scrollToTopFlag: number = 0;
+  @StorageProp('reselectHomeChannel1') @Watch('onReselectHome') reselectHomeFlag: number = 0;
   @StorageLink('tabBarHidden') tabBarHidden: boolean = false;
   @StorageLink('refreshLiveFlag') @Watch('onRefreshFlagChange') refreshFlag: number = 0;
   @StorageLink('cardTransparentStyle') cardTransparentStyle: boolean = false;
@@ -305,17 +305,17 @@ export struct LivePage {
 
 
 
-  private onScrollToTop(): void {
-    this.readingPosition.reset();
+  private onReselectHome(): void {
     if (!AppStorage.get<boolean>('homeFeedActive') || AppStorage.get<number>('homeChannelIndex') !== 1) return;
-    if (this.scroller) {
-      this.scroller.scrollTo({ xOffset: 0, yOffset: 0, animation: { duration: this.da ? 0 : 300 } });
+    this.readingPosition.reset();
+    const scroller = this.scroller;
+    if (scroller && !scrollHomeFeedToTop(scroller, this.da)) {
+      this.isRefreshing = true;
     }
   }
 
   private onRefreshFlagChange(): void {
-    this.loadLiveRooms(true);
-    this.loadFollowedLiveRooms();
+    this.isRefreshing = true;
   }
 
   private onRefresh(): void {

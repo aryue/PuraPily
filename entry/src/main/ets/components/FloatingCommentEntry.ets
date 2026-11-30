@@ -3,6 +3,8 @@ import { NativeGlassCapsule } from './NativeGlassCapsule';
 /** Overlay only the capsule; the surrounding area remains available to the list. */
 @Component
 export struct FloatingCommentEntry {
+  @StorageProp('commentEntryAutoHide') commentEntryAutoHide: boolean = true;
+  @Prop scrollHidden: boolean = false;
   @Prop placeholder: string = '发条评论吧';
   @Prop bottomInset: number = 0;
   // A host that knows its width keeps the touch surface and content in the same
@@ -32,6 +34,10 @@ export struct FloatingCommentEntry {
         }
       }
     }.width(this.entryWidth > 0 ? this.entryWidth : '94%').height(40).margin({ bottom: 8 + this.bottomInset })
+      .translate({ y: this.commentEntryAutoHide && this.scrollHidden ? 48 + this.bottomInset : 0 })
+      .opacity(this.commentEntryAutoHide && this.scrollHidden ? 0 : 1)
+      .animation({ duration: 220, curve: Curve.EaseOut, expectedFrameRateRange: { min: 60, max: 120, expected: 120 } })
+      .hitTestBehavior(this.commentEntryAutoHide && this.scrollHidden ? HitTestMode.None : HitTestMode.Default)
       .onAreaChange((_old: Area, area: Area) => {
         if (this.entryWidth > 0) return;
         const width = Number(area.width);

@@ -1,3 +1,4 @@
+import { scrollHomeFeedToTop } from '../utils/HomeScrollOffset';
 import { armChannelCover } from '../services/HomeCardMorphSource';
 import { HomeChannelReadingPosition } from '../utils/HomeChannelReadingPosition';
 import { HomeEntranceRows } from '../utils/HomeEntranceRows';
@@ -38,7 +39,7 @@ export struct DiscoverPage {
   @StorageLink('navIndicatorHeight') navIndicatorHeight: number = 0;
   @StorageLink('floatingBottomBar') floatingBottomBar: boolean = true;
   @StorageLink('homeSearchRowHeight') homeSearchRowHeight: number = HOME_SEARCH_ROW_HEIGHT;
-  @StorageLink('scrollToTopFlag') @Watch('onScrollToTop') scrollToTopFlag: number = 0;
+  @StorageProp('reselectHomeChannel3') @Watch('onReselectHome') reselectHomeFlag: number = 0;
   @StorageLink('hideStatusBar') hideStatusBar: boolean = false;
   @StorageLink('pageShowCounter') @Watch('onPageShowReset') pageShowCounter: number = 0;
   @StorageLink('refreshDiscoverFlag') @Watch('onRefreshDiscoverFlagChange') refreshDiscoverFlag: number = 0;
@@ -116,9 +117,6 @@ export struct DiscoverPage {
   // 入场动画相关
 
   async aboutToAppear() {
-    if (AppStorage.get('scrollToTopFlag') === undefined) {
-      AppStorage.setOrCreate('scrollToTopFlag', 0);
-    }
     this.getStatusBarHeight();
     await this.initOrientationAndMediaQuery();
     this.loadData(true);
@@ -167,18 +165,17 @@ export struct DiscoverPage {
     }
   }
 
-  private onScrollToTop() {
-    this.readingPosition.reset();
+  private onReselectHome(): void {
     if (!AppStorage.get<boolean>('homeFeedActive') || AppStorage.get<number>('homeChannelIndex') !== 3) return;
-    if (this.externalScroller) {
-      this.externalScroller.scrollToIndex(0, !this.da, ScrollAlign.START);
+    this.readingPosition.reset();
+    const scroller = this.externalScroller;
+    if (scroller && !scrollHomeFeedToTop(scroller, this.da, homeHeaderTopInset(this.statusBarHeight, this.hideStatusBar, this.homeSearchRowHeight))) {
+      this.isRefreshing = true;
     }
   }
 
   private onRefreshDiscoverFlagChange() {
-    this.loadData(true);
-    // ⭐ 程序化刷新不触发 Refresh 下拉头部
-    this.isRefreshing = false;
+    this.isRefreshing = true;
   }
 
   // 通过窗口属性更新方向（用于手动触发）
@@ -245,7 +242,7 @@ export struct DiscoverPage {
       this.pageNum = 1;
       this.hasMore = true;
       this.isLoading = true;
-      this.isRefreshing = this.dataSource.totalCount() > 0;
+      this.isRefreshing = this.isRefreshing || this.dataSource.totalCount() > 0;
     } else {
       if (this.isLoadingMore || !this.hasMore) return;
       this.isLoadingMore = true;

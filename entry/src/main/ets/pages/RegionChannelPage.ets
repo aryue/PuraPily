@@ -15,7 +15,7 @@ import { prefetchVideoPlayback } from '../api/BilibiliApi';
 import { FirstScreenDataSource } from '../model/FirstScreenDataSource';
 import { logError } from '../utils/Logger';
 import { VideoCardFeedback } from '../services/VideoCardFeedback';
-import { publishHomeScrollOffset } from '../utils/HomeScrollOffset';
+import { publishHomeScrollOffset, scrollHomeFeedToTop } from '../utils/HomeScrollOffset';
 
 class RegionContentState {
   items: RecommendItem[] = [];
@@ -43,7 +43,7 @@ export struct RegionChannelPage {
   @StorageLink('navIndicatorHeight') navIndicatorHeight: number = 0;
   @StorageLink('hideStatusBar') hideStatusBar: boolean = false;
   @StorageLink('refreshHomeFlag') @Watch('onRefreshFlagChange') refreshFlag: number = 0;
-  @StorageLink('scrollToTopFlag') @Watch('onScrollToTop') scrollToTopFlag: number = 0;
+  @StorageProp('reselectHomeChannel0') @Watch('onReselectHome') reselectHomeFlag: number = 0;
   @State selectedRid: number = 0;
   @StorageLink('cardFeedbackRevision') @Watch('onCardFeedbackChange') feedbackRevision: number = 0;
   @State isLoading: boolean = true;
@@ -98,10 +98,16 @@ export struct RegionChannelPage {
     });
     if (!this.transitionActive) this.restoreRegion(this.regionState(this.selectedRid));
   }
-  private onRefreshFlagChange(): void { if (this.isActive()) void this.loadRanking(true); }
-  private onScrollToTop(): void {
+  private onRefreshFlagChange(): void {
+    if (this.isActive() && !this.transitionActive) this.isRefreshing = true;
+  }
+  private onReselectHome(): void {
+    if (!this.isActive() || this.transitionActive) return;
     this.readingPositions[this.activePane].reset();
-    if (this.isActive()) this.currentScroller().scrollToIndex(0, true, ScrollAlign.START);
+    const scroller = this.currentScroller();
+    if (scroller && !scrollHomeFeedToTop(scroller, false, homeHeaderTopInset(this.statusBarHeight, this.hideStatusBar, this.homeSearchRowHeight))) {
+      this.isRefreshing = true;
+    }
   }
 
   private regionState(rid: number): RegionContentState {
@@ -355,7 +361,7 @@ export struct RegionChannelPage {
           ListItem() {
             Column({ space: 12 }) {
               Text('暂未获取到内容').fontSize(14).fontColor(this.pageWallpaperEnabled ? (this.isDarkMode ? '#C9CDD3' : '#50545A') : '#999999')
-              Text('点击重试').fontSize(13).fontColor(this.customThemeColor).onClick(() => { void this.loadRanking(true); })
+              Text('点击重试').fontSize(13).fontColor(this.customThemeColor).onClick(() => { this.isRefreshing = true; })
             }.width('100%').height(220).justifyContent(FlexAlign.Center)
           }
         }

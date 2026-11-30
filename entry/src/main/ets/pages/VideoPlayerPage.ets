@@ -36,6 +36,7 @@ import { ReferencePlayerAction } from '../components/PlayerEngagementControls';
 import { PlayerVideoIntro, PlayerVideoIntroTags } from '../components/PlayerVideoIntro';
 import { HeaderGlassControl } from '../components/HeaderGlassControl';
 import { NativeGlassInput } from '../components/NativeGlassInput';
+import { HomeBarScrollTracker } from '../utils/HomeBarScrollTracker';
 import { FloatingCommentEntry } from '../components/FloatingCommentEntry';
 import { PageWallpaper } from '../components/PageWallpaper';
 import { PageHeader } from '../components/PageHeader';
@@ -3518,6 +3519,8 @@ export struct VideoPlayerPage {
   private episodeSwitchJob_: Promise<void> | null = null;
   private pendingEpisodeIndex_: number = -1;
   @State referenceEpisodeSelection: number = -1;
+  @State private commentEntryHidden: boolean = false;
+  private commentEntryScroll: HomeBarScrollTracker = new HomeBarScrollTracker();
   private commentScroller: ListScroller = new ListScroller()  // 评论区滚动控制器（List 专用）
   private fsCommentScroller: ListScroller = new ListScroller() // 全屏评论浮层专用（与竖屏 List 隔离，避免同屏双 List 共用 scroller 互相污染滚动状态）
   private referenceIntroScrollState: ScrollState = ScrollState.Idle;
@@ -11645,7 +11648,13 @@ export struct VideoPlayerPage {
       onMoreReplies: (comment: ObservableComment): void => { this.loadMoreReplies(comment); },
       onReply: (root: number, parent: number, name: string) => this.openCommentSheet('reply', root, parent, name),
       filterFrameOffset: (offset: number) => this.filterCommentFrameOffset(offset),
-      filterScrollOffset: (offset: number, source: ScrollSource) => this.filterCommentScrollOffset(offset, source),
+      filterScrollOffset: (offset: number, source: ScrollSource) => {
+        if (inRefresh && this.commentCount_ > 0) {
+          const hidden = this.commentEntryScroll.update(offset, source);
+          if (hidden !== undefined) this.commentEntryHidden = hidden;
+        }
+        return this.filterCommentScrollOffset(offset, source);
+      },
       onMore: (): void => { this.loadMC(); }
     })
   }
@@ -15168,7 +15177,8 @@ export struct VideoPlayerPage {
         this.commentListCore(false, !this.isLs && this.referenceFeedComments, true)
       }.width('100%').height('100%')
         .onRefreshing(() => this.refreshReferenceComments())
-      FloatingCommentEntry({ bottomInset: this.navIndicatorHeight,
+        .onAppear(() => { this.commentEntryHidden = false; })
+      FloatingCommentEntry({ bottomInset: this.navIndicatorHeight, scrollHidden: this.commentEntryHidden,
         // ⭐ 这里不能带 `!this.fs`：全屏态该页被全屏底板盖住，宽度按 cw 算看不出来；
         //    退出到分栏的 200ms 里副栏已经露出，若还按 cw 算，落位那一刻会突然缩窄一截。
         entryWidth: this.referenceLayoutPixel((this.isLs ? this.referenceLandscapeTabWidth(1) : this.cw) * 0.94),
