@@ -6,6 +6,8 @@ import { deviceInfo } from '@kit.BasicServicesKit';
 export struct NativeCardGlass {
   @Prop surfaceWidth: number = 0;
   @Prop surfaceHeight: number = 0;
+  @Prop opaqueCoverHeight: number = 0;
+  @Prop opaqueCoverWidth: number = 0;
   @Prop radius: number = 4;
   @Prop clearGlass: boolean = false;
   @Prop otherCards: boolean = false;
@@ -17,6 +19,7 @@ export struct NativeCardGlass {
   @StorageLink('otherCardGlassTint') otherTintEnabled: boolean = true;
   @StorageLink('otherCardGlassInvert') otherInvertEnabled: boolean = false;
   @StorageLink('nativeCardLightActive') externalLightActive: boolean = false;
+  private hasLightReceiver: boolean = false;
   @State private supported: boolean = false;
 
   aboutToAppear(): void {
@@ -29,6 +32,15 @@ export struct NativeCardGlass {
   private inverted(): boolean {
     if (this.clearGlass) return true;
     return this.otherCards ? this.otherInvertEnabled : this.invertEnabled;
+  }
+
+  private baseInsetTop(): number {
+    // Keep the upper material edge and its blur margin behind the opaque video cover.
+    return Math.max(0, Math.min(this.opaqueCoverHeight, this.surfaceHeight) - 32);
+  }
+
+  private baseInsetLeft(): number {
+    return Math.max(0, Math.min(this.opaqueCoverWidth, this.surfaceWidth) - 32);
   }
 
   private materialStyle(): uiMaterial.ImmersiveStyle {
@@ -54,15 +66,15 @@ export struct NativeCardGlass {
   @Builder
   private materialSurface() {
     Stack({ alignContent: Alignment.TopStart }) {
-      Column().width(this.surfaceWidth).height(this.surfaceHeight)
-        .position({ x: 16, y: 16 }).borderRadius(this.radius)
+      Column().width(this.surfaceWidth - this.baseInsetLeft()).height(this.surfaceHeight - this.baseInsetTop())
+        .position({ x: 16 + this.baseInsetLeft(), y: 16 + this.baseInsetTop() }).borderRadius(this.radius)
         .systemMaterial(new uiMaterial.ImmersiveMaterial({
           style: this.materialStyle(),
           colorInvert: this.inverted(),
           materialColor: !this.clearGlass && (this.otherCards ? this.otherTintEnabled : this.tintEnabled) ? (this.dark ? '#2017181A' : '#20FFFFFF') : Color.Transparent,
           applyShadow: false, interactive: false, lightEffect: null
         }))
-      if (this.otherCards || this.externalLightActive) {
+      if (this.otherCards || this.hasLightReceiver || this.externalLightActive) {
         // Other-card receivers must also exist on pages without the main tab bar.
         // Native controls supply incident light; the card never creates a touch source.
         // Same native rim-only layer as ping. The center never receives the light effect.
@@ -75,6 +87,8 @@ export struct NativeCardGlass {
             applyShadow: false, interactive: false, lightEffect: { color: Color.White }
           }))
           .clipShape(new Path().commands(this.edgePath())).opacity(0.45)
+          .visibility(this.otherCards || this.externalLightActive ? Visibility.Visible : Visibility.Hidden)
+          .onAppear(() => { this.hasLightReceiver = true; })
       }
     }.width(this.surfaceWidth + 32).height(this.surfaceHeight + 32)
   }

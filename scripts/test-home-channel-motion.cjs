@@ -31,4 +31,18 @@ for (let i = 0; i <= 10000; i++) {
 const h = 1e-6;
 assert.ok(p(h) / h < .001, 'smooth launch');
 assert.ok((1 - p(1 - h)) / h < .001, 'zero terminal velocity');
+const entry = 'entry/src/main/ets/';
+const titleSource = fs.readFileSync(entry + 'pages/Index.ets', 'utf8');
+const pagerSource = fs.readFileSync(entry + 'components/HomeChannelContainer.ets', 'utf8');
+const titleMotion = new Function('HOME_CHANNEL_DURATION', 'HOME_CHANNEL_CURVE',
+  titleSource.match(/private channelTitleMotion\(\): AnimateParam \{([\s\S]+?)\n  \}/)[1]);
+for (const animated of [true, false]) {
+  const motion = titleMotion.call({ channelTitleAnimating: animated }, duration, curve);
+  assert.equal(motion.duration, animated ? duration : 0);
+  assert.equal(motion.curve, curve);
+  assert.deepEqual(motion.expectedFrameRateRange, { min: 60, max: 120, expected: 120 });
+}
+const start = pagerSource.match(/private onTabsAnimationStart\([\s\S]+?\n  \}/)[0];
+assert.doesNotMatch(start, /\.animateTo(?:Immediately)?\(/, 'a title update must not synchronously flush the rest of the feed');
+assert.match(titleSource, /\.translate\(\{ x: tabIndicatorCenter\([^\n]+\n\s*\.animation\(this\.channelTitleMotion\(\)\)/);
 console.log('PASS compiled homepage curve: reference landmarks, continuous velocity, monotonic travel, no overshoot, smooth endpoints.');

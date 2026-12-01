@@ -70,6 +70,9 @@ assert.match(nav, /requestPopHold\(scrollChannel: number = -1, leavePlayer/, 'pl
 const timers = new Map();
 let nextTimer = 0;
 const hold = { popTouches: new Set(), popIdleTimer: -1 };
+const storage = new Map([['homeFeedActive', true], ['homeChannelIndex', 4]]);
+const appStorage = { get: key => storage.get(key), set: (key, value) => storage.set(key, value),
+  setOrCreate: (key, value) => storage.set(key, value) };
 const touchTypes = { Down: 0, Move: 1, Up: 2, Cancel: 3 };
 for (const [method, args] of [
   ['requestPopHold', ['scrollChannel = -1', 'leavePlayer']], ['settlePopCover', ['retirePlayer']],
@@ -78,9 +81,17 @@ for (const [method, args] of [
   ['cancelPopIdle', []], ['schedulePopIdle', []], ['onChannelTouch', ['channel', 'event']]
 ]) {
   const body = nav.match(new RegExp('  (?:private )?' + method + '\\([^\n]*?\\): (?:void|boolean) \\{([\\s\\S]*?)\\n  \\}'))[1];
-  const make = new Function('setTimeout', 'clearTimeout', 'TouchType', `return function(${args.join(',')}){${body}}`);
-  hold[method] = make(fn => { timers.set(++nextTimer, fn); return nextTimer; }, id => timers.delete(id), touchTypes);
+  const make = new Function('setTimeout', 'clearTimeout', 'TouchType', 'AppStorage',
+    `return function(${args.join(',')}){${body.replace(/AppStorage\.get<(boolean|number)>/g, 'AppStorage.get')}}`);
+  hold[method] = make(fn => { timers.set(++nextTimer, fn); return nextTimer; }, id => timers.delete(id), touchTypes, appStorage);
 }
+hold.setChannelScrolling(4, true);
+assert.equal(storage.get('homeScrollingChannel'), 4);
+hold.setChannelScrolling(5, true);
+hold.setChannelScrolling(5, false);
+assert.equal(storage.get('homeScrollingChannel'), 4, 'an adjacent feed cannot end the visible feed scroll');
+hold.setChannelScrolling(4, false);
+assert.equal(storage.get('homeScrollingChannel'), -1);
 function idle() {
   assert.equal(timers.size, 1);
   const [id, fn] = timers.entries().next().value;

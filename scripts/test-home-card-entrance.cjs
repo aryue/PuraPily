@@ -104,7 +104,21 @@ assert.match(source, /observeRecycleComponentCreation\("VideoCardComponent"/,
   'the entrance must host the reusable card body');
 const body = fs.readFileSync(compiled + 'components/VideoCardComponent.ts', 'utf8');
 assert.doesNotMatch(body, /entranceScale/, 'cross-video reuse must exclude the entrance transform and its state');
-assert.match(source, /Stack\.onVisibleAreaChange\(\[0\], \(visible: boolean\) => \{\s*if \(visible\)\s*this\.revealEntrance\(\)/);
+const compiledVisibility = source.match(/Stack\.onVisibleAreaChange\(\[0, 0\.5\], ([\s\S]*?\n\s*\})\);/);
+assert.ok(compiledVisibility, 'one viewport observer handles both card thresholds');
+const visibilityObserver = ts.transpileModule('const callback = ' + compiledVisibility[1] + '; callback;', {
+  compilerOptions: { target: ts.ScriptTarget.ES2020 }
+}).outputText;
+let reveals = 0;
+const halfVisible = [];
+const onVisibility = vm.runInNewContext(visibilityObserver, {
+  revealEntrance: () => reveals++, onHalfVisible: visible => halfVisible.push(visible)
+});
+for (const [up, ratio] of [[true, 0.01], [true, 0.5], [false, 0.49], [false, 0], [true, 1]]) {
+  onVisibility(up, ratio);
+}
+assert.equal(reveals, 3);
+assert.deepEqual(halfVisible, [false, true, false, false, true]);
 const home = fs.readFileSync(compiled + 'pages/HomePage.ts', 'utf8');
 assert.match(home, /new RecommendCardEntrance\(this,/);
 assert.doesNotMatch(home, /observeRecycleComponentCreation\("RecommendCardEntrance"/,

@@ -25,7 +25,7 @@ export struct PgcSeasonCard {
   @StorageProp('cardBorderOpacity') cardBorderOpacity: number = 15;
   @StorageProp('cardBorderFollowTheme') cardBorderFollowTheme: boolean = true;
   @StorageProp('pageWallpaperEnabled') pageWallpaperEnabled: boolean = false;
-  @StorageProp('homeArtworkMask') artworkMask: number = 63;
+  @StorageProp('homeArtworkMask') @Watch('syncCoverArtwork') artworkMask: number = 63;
   @StorageProp('homeMorphFlyingCard') flyingCard: string = '';
   @StorageProp('homeCardMorph') liveMorph: boolean = false;
 
@@ -50,9 +50,14 @@ export struct PgcSeasonCard {
   }
 
   private hostFor(art: CoverArtwork): CoverHomeHost {
-    const host = new CoverHomeHost(art);
+    const retained = homeArtworkRetained(AppStorage.get<number>('homeArtworkMask') ?? 63, this.channelIndex);
+    const host = new CoverHomeHost(art, retained);
     this.liveHost = host;
     return host;
+  }
+
+  private syncCoverArtwork(): void {
+    this.liveHost?.setArtworkRetained(homeArtworkRetained(this.artworkMask, this.channelIndex));
   }
 
   build() {
@@ -64,7 +69,7 @@ export struct PgcSeasonCard {
       Column() {
         // ---- 封面区 ----
         Stack({ alignContent: Alignment.BottomStart }) {
-          if (this.liveMorph && homeArtworkRetained(this.artworkMask, this.channelIndex)) {
+          if (this.liveMorph) {
             ForEach([this.posterArtwork()], (art: CoverArtwork) => {
               NodeContainer(this.hostFor(art)).width('100%').aspectRatio(2 / 3)
             }, (art: CoverArtwork) => art.id + art.url)
@@ -78,6 +83,7 @@ export struct PgcSeasonCard {
         .width('100%').aspectRatio(2 / 3)
         .id(this.coverElementId)
         .visibility(this.flyingCard === this.coverElementId ? Visibility.Hidden : Visibility.Visible)
+        .renderGroup(this.videoCardEdgeLight && this.flyingCard !== this.coverElementId)
         .borderRadius(CHANNEL_CARD_RADIUS)
         .clip(true)
         .backgroundColor(this.isDarkMode ? '#333333' : '#F0F0F0')

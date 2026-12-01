@@ -16,14 +16,19 @@ interface CoverParams {
 
 class CoverLoadState {
   ready: boolean = false;
+  retained: boolean;
+
+  constructor(retained: boolean = true) { this.retained = retained; }
 }
 
 @Builder
 function coverContent($$: CoverParams) {
   Stack({ alignContent: Alignment.Bottom }) {
-    Image($$.art.url).width('100%').height('100%').objectFit(ImageFit.Cover)
-      .autoResize(true).draggable(false).id('home-card-cover-image-' + $$.art.id)
-      .onComplete(() => { $$.loadState.ready = true; })
+    if ($$.loadState.retained) {
+      Image($$.art.url).width('100%').height('100%').objectFit(ImageFit.Cover)
+        .autoResize(true).draggable(false).id('home-card-cover-image-' + $$.art.id)
+        .onComplete(() => { $$.loadState.ready = true; })
+    }
     if ($$.art.count >= 0) {
       Stack({ alignContent: Alignment.Bottom }) {
         Column().width('100%').height(36)
@@ -45,17 +50,20 @@ function coverContent($$: CoverParams) {
 export class CoverFlight extends NodeController {
   private away: boolean = false;
   private detaching: boolean = false;
-  private loadState: CoverLoadState = new CoverLoadState();
+  private loadState: CoverLoadState;
+  private homeArtworkRetained: boolean;
   private badge: number = 1;
   private node?: BuilderNode<[CoverParams]>;
   private home?: CoverHomeHost;
   private playbackOwners: number = 0;
   readonly art: CoverArtwork;
 
-  constructor(ui: UIContext, home: CoverHomeHost, art: CoverArtwork) {
+  constructor(ui: UIContext, home: CoverHomeHost, art: CoverArtwork, retained: boolean = true) {
     super();
     this.home = home;
     this.art = art;
+    this.homeArtworkRetained = retained;
+    this.loadState = new CoverLoadState(retained);
     this.node = new BuilderNode<[CoverParams]>(ui);
     this.node.build(wrapBuilder(coverContent), this.params());
   }
@@ -69,6 +77,20 @@ export class CoverFlight extends NodeController {
   releaseFromPlayback(): void {
     this.playbackOwners--;
     this.disposeIfUnused();
+    this.syncArtwork();
+  }
+
+  setHomeArtworkRetained(retained: boolean): void {
+    this.homeArtworkRetained = retained;
+    this.syncArtwork();
+  }
+
+  private syncArtwork(): void {
+    const retained = this.homeArtworkRetained || this.away || this.playbackOwners > 0;
+    if (!this.node || this.loadState.retained === retained) return;
+    // Release the decoded image while the channel is hidden. The cover and its badges keep their nodes.
+    this.loadState = new CoverLoadState(retained);
+    this.node.update(this.params());
   }
 
   detachHome(): void {
@@ -88,7 +110,7 @@ export class CoverFlight extends NodeController {
     this.node?.update(this.params());
   }
 
-  available(id: string): boolean { return this.loadState.ready && !this.away && this.art.id === id; }
+  available(id: string): boolean { return this.loadState.retained && this.loadState.ready && !this.away && this.art.id === id; }
 
   homeNode(): FrameNode | null { return this.away ? null : this.node?.getFrameNode() ?? null; }
 
@@ -109,6 +131,7 @@ export class CoverFlight extends NodeController {
     this.rebuild();
     this.detaching = false;
     this.setBadge(1);
+    this.syncArtwork();
     this.home?.refresh(this);
   }
 
@@ -116,19 +139,26 @@ export class CoverFlight extends NodeController {
 
 export class CoverHomeHost extends NodeController {
   private artwork: CoverArtwork;
+  private retained: boolean;
   private current?: CoverFlight;
   private mounted: boolean = false;
 
-  constructor(artwork: CoverArtwork) {
+  constructor(artwork: CoverArtwork, retained: boolean = true) {
     super();
     this.artwork = artwork;
+    this.retained = retained;
   }
 
   makeNode(ui: UIContext): FrameNode | null {
     if (!ui) return null;
     this.mounted = true;
-    if (!this.current) this.current = new CoverFlight(ui, this, this.artwork);
+    if (!this.current) this.current = new CoverFlight(ui, this, this.artwork, this.retained);
     return this.current?.homeNode() ?? null;
+  }
+
+  setArtworkRetained(retained: boolean): void {
+    this.retained = retained;
+    this.current?.setHomeArtworkRetained(retained);
   }
 
   aboutToDisappear(): void {

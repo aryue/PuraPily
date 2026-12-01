@@ -4,7 +4,7 @@
  * 频道体系（对齐官方 B 站首页）：
  *   直播 | 推荐 | 热门 | 分区 | 番剧 | 影视
  *
- * - 内容 Tabs 承载全部 6 个频道，分区参与横滑
+ * - 原生 Swiper 承载全部 6 个频道，分区参与横滑
  * - 频道切换入口 = 右上角胶囊标题（Index 持有），此处不再渲染频道 Tab 条
  * - 与 Index 胶囊标题双向同步：胶囊选择频道 ↔ 容器滑动切换
  *   通过 AppStorage key `homeChannelIndex`（0-5）联动
@@ -44,6 +44,11 @@ export interface ChannelTabDef {
   name: string;
 }
 
+interface ChannelJump {
+  from: number;
+  to: number;
+}
+
 /** 首页频道顺序：0=分类 1=直播 2=首页 3=热门 4=番剧 5=影视 */
 export const CHANNEL_TABS: ChannelTabDef[] = [
   { index: 1, name: '直播' },
@@ -75,6 +80,8 @@ export struct HomeChannelContainer {
   /** 标题展示进度独立于频道选择，拖动时不会反过来驱动内容跳页。 */
   @StorageLink('homeChannelPosition') channelPosition: number = 2;
   private pagerWidth: number = 0;
+  @State private requestedChannels: number = 0;
+  @State private settledChannels: number = 0;
   private syncingChannel: boolean = false;
   /** 顶部刷新信号：按当前频道路由 */
   @StorageLink('refreshHomeFlag') @Watch('onRefreshHomeFlag') refreshHomeFlag: number = 0;
@@ -86,7 +93,8 @@ export struct HomeChannelContainer {
    */
   @StorageLink('homeFilterTapOnly') homeFilterTapOnly: boolean = false;
 
-  private tabController: TabsController = new TabsController();
+  private pagerController: SwiperController = new SwiperController();
+  @State private jump: ChannelJump | undefined = undefined;
   @State activeChannel: number = 2;
   private channelInitDone: boolean = false;
   private artworkTransition: boolean = false;
@@ -160,6 +168,7 @@ export struct HomeChannelContainer {
   }
 
   aboutToDisappear(): void {
+    AppStorage.setOrCreate('homeChannelTitleAnimating', false);
     this.cancelArtworkRelease();
     this.cancelRecommendPoolTrim();
   }
@@ -170,10 +179,38 @@ export struct HomeChannelContainer {
       pool.maxCount = this.recommendReuseCapacity;
     }
     const mask = (1 << from) | (1 << to);
+    // Keep the feed and its reading position after the first selection or drag preview.
+    if ((this.requestedChannels & mask) !== mask) this.requestedChannels |= mask;
     // 连续横拖的相邻页通常不变，只有可见频道集合变化时才通知封面。
     if (AppStorage.get('homeArtworkMask') !== mask) {
       AppStorage.setOrCreate('homeArtworkMask', mask);
     }
+  }
+
+  private channelRequested(channel: number): boolean {
+    return (this.requestedChannels & (1 << channel)) !== 0;
+  }
+
+  private channelHasSettled(channel: number): boolean {
+    return (this.settledChannels & (1 << channel)) !== 0;
+  }
+
+  private markChannelSettled(channel: number): void {
+    if (!this.channelHasSettled(channel)) this.settledChannels |= 1 << channel;
+  }
+
+  private slotVisibility(index: number): Visibility {
+    const jump = this.jump;
+    return jump && index > Math.min(jump.from, jump.to) && index < Math.max(jump.from, jump.to)
+      ? Visibility.None : Visibility.Visible;
+  }
+
+  private finishChannelJump(): void {
+    const jump = this.jump;
+    if (!jump) return;
+    this.pagerController.finishAnimation();
+    this.jump = undefined;
+    this.pagerController.changeIndex(jump.to, false);
   }
 
   aboutToAppear() {
@@ -182,6 +219,7 @@ export struct HomeChannelContainer {
     this.activeChannel = saved >= 0 && saved < CHANNEL_TABS.length ? saved : 2;
     this.channelPosition = channelPagerIndex(this.activeChannel) + 1;
     this.showArtwork(this.activeChannel);
+    this.markChannelSettled(this.activeChannel);
     this.channelInitDone = true;
   }
 
@@ -193,7 +231,10 @@ export struct HomeChannelContainer {
     this.cancelRecommendPoolTrim();
     this.cancelArtworkRelease();
     this.showArtwork(this.activeChannel, target);
-    this.tabController.changeIndex(channelPagerIndex(target));
+    const from = channelPagerIndex(this.activeChannel);
+    const to = channelPagerIndex(target);
+    this.jump = Math.abs(to - from) > 1 ? { from, to } : undefined;
+    this.pagerController.changeIndex(to, true);
     if (target === this.activeChannel) this.channelPosition = channelPagerIndex(target) + 1;
   }
 
@@ -215,6 +256,7 @@ export struct HomeChannelContainer {
   private onTabsChange(index: number): void {
     const changed = this.activeChannel !== index;
     this.activeChannel = index;
+    this.markChannelSettled(index);
     if (!this.artworkTransition) this.showArtwork(index);
     this.channelPosition = channelPagerIndex(index) + 1;
     if (this.channelIndex !== index) {
@@ -229,8 +271,9 @@ export struct HomeChannelContainer {
     this.scheduleRecommendPoolTrim();
   }
 
-  private onTabsGestureSwipe(index: number, event: TabsAnimationEvent): void {
+  private onTabsGestureSwipe(index: number, event: SwiperAnimationEvent): void {
     if (this.pagerWidth <= 0) return;
+    if (this.artworkTransition) AppStorage.setOrCreate('homeChannelTitleAnimating', false);
     this.cancelRecommendPoolTrim();
     const neighbor = index - Math.sign(event.currentOffset);
     if (neighbor >= 0 && neighbor < CHANNEL_TABS.length) {
@@ -251,56 +294,69 @@ export struct HomeChannelContainer {
       this.artworkReleaseTimer = -1;
       this.showArtwork(destination);
     }, HOME_CHANNEL_DURATION - 48);
-    this.getUIContext().animateTo({ expectedFrameRateRange: { min: 60, max: 120, expected: 120 }, duration: HOME_CHANNEL_DURATION, curve: HOME_CHANNEL_CURVE }, () => {
-      this.channelPosition = toIndex;
-    });
+    // Animate the header properties locally. animateTo here also flushes pending feed updates inside the Swiper callback.
+    AppStorage.setOrCreate('homeChannelTitleAnimating', true);
+    this.channelPosition = toIndex;
   }
 
   build() {
-    // 原生 Tabs 顺序由 CHANNEL_TABS 与公开频道编号相互映射。
-    // ⭐ 统一 30vp 圆角：外层 Stack 裁剪，使所有频道页（含推荐页轮播背景）滑动切换时呈圆角卡片
     Stack() {
-      Tabs({ controller: this.tabController, index: channelPagerIndex(this.activeChannel) }) {
-        TabContent() {
-          LivePage()
-        }
-        TabContent() {
-          HomePage({ externalScroller: this.externalScroller,
-            onCardReusePool: (pool?: IReusableInfo) => this.setRecommendReusePool(pool) })
-        }
-        TabContent() {
-          DiscoverPage({ externalScroller: this.discoverScroller })
-        }
-        TabContent() {
-          RegionChannelPage()
-        }
-        TabContent() {
-          PgcChannelPage({ seasonType: 1, channelIndex: 4 })
-        }
-        TabContent() {
-          PgcChannelPage({ seasonType: 2, channelIndex: 5 })
-        }
+      Swiper(this.pagerController) {
+        Stack() {
+          if (this.channelRequested(1)) {
+            LivePage()
+          }
+        }.width('100%').height('100%').visibility(this.slotVisibility(0))
+        Stack() {
+          if (this.channelRequested(2)) {
+            HomePage({ externalScroller: this.externalScroller,
+              onCardReusePool: (pool?: IReusableInfo) => this.setRecommendReusePool(pool) })
+          }
+        }.width('100%').height('100%').visibility(this.slotVisibility(1))
+        Stack() {
+          if (this.channelRequested(3)) {
+            DiscoverPage({ externalScroller: this.discoverScroller, prepareOffscreenRows: this.channelHasSettled(3) })
+          }
+        }.width('100%').height('100%').visibility(this.slotVisibility(2))
+        Stack() {
+          if (this.channelRequested(0)) {
+            RegionChannelPage({ prepareOffscreenRows: this.channelHasSettled(0) })
+          }
+        }.width('100%').height('100%').visibility(this.slotVisibility(3))
+        Stack() {
+          if (this.channelRequested(4)) {
+            PgcChannelPage({ seasonType: 1, channelIndex: 4, prepareOffscreenRows: this.channelHasSettled(4) })
+          }
+        }.width('100%').height('100%').visibility(this.slotVisibility(4))
+        Stack() {
+          if (this.channelRequested(5)) {
+            PgcChannelPage({ seasonType: 2, channelIndex: 5, prepareOffscreenRows: this.channelHasSettled(5) })
+          }
+        }.width('100%').height('100%').visibility(this.slotVisibility(5))
       }
-      .barHeight(0)
-      .barPosition(BarPosition.End)
+      .index(channelPagerIndex(this.activeChannel))
+      .indicator(false)
+      .loop(false)
+      // 全宽页按实际宽度排列。远跳期间，中间频道保留组件树，只退出布局。
+      .displayCount('auto')
       .vertical(false)
       // ⚠️ 「首页点击切换分类」开关（默认关闭）：
       //    关闭（默认）= 允许左右横滑切频道（原手感）；
       //    打开 = 禁用横滑，只能点顶部胶囊/分类按钮切频道
-      .scrollable(!this.homeFilterTapOnly)
-      .animationDuration(HOME_CHANNEL_DURATION)
-      .animationCurve(HOME_CHANNEL_CURVE)
-      // ⭐ 关键：内层 Tabs 默认避让系统安全区（顶部状态栏），会把 TabContent 整体下推；
-      // 各频道页（HomePage/DiscoverPage/LivePage/Pgc/Region）内部已自行预留 statusBarHeight，
-      // 这里必须扩展到安全区，否则顶部会形成「状态栏 + 页面自带偏移」双重间距
+      .disableSwipe(this.homeFilterTapOnly)
+      .duration(HOME_CHANNEL_DURATION)
+      .curve(HOME_CHANNEL_CURVE)
+      // 各频道自己预留状态栏空间。
       .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
       .onAreaChange((_oldArea: Area, newArea: Area) => {
         this.pagerWidth = Number(newArea.width);
       })
-      .onGestureSwipe((index: number, event: TabsAnimationEvent) => this.onTabsGestureSwipe(index, event))
+      .onGestureSwipe((index: number, event: SwiperAnimationEvent) => this.onTabsGestureSwipe(index, event))
       .onAnimationStart((fromIndex: number, toIndex: number) => this.onTabsAnimationStart(fromIndex, toIndex + 1))
       .onAnimationEnd((index: number) => {
+        AppStorage.setOrCreate('homeChannelTitleAnimating', false);
         this.cancelArtworkRelease();
+        this.jump = undefined;
         this.artworkTransition = false;
         this.onTabsChange(channelAtPager(index));
       })
@@ -310,6 +366,11 @@ export struct HomeChannelContainer {
     }
     .width('100%')
     .height('100%')
+    .onTouchIntercept((event: TouchEvent) => {
+      // 在原生手势命中前恢复六页顺序，第一笔反向拖动就能接管相邻频道。
+      if (event.type === TouchType.Down) this.finishChannelJump();
+      return HitTestMode.Default;
+    })
     .onTouch((event: TouchEvent) => this.onChannelTouch(event))
   }
 }

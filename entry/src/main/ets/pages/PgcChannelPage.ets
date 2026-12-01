@@ -112,6 +112,7 @@ export struct PgcChannelPage {
   @State isLandscape: boolean = false;
   @State private gridWidth: number = 360;
   @State private cacheMinRows: number = PGC_IDLE_CACHE_ROWS;
+  @Prop prepareOffscreenRows: boolean = true;
   private landscapeListener: mediaquery.MediaQueryListener | null = null;
 
   aboutToAppear() {
@@ -929,7 +930,8 @@ export struct PgcChannelPage {
       .contentStartOffset(this.feedStartInset())
       .lanes(this.gridColumns(), this.cardListMargin)
       // Prepare one extra complete row while idle; keep the return fling free of speculative work.
-      .cachedCount({ minCount: this.cacheMinRows, maxCount: PGC_IDLE_CACHE_ROWS }, false)
+      .cachedCount({ minCount: this.prepareOffscreenRows ? this.cacheMinRows : 0,
+        maxCount: this.prepareOffscreenRows ? PGC_IDLE_CACHE_ROWS : 0 }, false)
       .scrollBar(BarState.Off).edgeEffect(EdgeEffect.Spring).backgroundColor('transparent')
       .onScrollStart(() => {
         const returning = AppNavigation.setChannelScrolling(this.channelIndex, true);

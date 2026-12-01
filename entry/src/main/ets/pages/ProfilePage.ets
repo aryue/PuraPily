@@ -1026,7 +1026,7 @@ export struct ProfilePage {
             Row({ space: 12 }) {
               Column({ space: 4 }) {
                 Text('悬浮底栏随滚动隐藏').fontSize(15).fontColor(this.isDarkMode ? '#E7E9EB' : '#18191C')
-                Text('首页上滑隐藏，下滑显示').fontSize(12).fontColor('#757A81')
+                // Text('首页上滑隐藏，下滑显示').fontSize(12).fontColor('#757A81')
               }.layoutWeight(1).alignItems(HorizontalAlign.Start)
               Toggle({ type: ToggleType.Switch, isOn: this.bottomBarAutoHide }).selectedColor('#D34E7E')
                 .accessibilityText('悬浮底栏随滚动隐藏')
@@ -1035,7 +1035,7 @@ export struct ProfilePage {
             Row({ space: 12 }) {
               Column({ space: 4 }) {
                 Text('评论输入框随滚动隐藏').fontSize(15).fontColor(this.isDarkMode ? '#E7E9EB' : '#18191C')
-                Text('播放页评论区上滑隐藏，下滑显示').fontSize(12).fontColor('#757A81')
+                // Text('播放页评论区上滑隐藏，下滑显示').fontSize(12).fontColor('#757A81')
               }.layoutWeight(1).alignItems(HorizontalAlign.Start)
               Toggle({ type: ToggleType.Switch, isOn: this.commentEntryAutoHide }).selectedColor('#D34E7E')
                 .accessibilityText('评论输入框随滚动隐藏')
@@ -1316,8 +1316,6 @@ export struct ProfilePage {
             Row({ space: 12 }) {
               Column({ space: 4 }) {
                 Text('极简模式').fontSize(15).fontColor(this.isDarkMode ? '#E7E9EB' : '#18191C')
-                Text('首页只显示搜索和继续观看，收起热搜与相关推荐').fontSize(12)
-                  .fontColor(this.isDarkMode ? '#C9CDD3' : '#61666D')
               }.layoutWeight(1).alignItems(HorizontalAlign.Start)
               Toggle({ type: ToggleType.Switch, isOn: this.minimalMode }).selectedColor('#D34E7E')
                 .id('setting-minimal-mode').accessibilityText('极简模式')

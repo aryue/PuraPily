@@ -5,6 +5,9 @@ const ts = require('D:/Program Files/Huawei/DevEco Studio/sdk/default/openharmon
 const file = 'entry/build/default/cache/default/default@CompileArkTS/esmodule/debug/entry/src/main/ets/pages/Index.ts';
 const ast = ts.createSourceFile(file, fs.readFileSync(file, 'utf8'), ts.ScriptTarget.Latest, true);
 const subject = ast.statements.find(n => ts.isClassDeclaration(n) && n.name.text === 'Index');
+const title = subject.members.find(n => ts.isMethodDeclaration(n) && n.name.getText(ast) === 'HomeTitle');
+assert.match(title.getText(ast), /Stack\.visibility\(this\.titleContentHeight > HOME_CHANNEL_ROW_HEIGHT \? Visibility\.Visible : Visibility\.Hidden\)/,
+  'the clipped search controls stop drawing only after the current exit finishes');
 const method = subject.members.find(n => ts.isMethodDeclaration(n) && n.name.getText(ast) === 'updateSearchVisibility');
 const context = { exports: {}, HOME_SEARCH_ROW_HEIGHT: 44, HOME_CHANNEL_ROW_HEIGHT: 36, Curve: { FastOutSlowIn: 1 } };
 vm.runInNewContext(ts.transpileModule(`export class Subject { ${method.getText(ast)} }`, {
@@ -47,4 +50,21 @@ assert.equal(page.titleContentHeight, 80);
 finishes[4]();
 assert.equal(page.titleContentHeight, 36);
 assert.equal(page.searchAnimationRunning, false);
-console.log('PASS: compiled header animation: duplicate notifications, interrupted exit/entry, stale callbacks and final title height.');
+const controlCode = fs.readFileSync(file.replace('pages/Index.ts', 'components/HeaderGlassControl.ts'), 'utf8');
+const controlAst = ts.createSourceFile('HeaderGlassControl.ts', controlCode, ts.ScriptTarget.Latest, true);
+const control = controlAst.statements.find(n => ts.isClassDeclaration(n) && n.name.text === 'HeaderGlassControl');
+const backdrop = control.members.find(n => ts.isMethodDeclaration(n) && n.name.getText(controlAst) === 'useHeaderBackdrop');
+const useBackdrop = new Function(backdrop.body.statements.map(s => s.getText(controlAst)).join('\n'));
+for (const [scrolling, held, expected] of [[false, false, false], [true, false, true], [true, true, false], [false, true, false]]) {
+  assert.equal(useBackdrop.call({ scrolling, held }), expected, 'a held button always draws its own interactive glass');
+}
+const hostPosition = ast.text.match(/XComponent\.position\(\{ x: ([^,]+), y: 0 \}\)/)[1];
+const hostX = new Function(`return ${hostPosition}`);
+for (const channel of [0, 1, 2, 3, 4, 5]) {
+  const x = hostX.call({ channel, activeTab: 0, navStackDepth: 0 });
+  if (channel === 2 || channel === 3) assert.equal(x, 0);
+  else assert.ok(x + 2 <= 0, 'inactive 2vp prefetch surface lies outside the viewport');
+  assert.equal(hostX.call({ channel, activeTab: 1, navStackDepth: 0 }), 0);
+  assert.equal(hostX.call({ channel, activeTab: 0, navStackDepth: 1 }), 0);
+}
+console.log('PASS: header animation, shared backdrop during scroll, native glass on press, and prefetch surface placement.');

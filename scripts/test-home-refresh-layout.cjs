@@ -64,6 +64,13 @@ for (const status of [0, 24, 40, 48]) {
   }
 }
 for (const refreshing of [false, true]) {
+  for (const ready of [false, true]) {
+    Object.assign(refresh, { refreshing, ready });
+    calls = [];
+    refresh.initialRender();
+    assert.equal(calls.find(c => c[0] === 'LoadingProgress' && c[1] === 'enableLoading')?.[2],
+      ready || refreshing, 'the spinner should run only while the refresh indicator is shown');
+  }
   calls = [];
   initial.refreshing = refreshing;
   initial.initialRender();

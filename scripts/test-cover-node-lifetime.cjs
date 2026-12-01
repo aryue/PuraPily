@@ -14,7 +14,8 @@ function compile(source, globals) {
 }
 
 class BuilderNode {
-  build(_builder, params) { params.loadState.ready = true; }
+  build(_builder, params) { this.params = params; params.loadState.ready = params.loadState.retained; }
+  update(params) { this.params = params; }
   getFrameNode() { assert.ok(!this.disposed); return this; }
   dispose() { assert.ok(!this.disposed); this.disposed = true; }
 }
@@ -35,6 +36,27 @@ const home = new CoverHomeHost({ id: 'a', url: 'image', count: -1, duration: '' 
 const node = home.makeNode({});
 home.aboutToDisappear();
 assert.ok(node.disposed, 'unmount releases an ordinary scrolled-away cover');
+
+const switchable = new CoverHomeHost({ id: 'channel', url: 'cover', count: 1, duration: '0:05' });
+const hostNode = switchable.makeNode({});
+const firstLoad = hostNode.params.loadState;
+switchable.setArtworkRetained(false);
+assert.equal(hostNode.params.loadState.retained, false);
+assert.equal(switchable.flight('channel'), undefined);
+switchable.setArtworkRetained(true);
+firstLoad.ready = true;
+assert.equal(switchable.flight('channel'), undefined, 'a released image cannot mark a new load ready');
+hostNode.params.loadState.ready = true;
+const flight = switchable.flight('channel');
+flight.retainForPlayback();
+assert.equal(flight.makeNode({}), hostNode);
+switchable.setArtworkRetained(false);
+assert.ok(hostNode.params.loadState.retained, 'a borrowed cover must keep its image');
+flight.restore();
+flight.releaseFromPlayback();
+assert.equal(hostNode.params.loadState.retained, false, 'the last playback owner honors the hidden channel');
+assert.equal(switchable.makeNode({}), hostNode, 'channel changes retain the badge and cover host');
+switchable.aboutToDisappear();
 
 const rect = { x: 0, y: 0, width: 160, height: 90, radius: 8 };
 const arm = flight => assert.ok(morph.arm('a', 'image', rect, 0, 0, undefined, 2, flight));

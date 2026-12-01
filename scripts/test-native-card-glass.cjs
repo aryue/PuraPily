@@ -12,7 +12,7 @@ function ui(name){return new Proxy({}, {get(_target,key){if(key==='canRetake')re
 const c={exports:{},ViewPU,SynchedPropertySimpleOneWayPU:Box,SynchedPropertyObjectOneWayPU:Box,ObservedPropertySimplePU:Box,
   Stack:ui('Stack'),Column:ui('Column'),Navigation:ui('Navigation'),If:ui('If'),NavPathStack:class{},
   LayoutPolicy:{fixAtIdealSize:'ideal'},Alignment:{TopStart:0},HitTestMode:{None:0},NavigationMode:{Stack:0},BarStyle:{STACK:0},
-  Color:{Transparent:0,White:'#FFFFFF'},BlurStyle:{NONE:0,COMPONENT_THIN:1},vp2px:v=>v*2,
+  Color:{Transparent:0,White:'#FFFFFF'},Visibility:{Hidden:0,Visible:1},BlurStyle:{NONE:0,COMPONENT_THIN:1},vp2px:v=>v*2,
   Path:class {commands(value){return {value};}},
   deviceInfo:{distributionOSApiVersion:260000,apiAvailable(){return this.distributionOSApiVersion>=260000;}},
   uiMaterial:{isImmersiveMaterialSupported(){probes++;return supports;},ImmersiveStyle:{ULTRA_THIN:0,THIN:1,REGULAR:2,THICK:3,ULTRA_THICK:4},
@@ -28,6 +28,14 @@ for(const [thickness,expected]of[['ultra-thin',0],['thin',1],['regular',2],['thi
   material=calls.filter(x=>x.key==='systemMaterial');assert.equal(material.length,2);
   assert.equal(material[1].args[0].options.style,expected);assert.equal(material[1].args[0].options.lightEffect.color,'#FFFFFF');
   assert.equal(material[1].args[0].options.interactive,false,'card does not create its own touch light');
+  calls.find(call => call.name === 'Column' && call.key === 'onAppear').args[0]();
+  for (const pressed of [false, true]) {
+    card.externalLightActive = pressed;
+    calls.length = 0; card.initialRender();
+    assert.equal(calls.filter(call => call.key === 'systemMaterial').length, 2);
+    assert.equal(calls.find(call => call.name === 'Column' && call.key === 'visibility').args[0],
+      pressed ? c.Visibility.Visible : c.Visibility.Hidden, 'release hides the rim, the next press shows it again');
+  }
   for (const dark of [true,false]) {
     card.dark=dark;
     for (const enabled of [true,false]) {
@@ -45,6 +53,42 @@ for(const [thickness,expected]of[['ultra-thin',0],['thin',1],['regular',2],['thi
   assert.equal(calls.find(x=>x.name==='Navigation'&&x.key==='height').args[0],112,'scope follows measured content height');
   assert.ok(calls.some(x=>x.name==='Navigation'&&x.key==='hitTestBehavior'&&x.args[0]===0),'background cannot consume content input');
 }
+// An opaque 16:9 cover can hide most of the base. The full rim still receives external light.
+const videoCard = new Subject(null, {surfaceWidth: 211, surfaceHeight: 207, radius: 4});
+videoCard.externalLightActive = true;
+videoCard.aboutToAppear();
+for (const [coverHeight, inset] of [[211 * 9 / 16, 86.6875], [0, 0], [24, 0], [220, 175]]) {
+  videoCard.opaqueCoverHeight = coverHeight;
+  calls.length = 0;
+  videoCard.initialRender();
+  const columns = calls.filter(call => call.name === 'Column' && call.titleScope);
+  assert.deepEqual(columns.filter(call => call.key === 'height').map(call => call.args[0]), [207 - inset, 207]);
+  assert.deepEqual(columns.filter(call => call.key === 'position').map(call => call.args[0].y), [16 + inset, 16]);
+  assert.equal(calls.find(call => call.name === 'Navigation' && call.key === 'height').args[0], 239);
+}
+const horizontal = new Subject(null, {surfaceWidth: 416, surfaceHeight: 98, radius: 8});
+horizontal.externalLightActive = true;
+horizontal.aboutToAppear();
+for (const [width, inset] of [[166.4, 134.4], [0, 0], [28, 0]]) {
+  horizontal.opaqueCoverWidth = width;
+  calls.length = 0;
+  horizontal.initialRender();
+  const columns = calls.filter(call => call.name === 'Column' && call.titleScope);
+  assert.deepEqual(columns.filter(call => call.key === 'width').map(call => call.args[0]), [416 - inset, 416]);
+  assert.deepEqual(columns.filter(call => call.key === 'position').map(call => call.args[0].x), [16 + inset, 16]);
+}
+const listSource = fs.readFileSync(path.replace('NativeCardGlass.ts', 'VideoListItem.ts'), 'utf8');
+const coverWidthParam = listSource.match(/opaqueCoverWidth:\s*([^}]+)\}/);
+assert.ok(coverWidthParam, 'the list supplies its opaque cover width to the native material');
+const listCoverWidth = new Function('return (' + coverWidthParam[1] + ');');
+for (const [channel, selectable, flying, expected] of [[3, false, '', 166.4], [3, false, 'other', 166.4],
+  [3, false, 'cover', 0], [3, true, '', 0], [0, false, '', 166.4], [0, false, 'cover', 0],
+  [0, true, '', 0], [-1, false, '', 166.4], [-1, true, '', 0], [-1, false, 'cover', 0]]) {
+  assert.equal(listCoverWidth.call({homeChannel: channel, selectable, flyingCard: flying,
+    coverElementId: 'cover', coverWidth: () => 166.4}), expected);
+}
+assert.equal(listCoverWidth.call({selectable: false, flyingCard: '', coverElementId: '', coverWidth: () => 200}), 200,
+  'rows without a shared-element transition still have an opaque cover');
 // Other-card material changes must not read the video group's style or tint.
 for(const [otherThickness,expected] of [['ultra-thin',0],['thin',1],['regular',2],['thick',3],['ultra-thick',4]]) {
   const profile=new Subject(null,{surfaceWidth:400,surfaceHeight:120,radius:20,otherCards:true});

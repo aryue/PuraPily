@@ -6,6 +6,7 @@ import { HomeCardMorph } from '../services/HomeCardMorph';
 import { AppNavigation } from '../services/AppNavigation';
 import { NavRouteShell } from '../components/NavRouteShell';
 import { HOME_SEARCH_ROW_HEIGHT, HOME_CHANNEL_ROW_HEIGHT } from '../utils/HomeHeaderLayout';
+import { HOME_CHANNEL_CURVE, HOME_CHANNEL_DURATION } from '../utils/HomeChannelMotion';
 import { common } from '@kit.AbilityKit';
 import { window, uiMaterial } from '@kit.ArkUI';
 import { preferences } from '@kit.ArkData';
@@ -36,6 +37,7 @@ struct Index {
   @StorageProp('minimalMode') @Watch('updateHomeActivity') minimalMode: boolean = false;
   private tabs: TabsController = new TabsController();
   @State private homeHeaderSearchWidth: number = 200;
+  @StorageLink('homeScrollingChannel') private scrollingChannel: number = -1;
   private lastExitBackTime: number = 0;
   private homeSurfaceActive: boolean = true;
   private homeSurfaceInitialized: boolean = false;
@@ -62,6 +64,7 @@ struct Index {
   private messagePollInFlight: boolean = false;
   @State ready: boolean = false;
   @StorageLink('continuationMainTab') @Watch('updateHomeActivity') activeTab: number = 0;
+  @State private dynamicsHasSettled: boolean = false;
   @StorageLink('navStackDepth') @Watch('onNavDepthChanged') navStackDepth: number = 0;
   private readonly pageStack: NavPathStack = new NavPathStack();
   @StorageProp('bottomBarAutoHide') bottomBarAutoHide: boolean = true;
@@ -78,9 +81,11 @@ struct Index {
   @StorageLink('navIndicatorHeight') navIndicatorHeight: number = 0;
   @StorageLink('homeChannelIndex') @Watch('onChannelChange') channel: number = 2;
   @StorageLink('homeChannelPosition') channelPosition: number = 2;
+  @StorageProp('homeChannelTitleAnimating') channelTitleAnimating: boolean = false;
   @State homeTabCenters: number[] = [32, 88, 144, 200, 256, 312];
   @StorageLink('homeScrollOffset') homeScrollOffset: number = 0;
   async aboutToAppear(): Promise<void> {
+    this.dynamicsHasSettled = this.activeTab === 1;
     // 供播放页 pop 后仍可用的 app 级 UIContext（PiP 小窗在首页创建时要用）。
     PlayerSurfaceNode.setUIContext(this.getUIContext());
     // Keeps the shared-element switch snapshot in the same lifecycle order as the old
@@ -157,6 +162,7 @@ struct Index {
   }
 
   onChannelChange(): void {
+    this.scrollingChannel = -1;
     this.homeScrollOffset = 0;
     const scene = this.channel === 2 ? 'home:recommend' : this.channel === 3 ? 'home:popular' : '';
     IjkWarmPool.get().activateHomeScene(this.minimalMode ? '' : scene);
@@ -165,6 +171,7 @@ struct Index {
   private updateHomeActivity(): void {
     AppStorage.setOrCreate('homeNavCovered', this.navStackDepth > 0);
     const surfaceActive = this.pageVisible && this.activeTab === 0 && this.navStackDepth === 0;
+    if (!surfaceActive) this.scrollingChannel = -1;
     AppStorage.setOrCreate('homeFeedActive', this.ready && surfaceActive && !this.minimalMode);
     if (this.minimalMode && this.activeTab === 0 && this.navStackDepth === 0) WarmSurfaceHost.resetRequest();
     if (this.homeSurfaceInitialized && surfaceActive && !this.homeSurfaceActive) {
@@ -347,7 +354,8 @@ struct Index {
   HomeSearchRow() {
     Row({ space: 12 }) {
       Column() {
-        HeaderGlassControl({ label: '个人主页', controlId: 'home-header-profile', onActivate: () => this.selectTab(2) }) {
+        HeaderGlassControl({ label: '个人主页', controlId: 'home-header-profile',
+          onGlassHeader: true, scrolling: this.scrollingChannel === this.channel, onActivate: () => this.selectTab(2) }) {
           if (this.avatar) {
             Image(this.avatar).width(34).height(34).borderRadius(17).objectFit(ImageFit.Cover)
               .hitTestBehavior(HitTestMode.None)
@@ -359,7 +367,8 @@ struct Index {
       }.width(40).height(40)
       Row() {
         HeaderGlassControl({ controlWidth: this.homeHeaderSearchWidth, label: '搜索视频、UP主',
-          controlId: 'home-header-search', onActivate: () => this.navigate('pages/SearchPage') }) {
+          controlId: 'home-header-search', onGlassHeader: true, scrolling: this.scrollingChannel === this.channel,
+          onActivate: () => this.navigate('pages/SearchPage') }) {
           Row({ space: 8 }) {
             Image($r('app.media.ref_search')).width(20).height(20)
               .fillColor(this.isDarkMode ? '#E7E9EB' : '#454A50')
@@ -374,7 +383,7 @@ struct Index {
         })
       Stack({ alignContent: Alignment.TopEnd }) {
         HeaderGlassControl({ label: this.messageUnread > 0 ? `消息中心，${this.messageUnread} 条未读` : '消息中心',
-          controlId: 'home-header-message',
+          controlId: 'home-header-message', onGlassHeader: true, scrolling: this.scrollingChannel === this.channel,
           onActivate: () => this.navigate('pages/MessagesPage') }) {
           Image($r('app.media.ref_message')).width(23).height(23)
             .fillColor(this.isDarkMode ? '#E7E9EB' : '#454A50').hitTestBehavior(HitTestMode.None)
@@ -391,12 +400,18 @@ struct Index {
     }.width('100%').height(HOME_SEARCH_ROW_HEIGHT).padding({ left: 14, right: 14 })
   }
 
+  private channelTitleMotion(): AnimateParam {
+    return { duration: this.channelTitleAnimating ? HOME_CHANNEL_DURATION : 0, curve: HOME_CHANNEL_CURVE,
+      expectedFrameRateRange: { min: 60, max: 120, expected: 120 } };
+  }
+
   @Builder
   HomeChannelTitle(item: ChannelTabDef) {
     Column() {
       Text(item.name).fontSize(16).maxLines(1).flexShrink(0)
         .fontWeight(Math.round(this.channelPosition) === channelPagerIndex(item.index) + 1 ? FontWeight.Bold : FontWeight.Medium)
         .fontColor(Math.round(this.channelPosition) === channelPagerIndex(item.index) + 1 ? '#FB7299' : (this.isDarkMode ? '#A2A7AE' : '#757A81'))
+        .animation(this.channelTitleMotion())
     }.layoutWeight(1)
       .height(HOME_CHANNEL_ROW_HEIGHT).justifyContent(FlexAlign.End).padding({ bottom: 8 })
       .onAreaChange((_oldArea: Area, area: Area) => {
@@ -422,6 +437,7 @@ struct Index {
           Row().width(16).height(3).borderRadius(2)
             .backgroundColor('#FB7299')
             .translate({ x: tabIndicatorCenter(this.homeTabCenters, this.channelPosition - 1) - 8, y: -3 })
+            .animation(this.channelTitleMotion())
             .hitTestBehavior(HitTestMode.None)
         }.width('100%').height(HOME_CHANNEL_ROW_HEIGHT)
       }.scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off).layoutWeight(1)
@@ -448,6 +464,9 @@ struct Index {
         .position({ x: 0, y: this.headerTopInset() })
         // Keep the mask below the status bar while the shared group slides upward.
         .translate({ y: HOME_SEARCH_ROW_HEIGHT - this.searchRowHeight })
+        // The clip alone still samples all three native capsules over the status bar.
+        // The title shrinks on exit completion and expands before the reverse animation.
+        .visibility(this.titleContentHeight > HOME_CHANNEL_ROW_HEIGHT ? Visibility.Visible : Visibility.Hidden)
         .hitTestBehavior(this.searchRowHeight === 0 ? HitTestMode.None : HitTestMode.Default)
         .accessibilityLevel(this.searchRowHeight === 0 ? 'no-hide-descendants' : 'auto')
         Row() { this.HomeChannelTabs() }
@@ -463,6 +482,7 @@ struct Index {
     .width('100%').height(this.headerTopInset() + this.titleContentHeight)
       .clip(true).hitTestBehavior(HitTestMode.Transparent)
       .id('home-title-viewport')
+      .visibility(this.activeTab === 0 ? Visibility.Visible : Visibility.None)
       .onSizeChange((_previous: SizeOptions, size: SizeOptions) => {
         const width = Number(size.width);
         if (width > 0 && Math.abs(width - this.headerMaterialWidth) > 0.5) this.headerMaterialWidth = width;
@@ -500,7 +520,8 @@ struct Index {
           .id('warm-host-surface')
           .width(2).height(2).opacity(0.01)
           .hitTestBehavior(HitTestMode.None)
-          .position({ x: 0, y: 0 })
+          // Leaving both prefetch feeds disposes their players, but the surface retains its last buffer.
+          .position({ x: this.activeTab === 0 && this.navStackDepth === 0 && this.channel !== 2 && this.channel !== 3 ? -4 : 0, y: 0 })
       }
       // 全局常驻 Surface 宿主：播放页 pop 后（PiP 小窗 / 卡片返回）仍持有同一个
       // XComponent Surface，避免改绑造成的黑帧/快照遮罩。离屏摆放，不参与命中。
@@ -522,15 +543,18 @@ struct Index {
                     HomeChannelContainer()
                   }
                 }
-                TabContent() { DynamicsPage() }
+                TabContent() { DynamicsPage({ prepareOffscreenRows: this.dynamicsHasSettled }) }
                 TabContent() { ProfilePage() }
               }
               .barHeight(0).scrollable(false).animationDuration(150)
-              .onChange((index: number) => { this.activeTab = index; })
+              .onChange((index: number) => {
+                this.activeTab = index;
+                if (index === 1 && !this.dynamicsHasSettled) this.dynamicsHasSettled = true;
+              })
               .width('100%').height('100%')
               // Keep the controls mounted while the search row slides. Only the clipped
               // viewport changes height; each glass surface retains its native title scope.
-              if (this.activeTab === 0 && !this.minimalMode) {
+              if (!this.minimalMode) {
                 this.HomeTitle()
               }
             }.width('100%').layoutWeight(1).clip(true)

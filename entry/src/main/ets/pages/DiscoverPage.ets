@@ -28,6 +28,7 @@ import { PlaybackViewportFrameCallback } from '../utils/PlaybackViewportFrameCal
 
 @Component({ freezeWhenInactive: true })
 export struct DiscoverPage {
+  @Prop prepareOffscreenRows: boolean = true;
   private entranceRows: HomeEntranceRows = new HomeEntranceRows();
   private readingPosition: HomeChannelReadingPosition = new HomeChannelReadingPosition();
   private revealedCardIds: Set<string> = new Set<string>();
@@ -522,7 +523,7 @@ export struct DiscoverPage {
       }
       .lanes(this.columnCount, this.cardListMargin)
       // 保留快滑的预布局余量，避免按整屏预创建热门卡片。
-      .cachedCount(4)
+      .cachedCount(this.prepareOffscreenRows ? 4 : 0)
       .id('home-popular-grid')
       .contentStartOffset(homeHeaderTopInset(this.statusBarHeight, this.hideStatusBar, this.homeSearchRowHeight))
       .padding({ left: 12, right: 12 })

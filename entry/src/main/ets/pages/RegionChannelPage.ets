@@ -31,6 +31,7 @@ class RegionContentState {
 /** 首页分区：完整左侧列表，右侧展示对应的视频或节目索引。 */
 @Component
 export struct RegionChannelPage {
+  @Prop prepareOffscreenRows: boolean = true;
   private entranceRows: HomeEntranceRows[] = [new HomeEntranceRows(), new HomeEntranceRows()];
   private readingPositions: HomeChannelReadingPosition[] = [new HomeChannelReadingPosition(), new HomeChannelReadingPosition()];
   private revealedCardIds: Set<string> = new Set<string>();
@@ -375,7 +376,7 @@ export struct RegionChannelPage {
               revealedCardIds: this.revealedCardIds
             }) {
               VideoListItem({ title: item.title, cover: resizeImageUrl(item.coverUrl, 640), homeChannel: 0, coverElementId: this.coverElementId(item, pane), duration: item.duration, owner: item.ownerName,
-                showDivider: false,
+                availableWidth: this.contentItemWidth(), showDivider: false,
                 videoId: item.pgcSeasonId > 0 ? '' : item.id, ownerMid: item.ownerMid,
                 playCount: item.pgcSeasonId > 0 ? -1 : item.playCount,
                 dateText: videoListPublished(item.pubdate), detailText: item.rcmdReason,
@@ -385,7 +386,7 @@ export struct RegionChannelPage {
           }.width(this.contentItemWidth())
         }, (item: RecommendItem) => `${this.paneRids[pane]}:${item.id}`)
         if (pane === this.activePane && this.loadingMore) { ListItem() { LoadingProgress().width(24).height(32).color(this.customThemeColor) } }
-      }.width(this.contentWidth).height('100%').scrollBar(BarState.Off).cachedCount(8)
+      }.width(this.contentWidth).height('100%').scrollBar(BarState.Off).cachedCount(this.prepareOffscreenRows ? 8 : 0)
       .lanes(this.paneCounts[pane] > 0 ? this.contentColumns() : 1, this.cardListMargin)
       .id(`home-region-grid-${pane}`)
       .padding({ left: 8, right: 8 })

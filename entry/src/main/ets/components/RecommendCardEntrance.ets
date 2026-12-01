@@ -23,6 +23,7 @@ export struct RecommendCardEntrance {
   revealedCardIds?: Set<string>;
   onCardClick?: (item: RecommendItem, flight?: CoverFlight) => void;
   onLongPress?: (item: RecommendItem) => void;
+  onHalfVisible?: (visible: boolean) => void;
   @State private entranceScale: number = 0.2;
   private entranceTimer: number = -1;
   private entranceCompletionTimer: number = -1;
@@ -187,8 +188,9 @@ export struct RecommendCardEntrance {
       .scale({ x: this.entranceScale, y: this.entranceScale, centerX: this.entranceCenterX, centerY: '50%' })
     }.width('100%').height(LayoutPolicy.fixAtIdealSize)
     .visibility(this.feedbackRevision >= 0 && VideoCardFeedback.isDismissed(this.item.id, this.item.ownerMid) ? Visibility.None : Visibility.Visible)
-    .onVisibleAreaChange([0], (visible: boolean) => {
+    .onVisibleAreaChange([0, 0.5], (visible: boolean, ratio: number) => {
       if (visible) this.revealEntrance();
+      this.onHalfVisible?.(ratio > 0.5 || (ratio === 0.5 && visible));
     })
   }
 }

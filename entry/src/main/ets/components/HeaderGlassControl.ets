@@ -1,5 +1,6 @@
 import { GlassMaterial } from '../utils/GlassMaterial';
 import { NativeGlassSurface } from './NativeGlassSurface';
+import { uiMaterial } from '@kit.ArkUI';
 
 /** Header actions share the unified glass surface without reading content-card preferences. */
 @Component
@@ -9,13 +10,22 @@ export struct HeaderGlassControl {
   @Prop controlId: string = 'header-action-glass';
   @Prop label: string = '';
   @Prop actionEnabled: boolean = true;
+  @Prop onGlassHeader: boolean = false;
+  @Prop scrolling: boolean = false;
+  @State private held: boolean = false;
   @BuilderParam content: () => void;
   onActivate: () => void = () => {};
   @StorageLink('isDarkMode') dark: boolean = true;
   @State private supported: boolean = false;
+  private headerUsesFilter: boolean = false;
 
   aboutToAppear(): void {
     this.supported = GlassMaterial.supported();
+    if (this.onGlassHeader && this.supported) {
+      try {
+        this.headerUsesFilter = uiMaterial.getGlobalMaterialLevel() !== uiMaterial.MaterialLevel.SMOOTH;
+      } catch (_) {}
+    }
   }
 
   @Builder
@@ -29,10 +39,43 @@ export struct HeaderGlassControl {
     }) { this.content() }
   }
 
+  private useHeaderBackdrop(): boolean {
+    return this.scrolling && !this.held;
+  }
+
+  @Builder
+  private headerButton() {
+    Stack() {
+      // The native hit target stays mounted while the feed moves behind the header.
+      Stack({ alignContent: Alignment.TopStart }) {
+        NativeGlassSurface({ surfaceWidth: this.controlWidth, surfaceHeight: this.controlHeight,
+          radius: this.controlHeight / 2, kind: 'control', dark: this.dark, supported: true, attachPress: true,
+          onActivate: () => { if (this.actionEnabled) this.onActivate(); } }) {}
+      }.width(this.controlWidth).height(this.controlHeight).opacity(this.useHeaderBackdrop() ? 0 : 1)
+      if (this.useHeaderBackdrop()) {
+        Row().width(this.controlWidth).height(this.controlHeight).borderRadius(this.controlHeight / 2)
+          // The regular header supplies the live blur. This translucent fill and hairline outline the dark capsule.
+          .backgroundColor('#40404345')
+          .border({ width: '1px', color: { top: '#59FFFFFF', bottom: '#30FFFFFF', left: '#40FFFFFF', right: '#40FFFFFF' } })
+          .hitTestBehavior(HitTestMode.None).accessibilityLevel('no')
+      }
+      Stack() { this.content() }.width(this.controlWidth).height(this.controlHeight)
+        .hitTestBehavior(HitTestMode.None)
+    }.width(this.controlWidth).height(this.controlHeight).position({ x: 16, y: 16 })
+      .onTouch((event: TouchEvent) => {
+        if (event.type === TouchType.Down) this.held = true;
+        if (event.type === TouchType.Up || event.type === TouchType.Cancel) this.held = false;
+      })
+  }
+
   @Builder
   private nativeButton() {
     Stack({ alignContent: Alignment.TopStart }) {
-      this.glassButton(true)
+      if (this.headerUsesFilter && this.dark) {
+        this.headerButton()
+      } else {
+        this.glassButton(true)
+      }
     }.width(this.controlWidth + 32).height(this.controlHeight + 32)
   }
 

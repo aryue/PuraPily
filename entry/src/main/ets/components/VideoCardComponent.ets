@@ -15,7 +15,7 @@ export struct VideoCardComponent {
   @Prop coverWidth: number = 640;
   onActivate?: (resolveFlight: () => CoverFlight | undefined) => void;
   onLongPress?: (item: RecommendItem) => void;
-  @StorageProp('homeArtworkMask') artworkMask: number = 63;
+  @StorageProp('homeArtworkMask') @Watch('syncCoverArtwork') artworkMask: number = 63;
   @StorageLink('isDarkMode') isDarkMode: boolean = true;
   @State private materialWidth: number = 0;
   @State private materialHeight: number = 0;
@@ -30,9 +30,13 @@ export struct VideoCardComponent {
   }
 
   private hostFor(art: CoverArtwork): CoverHomeHost {
-    const host = new CoverHomeHost(art);
+    const host = new CoverHomeHost(art, homeArtworkRetained(AppStorage.get<number>('homeArtworkMask') ?? 63, 2));
     this.liveHost = host;
     return host;
+  }
+
+  private syncCoverArtwork(): void {
+    this.liveHost?.setArtworkRetained(homeArtworkRetained(this.artworkMask, 2));
   }
 
   aboutToReuse(params: Record<string, Object>): void {
@@ -70,13 +74,14 @@ export struct VideoCardComponent {
 
   build() {
     Stack({ alignContent: Alignment.TopStart }) {
-      if (this.videoCardEdgeLight) {
-        NativeCardGlass({ surfaceWidth: this.materialWidth, surfaceHeight: this.materialHeight })
+      if (this.videoCardEdgeLight && this.materialWidth > 0 && this.materialHeight > 0) {
+        NativeCardGlass({ surfaceWidth: this.materialWidth, surfaceHeight: this.materialHeight,
+          opaqueCoverHeight: this.flyingCard === this.coverMorphId() ? 0 : this.materialWidth * 9 / 16 })
           .position({ x: 0, y: 0 })
       }
     Column() {
       Stack({ alignContent: Alignment.Bottom }) {
-        if (this.liveMorph && homeArtworkRetained(this.artworkMask, 2)) {
+        if (this.liveMorph) {
           ForEach([this.coverArtwork()], (art: CoverArtwork) => {
             NodeContainer(this.hostFor(art)).width('100%').height('100%')
           }, (art: CoverArtwork) => JSON.stringify(art))

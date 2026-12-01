@@ -6,6 +6,36 @@ const ets = path.join(__dirname, '..', 'entry', 'src', 'main', 'ets');
 const read = (file) => fs.readFileSync(path.join(ets, file), 'utf8');
 
 const container = read('components/HomeChannelContainer.ets');
+const channelBodies = Array.from(container.matchAll(/Stack\(\)\s*\{\s*if \(this\.channelRequested\((\d+)\)\)\s*\{\s*(\w+Page)\(/g),
+  match => [Number(match[1]), match[2]]);
+assert.deepEqual(channelBodies, [[1, 'LivePage'], [2, 'HomePage'], [3, 'DiscoverPage'],
+  [0, 'RegionChannelPage'], [4, 'PgcChannelPage'], [5, 'PgcChannelPage']],
+  'each native slot builds the feed for its requested channel');
+assert.deepEqual(Array.from(container.matchAll(/\.visibility\(this\.slotVisibility\((\d)\)\)/g), m => +m[1]),
+  [0, 1, 2, 3, 4, 5]);
+assert.match(container, /\.displayCount\('auto'\)/, 'hidden pages must take up zero travel distance');
+const jumpMethods = container.slice(container.indexOf('  private slotVisibility('), container.indexOf('  aboutToAppear()'))
+  .replace(/\bprivate /g, '').replace('index: number', 'index').replace(/\): (?:Visibility|void) \{/g, ') {');
+const pager = new Function('Visibility', `return new (class { ${jumpMethods} })()`)({ Visible: true, None: false });
+for (let from = 0; from < 6; from++) {
+  for (let to = 0; to < 6; to++) {
+    pager.jump = { from, to };
+    const step = Math.sign(to - from);
+    assert.equal(pager.slotVisibility(from), true);
+    assert.equal(pager.slotVisibility(to), true);
+    for (let i = from + step; i !== to; i += step) assert.equal(pager.slotVisibility(i), false);
+  }
+}
+pager.jump = { from: 1, to: 5 };
+const controllerCalls = [];
+pager.pagerController = {
+  finishAnimation() { controllerCalls.push('finish'); pager.jump = undefined; },
+  changeIndex(index, animate) { controllerCalls.push([index, animate]); }
+};
+pager.finishChannelJump();
+pager.finishChannelJump();
+assert.deepEqual(controllerCalls, ['finish', [5, false]], 'a touch hands the committed destination to the native gesture');
+assert.ok(Array.from({ length: 6 }, (_, i) => pager.slotVisibility(i)).every(Boolean));
 assert.doesNotMatch(container, /\.cachedMaxCount\(/,
   'switching channels must keep their data, filter selections and scroll position');
 assert.match(read('pages/HomePage.ets'), /reusePool: 'perInstance', poolAccepts: \[VideoCardComponent\]/,
@@ -23,6 +53,9 @@ const poolMethods = container.slice(container.indexOf('  private setRecommendReu
   .replace(/recommendReusePool!/g, 'recommendReusePool');
 const restoreMethod = container.match(/  private showArtwork\([\s\S]*?\n  \}/)[0]
   .replace('private ', '').replace(/: number|: void/g, '');
+const settleMethods = ['channelHasSettled', 'markChannelSettled'].map(name =>
+  container.match(new RegExp('  private ' + name + '\\([\\s\\S]*?\\n  \\}'))[0]
+    .replace('private ', '').replace(/: (?:number|boolean|void)/g, '')).join('\n');
 const timerQueue = new Map();
 const idleQueue = [];
 let timerId = 0;
@@ -37,6 +70,7 @@ const createChannel = new Function('AppStorage', 'TouchType', 'setTimeout', 'cle
   return new (class {
     ${poolMethods}
     ${restoreMethod}
+    ${settleMethods}
   })();
 `);
 const channel = createChannel(appStorage, touch, (callback, delay) => {
@@ -46,7 +80,7 @@ const channel = createChannel(appStorage, touch, (callback, delay) => {
   constructor(run) { this.run = run; }
 });
 Object.assign(channel, {
-  activeChannel: 2, channelIndex: 2, artworkTransition: false, channelTouching: false,
+  activeChannel: 2, channelIndex: 2, requestedChannels: 1 << 2, artworkTransition: false, channelTouching: false,
   recommendTrimTimer: -1, recommendTrimRevision: 0,
   getUIContext: () => ({ postFrameCallback: cb => idleQueue.push(cb) })
 });
@@ -94,6 +128,49 @@ idleQueue.shift().run(6_000_000);
 assert.equal(pool.maxCount, 8);
 channel.showArtwork(3, 2);
 assert.equal(pool.maxCount, 100, 'restore the original pool limit before showing recommendation');
+assert.equal(channel.requestedChannels, (1 << 3) | (1 << 2));
+channel.showArtwork(2, 5);
+channel.showArtwork(5);
+assert.equal(channel.requestedChannels, (1 << 2) | (1 << 3) | (1 << 5),
+  'a distant tap requests the destination and keeps visited feeds without mounting the skipped channels');
+channel.showArtwork(5, 4);
+channel.showArtwork(5);
+assert.ok(channel.requestedChannels & (1 << 4), 'a previewed neighbor stays mounted after a cancelled swipe');
+channel.settledChannels = 0;
+channel.markChannelSettled(2);
+channel.showArtwork(2, 3);
+channel.showArtwork(2);
+assert.equal(channel.channelHasSettled(3), false, 'cancelling a preview must not start offscreen prefetch');
+for (const id of [3, 0, 1, 5, 4, 2]) {
+  channel.markChannelSettled(id);
+  assert.ok(channel.channelHasSettled(id));
+}
+assert.equal(channel.settledChannels, 63, 'warm visits retain the normal cache for every committed channel');
+assert.match(container, /this\.markChannelSettled\(this\.activeChannel\)/);
+assert.match(container, /this\.activeChannel = index;\s*this\.markChannelSettled\(index\)/);
+for (const id of [3, 0, 4, 5]) assert.ok(container.includes(`prepareOffscreenRows: this.channelHasSettled(${id})`));
+assert.match(read('pages/DiscoverPage.ets'), /\.cachedCount\(this\.prepareOffscreenRows \? 4 : 0\)/);
+assert.match(read('pages/RegionChannelPage.ets'), /\.cachedCount\(this\.prepareOffscreenRows \? 8 : 0\)/);
+const dynamics = read('pages/DynamicsPage.ets');
+const mainTabs = read('pages/Index.ets');
+assert.match(mainTabs, /this\.dynamicsHasSettled = this\.activeTab === 1/);
+assert.match(mainTabs, /DynamicsPage\(\{ prepareOffscreenRows: this\.dynamicsHasSettled/);
+const mainChange = new Function('index', mainTabs.match(/\.onChange\(\(index: number\) => \{([\s\S]*?)\n\s*\}\)/)[1]);
+const mainState = { activeTab: 0, dynamicsHasSettled: false };
+for (const [tab, expected] of [[2, false], [0, false], [1, true], [0, true]]) {
+  mainChange.call(mainState, tab);
+  assert.equal(mainState.dynamicsHasSettled, expected);
+}
+const feedChange = new Function('index', dynamics.match(/private onFeedTabChange\(index: number\): void \{([\s\S]*?)\n  \}/)[1]);
+const feedCache = new Function('index', 'return ' + dynamics.match(/\.cachedCount\((this\.prepareOffscreenRows[^\n]+)\)/)[1]);
+const feedState = { prepareOffscreenRows: false, settledFeedTabs: 2, switchFilter(type) { this.filterType = type; } };
+const cacheCounts = () => [0, 1].map(index => feedCache.call(feedState, index));
+assert.deepEqual(cacheCounts(), [0, 0]);
+feedState.prepareOffscreenRows = true;
+assert.deepEqual(cacheCounts(), [0, 4]);
+feedChange.call(feedState, 0);
+feedChange.call(feedState, 1);
+assert.deepEqual(cacheCounts(), [4, 4], 'returning to All preserves the previously visited Video cache');
 
 for (const page of ['HomePage', 'LivePage']) {
   const source = read(`pages/${page}.ets`);
@@ -116,7 +193,7 @@ for (const columns of [3, 4]) {
 }
 assert.match(seasons, /PGC_IDLE_CACHE_ROWS: number = PGC_PREFETCH_ROWS \+ 1;/,
   'prepare one more complete row while idle than during ordinary scrolling');
-assert.match(seasons, /\.cachedCount\(\{ minCount: this\.cacheMinRows, maxCount: PGC_IDLE_CACHE_ROWS \}, false\)/);
+assert.match(seasons, /\.cachedCount\(\{ minCount: this\.prepareOffscreenRows \? this\.cacheMinRows : 0,\s*maxCount: this\.prepareOffscreenRows \? PGC_IDLE_CACHE_ROWS : 0 \}, false\)/);
 assert.match(seasons, /cacheMinRows: number = PGC_IDLE_CACHE_ROWS;/);
 assert.match(seasons, /\.onScrollStop\(\(\) => \{\s*this\.cacheMinRows = PGC_IDLE_CACHE_ROWS;/,
   'raising only the cache ceiling does not prepare the complete row on this list');

@@ -124,7 +124,9 @@ export struct VideoListItem {
         Stack({ alignContent: Alignment.TopStart }) {
           if (this.videoCardEdgeLight) {
             NativeCardGlass({ surfaceWidth: this.availableWidth > 0 ? this.availableWidth : this.materialWidth,
-              surfaceHeight: this.availableWidth > 0 ? this.rowHeight() : this.materialHeight, radius: this.radius })
+              surfaceHeight: this.availableWidth > 0 ? this.rowHeight() : this.materialHeight, radius: this.radius,
+              opaqueCoverWidth: !this.selectable &&
+                !(this.coverElementId && this.flyingCard === this.coverElementId) ? this.coverWidth() : 0 })
               .position({ x: 0, y: 0 })
           }
         Row({ space: 10 }) {
@@ -217,9 +219,8 @@ export struct VideoListItem {
       .visibility(this.isDismissed() ? Visibility.None : Visibility.Visible)
       // Spacing belongs to the page; only the content Stack owns the card surface.
       .backgroundColor(Color.Transparent)
-      .onAreaChange((_old: Area, area: Area) => {
-        if (this.availableWidth > 0) return;
-        const width = Number(area.width);
+      .onSizeChange((_old: SizeOptions, size: SizeOptions) => {
+        const width = Number(size.width);
         if (width > 0 && Math.abs(width - this.itemWidth) > 0.5) this.itemWidth = width;
       })
       .onClick(() => { if (!this.loading && this.onActivate) this.onActivate(); })

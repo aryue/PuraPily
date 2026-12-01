@@ -20,6 +20,7 @@ export struct HomeRefreshIndicator {
   build() {
     Column({ space: 4 }) {
       LoadingProgress()
+        .enableLoading(this.ready || this.refreshing)
         .width(28)
         .height(28)
         .color(this.color)

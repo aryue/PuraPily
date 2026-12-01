@@ -1716,7 +1716,7 @@ export struct HomePage {
    * ⭐ "上次看到这里" 分隔卡片
    */
   @Builder
-  RefreshSeparatorCard() {
+  RefreshSeparatorCard(index: number) {
     PageSurface({ radius: 16 }) {
 
     Column() {
@@ -1759,8 +1759,21 @@ export struct HomePage {
     }
     .width('100%')
     .padding({ top: 8, bottom: 8 })
+    .onVisibleAreaChange([0.5], (visible: boolean) => this.onHomeCardVisibility(index, visible))
 
     }
+  }
+
+  private onHomeCardVisibility(index: number, halfVisible: boolean): void {
+    if (this.playbackVisibleIndexes.has(index) === halfVisible) return;
+    if (halfVisible) this.playbackVisibleIndexes.add(index);
+    else this.playbackVisibleIndexes.delete(index);
+    if (!this.playbackHomeActive || this.playbackHomeChannel !== 2) return;
+    if (halfVisible) this.requestMoreNearTail(index);
+    let first = index;
+    for (const candidate of this.playbackVisibleIndexes) first = Math.min(first, candidate);
+    this.playbackListStart = Math.max(0, first - 2);
+    this.schedulePlaybackListPrefetch();
   }
 
   build() {
@@ -1954,7 +1967,7 @@ export struct HomePage {
                   LazyForEach(this.dataSource, (item: RecommendItem, index: number) => {
                     Stack() {
                       if (item.id === this.REFRESH_SEPARATOR_ID) {
-                        this.RefreshSeparatorCard()
+                        this.RefreshSeparatorCard(index)
                       } else {
                         RecommendCardEntrance({
                           item: item,
@@ -1962,6 +1975,7 @@ export struct HomePage {
                           entranceCenterX: this.cardEntranceCenterX(index),
                           entranceRows: this.entranceRows, cellIndex: index, rowColumns: this.columnCount,
                           revealedCardIds: this.revealedCardIds,
+                          onHalfVisible: (visible: boolean): void => this.onHomeCardVisibility(index, visible),
                           onCardClick: (clicked: RecommendItem, flight?: CoverFlight): void => this.onCardClick(clicked, flight),
                           onLongPress: (pressed: RecommendItem): void => this.showVideoMenu(pressed)
                         })
@@ -1975,16 +1989,6 @@ export struct HomePage {
                       acquireDecodeSlot(); // ⭐ 标记封面开始加载（统计并发数）
                     })
                     .onDisAppear(() => { this.playbackVisibleIndexes.delete(index); })
-                    .onVisibleAreaChange([0.5], (visible: boolean) => {
-                      if (visible) this.playbackVisibleIndexes.add(index);
-                      else this.playbackVisibleIndexes.delete(index);
-                      if (!this.playbackHomeActive || this.playbackHomeChannel !== 2) return;
-                      if (visible) this.requestMoreNearTail(index);
-                      let first = index;
-                      for (const candidate of this.playbackVisibleIndexes) first = Math.min(first, candidate);
-                      this.playbackListStart = Math.max(0, first - 2);
-                      this.schedulePlaybackListPrefetch();
-                    })
                 }, (item: RecommendItem, index: number) => `${item.id}_${index}`)
               }
               .width(this.viewportWidth)

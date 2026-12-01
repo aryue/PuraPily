@@ -490,6 +490,7 @@ export struct LivePage {
           .width('100%')
           .id(this.coverElementId(room))
           .visibility(this.flyingCard === this.coverElementId(room) ? Visibility.Hidden : Visibility.Visible)
+          .renderGroup(this.videoCardEdgeLight && this.flyingCard !== this.coverElementId(room))
           .borderRadius(CHANNEL_CARD_RADIUS)
           .clip(true)
           .backgroundColor(this.isDarkMode ? '#333333' : '#F0F0F0') // 封面容器背景

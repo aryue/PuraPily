@@ -97,6 +97,7 @@ function fmtN(n: number): string {
 
 @Component({ freezeWhenInactive: true })
 export struct DynamicsPage {
+  @Prop prepareOffscreenRows: boolean = true;
   @StorageLink('pageWallpaperEnabled') pageWallpaperEnabled: boolean = false;
   @StorageLink('floatingBottomBar') floatingBottomBar: boolean = true;
   @StorageLink('navIndicatorHeight') navIndicatorHeight: number = 0;
@@ -137,6 +138,7 @@ export struct DynamicsPage {
 
   // 可见分页顺序与顶部标题一致：视频 / 综合；UP 筛选归在综合页。
   @State lastTabsIndex: number = 1;
+  @State private settledFeedTabs: number = 1 << 1;
   // 标题指示器与内容使用同一分页进度：0=视频，1=综合。
   @State feedTabPosition: number = 1;
   @State feedTabCenters: number[] = [17, 83];
@@ -330,12 +332,6 @@ export struct DynamicsPage {
   // 两页共用原生 Tabs 推拉动画，纵向列表各持有自己的 Scroller。
   private dynTabsController: TabsController = new TabsController();
 
-  // ⭐ 滑动显隐顶部分类栏：下滑隐藏、上滑显示（仿首页底栏显隐逻辑）
-  @State capsuleHidden: boolean = false;
-  private lastDynScrollY: number = 0;
-  private readonly dynScrollThreshold: number = 10;
-
-
   /** 登录状态变化 → 重载动态（登录后自动加载，退出后复位） */
   private onCookieChange(): void {
     const loggedIn = this.biliCookie.includes('SESSDATA');
@@ -381,27 +377,6 @@ export struct DynamicsPage {
 
   private feedStartInset(): number {
     return 44 + this.statusBarHeight + 12;
-  }
-
-  /** 动态信息流滚动时显隐顶部分类栏和底栏。 */
-  private onDynFeedScroll(absoluteOffset: number): void {
-    const delta = absoluteOffset - this.lastDynScrollY;
-    if (absoluteOffset < 5) {
-      // 回到顶部：复位显示胶囊与底栏
-      this.lastDynScrollY = 0;
-      this.capsuleHidden = false;
-      AppStorage.set('bottomBarHidden', false);
-    } else if (delta > this.dynScrollThreshold) {
-      // 下滑（内容上移）：隐藏胶囊与底栏
-      this.lastDynScrollY = absoluteOffset;
-      this.capsuleHidden = true;
-      AppStorage.set('bottomBarHidden', true);
-    } else if (delta < -this.dynScrollThreshold) {
-      // 上滑（内容下移）：显示胶囊与底栏
-      this.lastDynScrollY = absoluteOffset;
-      this.capsuleHidden = false;
-      AppStorage.set('bottomBarHidden', false);
-    }
   }
 
   /** ⭐ 分类切换时：左侧圆形按钮图标+文字先缩小淡出、再弹回淡入（横滑/点击均经 filterType 触发） */
@@ -696,6 +671,7 @@ export struct DynamicsPage {
 
   /** 以实际内容页校准标题和数据，不依赖上一次记录的页码来跳过同步。 */
   private onFeedTabChange(index: number): void {
+    if ((this.settledFeedTabs & (1 << index)) === 0) this.settledFeedTabs |= 1 << index;
     this.lastTabsIndex = index;
     this.feedTabPosition = index;
     this.highlightType = index === 0 ? 'video' : 'all';
@@ -1072,9 +1048,6 @@ export struct DynamicsPage {
 
 
   aboutToAppear(): void {
-    // ⭐ 复位胶囊显隐与底栏（进入动态页时显示）
-    this.capsuleHidden = false;
-    AppStorage.set('bottomBarHidden', false);
     // ⭐ 按当前屏宽计算胶囊自适应尺寸（窄屏不超屏）
     this.recalcCapsule();
     this.viewportWidth = this.screenWvp;
@@ -1521,11 +1494,8 @@ export struct DynamicsPage {
       .contentStartOffset(this.feedStartInset())
       .id(`dynamic-feed-${index}`)
       .contentEndOffset(this.floatingBottomBar ? 84 + this.navIndicatorHeight : 0)
-      .scrollBar(BarState.Off).edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true }).cachedCount(4)
-      .onWillScroll(() => {
-        if (index !== this.lastTabsIndex) return;
-        this.onDynFeedScroll((index === 0 ? this.videoScroller : this.allScroller).currentOffset().yOffset);
-      })
+      .scrollBar(BarState.Off).edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true })
+      .cachedCount(this.prepareOffscreenRows && (this.settledFeedTabs & (1 << index)) !== 0 ? 4 : 0)
       .onReachEnd(() => {
         if (index === this.lastTabsIndex && !this.tabFeedSources[index].isPublishing()) this.onReachEnd();
       })

@@ -380,6 +380,13 @@ class AppNavigationService {
   }
 
   setChannelScrolling(channel: number, scrolling: boolean): boolean {
+    if (scrolling) {
+      if (AppStorage.get<boolean>('homeFeedActive') && AppStorage.get<number>('homeChannelIndex') === channel) {
+        AppStorage.setOrCreate('homeScrollingChannel', channel);
+      }
+    } else if (AppStorage.get<number>('homeScrollingChannel') === channel) {
+      AppStorage.set('homeScrollingChannel', -1);
+    }
     if (this.popScrollChannel !== channel) return false;
     this.popChannelScrolling = scrolling;
     if (scrolling) this.cancelPopIdle();
