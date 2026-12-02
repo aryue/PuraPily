@@ -76,7 +76,8 @@ export struct VideoCardComponent {
     Stack({ alignContent: Alignment.TopStart }) {
       if (this.videoCardEdgeLight && this.materialWidth > 0 && this.materialHeight > 0) {
         NativeCardGlass({ surfaceWidth: this.materialWidth, surfaceHeight: this.materialHeight,
-          opaqueCoverHeight: this.flyingCard === this.coverMorphId() ? 0 : this.materialWidth * 9 / 16 })
+          opaqueCoverHeight: this.flyingCard === this.coverMorphId() ? 0 : this.materialWidth * 9 / 16,
+          radius: HomeCardMorph.CARD_RADIUS })
           .position({ x: 0, y: 0 })
       }
     Column() {
