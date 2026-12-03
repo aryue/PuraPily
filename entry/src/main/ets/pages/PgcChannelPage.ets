@@ -1,3 +1,4 @@
+import { PlaybackViewportFrameCallback } from '../utils/PlaybackViewportFrameCallback';
 import { PgcSeasonCard } from '../components/PgcSeasonCard';
 import { CoverFlight } from '../components/HomeCoverNode';
 import { armChannelCover } from '../services/HomeCardMorphSource';
@@ -8,8 +9,9 @@ import { HomeInitialLoading } from '../components/HomeInitialLoading';
 import { HomeChannelCardEntrance } from '../components/HomeChannelCardEntrance';
 import { GlassMaterial } from '../utils/GlassMaterial';
 import { HOME_SEARCH_ROW_HEIGHT, homeHeaderTopInset } from '../utils/HomeHeaderLayout';
-import { HomeBarScrollTracker } from '../utils/HomeBarScrollTracker';
+import { HomeFeedBarScrollTracker } from '../utils/HomeFeedBarScrollTracker';
 import { HomeRefreshIndicator } from '../components/HomeRefreshIndicator';
+import { alignHomeFeedStart } from '../utils/HomeFeedStart';
 import { publishHomeScrollOffset, scrollHomeFeedToTop } from '../utils/HomeScrollOffset';
 /**
  * PgcChannelPage.ets — 番剧/影视频道页（首页频道体系内嵌）
@@ -51,8 +53,41 @@ export struct PgcChannelPage {
 
   @StorageLink('isDarkMode') isDarkMode: boolean = false;
   @StorageLink('customThemeColor') customThemeColor: string = '#007DFF';
+  private feedLaidOut: boolean = false;
+
+  private pendingFeedStart: boolean = false;
+
+  private onFeedLoaded(): void {
+    if (!this.isLoading && this.pendingFeedStart) {
+      this.getUIContext().postFrameCallback(new PlaybackViewportFrameCallback(() => {
+        if (this.pendingFeedStart) this.alignFeedStart();
+      }));
+    }
+  }
+
+  private alignFeedStart(): void {
+    this.feedStartAttempts = 0;
+    this.applyFeedStart();
+  }
+
+  private feedStartAttempts: number = 0;
+
+  private applyFeedStart(): void {
+    const scroller = this.scroller;
+    if (!scroller || !this.feedLaidOut) return;
+    this.pendingFeedStart = this.isLoading;
+    if (this.pendingFeedStart) return;
+    const settled = alignHomeFeedStart(scroller, this.feedSearchHeight, this.feedStartInset());
+    if (!settled && ++this.feedStartAttempts < 24) {
+      this.pendingFeedStart = true;
+      this.getUIContext().postFrameCallback(new PlaybackViewportFrameCallback(() => {
+        if (this.pendingFeedStart) this.applyFeedStart();
+      }));
+    }
+  }
+
+  @Prop @Watch('alignFeedStart') feedSearchHeight: number = HOME_SEARCH_ROW_HEIGHT;
   @StorageLink('statusBarHeight') statusBarHeight: number = 0;
-  @StorageLink('homeSearchRowHeight') homeSearchRowHeight: number = HOME_SEARCH_ROW_HEIGHT;
   @StorageLink('navIndicatorHeight') navIndicatorHeight: number = 0;
   @StorageLink('hideStatusBar') hideStatusBar: boolean = false;
   @StorageLink('cardListBorderRadius') cardListBorderRadius: number = 12;
@@ -100,14 +135,14 @@ export struct PgcChannelPage {
 
   private dataSource: FirstScreenDataSource<PgcSeason> = new FirstScreenDataSource<PgcSeason>();
   private scroller: Scroller = new Scroller();
-  @State isLoading: boolean = true;
+  @State @Watch('onFeedLoaded') isLoading: boolean = true;
   @State isRefreshing: boolean = false;
   @State isLoadingMore: boolean = false;
   private pageNum: number = 1;
   private hasMore: boolean = true;
   // A page of 20 splits the seventh three-column row across two requests.
   private readonly PAGE_SIZE: number = 24;
-  private barScrollTracker: HomeBarScrollTracker = new HomeBarScrollTracker(10);
+  private barScrollTracker: HomeFeedBarScrollTracker = new HomeFeedBarScrollTracker(HOME_SEARCH_ROW_HEIGHT);
   // ⭐ 横竖屏检测：竖屏 3 列，横屏 4 列
   @State isLandscape: boolean = false;
   @State private gridWidth: number = 360;
@@ -186,7 +221,7 @@ export struct PgcChannelPage {
   }
 
   private feedStartInset(): number {
-    return homeHeaderTopInset(this.statusBarHeight, this.hideStatusBar, this.homeSearchRowHeight) +
+    return homeHeaderTopInset(this.statusBarHeight, this.hideStatusBar, HOME_SEARCH_ROW_HEIGHT) +
         (this.isLoading && this.dataSource.totalCount() === 0 ? 0 : this.cardListMargin / 2);
   }
 
@@ -895,7 +930,7 @@ export struct PgcChannelPage {
   /** ⭐ 横屏侧栏面板固定高度：屏高 − 顶部标题栏区 − 底部 100vp 边距 */
   private getPanelFixedHeight(): number {
     const screenH: number = display.getDefaultDisplaySync().height / display.getDefaultDisplaySync().densityPixels;
-    const topPad: number = homeHeaderTopInset(this.statusBarHeight, this.hideStatusBar, this.homeSearchRowHeight) + this.cardListMargin / 2;
+    const topPad: number = homeHeaderTopInset(this.statusBarHeight, this.hideStatusBar, HOME_SEARCH_ROW_HEIGHT) + this.cardListMargin / 2;
     return Math.max(100, screenH - topPad - 100);
   }
 
@@ -927,6 +962,11 @@ export struct PgcChannelPage {
       }
       .width('100%').height('100%')
       .id(`home-pgc-grid-${this.channelIndex}`)
+      .onSizeChange(() => {
+        if (this.feedLaidOut) return;
+        this.feedLaidOut = true;
+        if (this.feedSearchHeight === 0) this.alignFeedStart();
+      })
       .contentStartOffset(this.feedStartInset())
       .lanes(this.gridColumns(), this.cardListMargin)
       // Prepare one extra complete row while idle; keep the return fling free of speculative work.
@@ -941,7 +981,7 @@ export struct PgcChannelPage {
         this.cacheMinRows = PGC_IDLE_CACHE_ROWS;
         AppNavigation.setChannelScrolling(this.channelIndex, false);
         this.readingPosition.remember(this.getUIContext(), this.scroller,
-          homeHeaderTopInset(this.statusBarHeight, this.hideStatusBar, this.homeSearchRowHeight));
+          homeHeaderTopInset(this.statusBarHeight, this.hideStatusBar, HOME_SEARCH_ROW_HEIGHT));
       })
       .onWillScroll((yOffset: number, _state: ScrollState, source: ScrollSource) => {
         this.readingPosition.onScroll(source);
@@ -969,7 +1009,7 @@ export struct PgcChannelPage {
       const columns = this.gridColumns(width);
       if (AppStorage.get<number>('homeChannelIndex') === this.channelIndex && AppStorage.get<boolean>('homeFeedActive')) {
         this.readingPosition.resize(this.getUIContext(), this.scroller,
-          homeHeaderTopInset(this.statusBarHeight, this.hideStatusBar, this.homeSearchRowHeight), columns,
+          homeHeaderTopInset(this.statusBarHeight, this.hideStatusBar, HOME_SEARCH_ROW_HEIGHT), columns,
           (width - 24 - (columns - 1) * this.cardListMargin) / columns, this.cardListMargin);
       }
       this.gridWidth = width;
@@ -998,7 +1038,7 @@ export struct PgcChannelPage {
           .margin({ left: this.cardListMargin })
           // ⭐ 顶部让位标题栏；底部与屏幕下边框保持至少 100vp 边距
           .padding({
-            top: homeHeaderTopInset(this.statusBarHeight, this.hideStatusBar, this.homeSearchRowHeight) + this.cardListMargin / 2,
+            top: homeHeaderTopInset(this.statusBarHeight, this.hideStatusBar, HOME_SEARCH_ROW_HEIGHT) + this.cardListMargin / 2,
             bottom: 100
           })
         }
@@ -1013,6 +1053,11 @@ export struct PgcChannelPage {
     }
     .width('100%')
     .height('100%')
-    .onTouch((event: TouchEvent) => AppNavigation.onChannelTouch(this.channelIndex, event))
+    .onTouch((event: TouchEvent) => {
+      if (event.type === TouchType.Down) this.pendingFeedStart = false;
+      const hidden = this.barScrollTracker.onTouch(event);
+      if (hidden !== undefined) AppStorage.set('homeBarsHidden', hidden);
+      AppNavigation.onChannelTouch(this.channelIndex, event);
+    })
   }
 }

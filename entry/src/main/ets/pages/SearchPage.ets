@@ -12,6 +12,8 @@ import { PageHeader } from '../components/PageHeader';
 import { PageWallpaper } from '../components/PageWallpaper';
 import { AppNavigation, NavPageHost } from '../services/AppNavigation';
 import { VideoListItem, videoListPublished } from '../components/VideoListItem';
+import { SearchCardEntrance } from '../components/SearchCardEntrance';
+import { HomeEntranceRows } from '../utils/HomeEntranceRows';
 import { VideoCardFeedback } from '../services/VideoCardFeedback';
 import { RecommendFilterService } from '../services/RecommendFilterService';
 import { curves, display, LazyColumnLayout, LazyColumnLayoutAttribute, LazyVWaterFlowLayout,
@@ -74,8 +76,18 @@ export struct SearchPage {
   private readonly resultDataSource = new FirstScreenDataSource<RecommendItem>();
   @State @Watch('syncResultDataSource') activeResults: RecommendItem[] = [];
 
+  // 搜索结果卡片入场：与首页「热门」频道同款动效，按卡片 id 记录是否已出场过。
+  private resultEntranceRows: HomeEntranceRows = new HomeEntranceRows();
+  private revealedResultCardIds: Set<string> = new Set<string>();
+
   private syncResultDataSource(): void {
     this.resultDataSource.replaceForViewport(this.activeResults, 2, this.getUIContext());
+  }
+
+  /** 结果瀑布流列数：与下方 columnsTemplate 保持一致，用于入场错峰的同排计算。 */
+  private resultColumnCount(): number {
+    if (this.activeTab === 'live_user') return this.isLandscape ? 3 : 2;
+    return this.isLandscape ? 2 : 1;
   }
   @StorageLink('cardFeedbackRevision') @Watch('onCardFeedbackChange') feedbackRevision: number = 0;
 
@@ -554,6 +566,8 @@ export struct SearchPage {
       this.setResultOptionsHidden(false);
       this.activePage = 1;
       this.activeHasMore = true;
+      // 新一轮搜索/换排序重新出场，已经看过的卡片也要再播一次。
+      this.revealedResultCardIds.clear();
       if (newKeyword) {
         this.cachedResults.clear(); this.cachedPages.clear();
         this.cachedHasMore.clear(); this.cachedOrders.clear();
@@ -1415,21 +1429,29 @@ export struct SearchPage {
                   }, (index: number) => index.toString())
                 } else {
                   LazyForEach(this.resultDataSource, (item: RecommendItem, index: number) => {
-                    Stack() {
-                      if (this.activeTab === 'video') {
-                        this.VideoCard(item, index)
-                      } else if (this.activeTab === 'bili_user') {
-                        this.UserCard(item)
-                      } else if (this.activeTab === 'article') {
-                        this.ArticleSearchCard(item)
-                      } else if (this.activeTab === 'live_user') {
-                        this.LiveSearchCard(item)
-                      } else if (this.activeTab === 'media_bangumi' || this.activeTab === 'media_ft') {
-                        this.VideoCard(item, index)
-                      } else {
-                        this.LiveSearchCard(item)
-                      }
-                    }.width('100%')
+                    SearchCardEntrance({
+                      cardKey: this.activeTab + ':' + item.id,
+                      entranceRows: this.resultEntranceRows,
+                      cellIndex: index,
+                      rowColumns: this.resultColumnCount(),
+                      revealedCardIds: this.revealedResultCardIds
+                    }) {
+                      Stack() {
+                        if (this.activeTab === 'video') {
+                          this.VideoCard(item, index)
+                        } else if (this.activeTab === 'bili_user') {
+                          this.UserCard(item)
+                        } else if (this.activeTab === 'article') {
+                          this.ArticleSearchCard(item)
+                        } else if (this.activeTab === 'live_user') {
+                          this.LiveSearchCard(item)
+                        } else if (this.activeTab === 'media_bangumi' || this.activeTab === 'media_ft') {
+                          this.VideoCard(item, index)
+                        } else {
+                          this.LiveSearchCard(item)
+                        }
+                      }.width('100%')
+                    }
                   }, (item: RecommendItem, index: number) => this.activeTab + ':' + item.id + ':' + index)
                 }
               }

@@ -1,3 +1,4 @@
+import { alignHomeFeedStart } from '../utils/HomeFeedStart';
 import { scrollHomeFeedToTop } from '../utils/HomeScrollOffset';
 import { armChannelCover } from '../services/HomeCardMorphSource';
 import { HomeChannelReadingPosition } from '../utils/HomeChannelReadingPosition';
@@ -10,7 +11,7 @@ import { HOME_SEARCH_ROW_HEIGHT, homeHeaderTopInset } from '../utils/HomeHeaderL
 import { VideoCardMenu } from '../services/VideoCardMenu';
 import { VideoCardFeedback } from '../services/VideoCardFeedback';
 import { VideoListItem, videoListPublished } from '../components/VideoListItem';
-import { HomeBarScrollTracker } from '../utils/HomeBarScrollTracker';
+import { HomeFeedBarScrollTracker } from '../utils/HomeFeedBarScrollTracker';
 import { HomeRefreshIndicator } from '../components/HomeRefreshIndicator';
 // DiscoverPage.ets - 热门横向列表：四成宽封面、双行标题、UP与播放时间。
 // 使用媒体查询监听横竖屏变化，响应式更新列表列数。
@@ -39,7 +40,6 @@ export struct DiscoverPage {
   @StorageLink('cardListMargin') cardListMargin: number = 12;
   @StorageLink('navIndicatorHeight') navIndicatorHeight: number = 0;
   @StorageLink('floatingBottomBar') floatingBottomBar: boolean = true;
-  @StorageLink('homeSearchRowHeight') homeSearchRowHeight: number = HOME_SEARCH_ROW_HEIGHT;
   @StorageProp('reselectHomeChannel3') @Watch('onReselectHome') reselectHomeFlag: number = 0;
   @StorageLink('hideStatusBar') hideStatusBar: boolean = false;
   @StorageLink('pageShowCounter') @Watch('onPageShowReset') pageShowCounter: number = 0;
@@ -48,10 +48,44 @@ export struct DiscoverPage {
   @StorageLink('customThemeColor') customThemeColor: string = '#007DFF';
   @StorageLink('da') da: boolean = false;
   // 滚动隐藏底栏相关
-  private barScrollTracker: HomeBarScrollTracker = new HomeBarScrollTracker();
+  private barScrollTracker: HomeFeedBarScrollTracker = new HomeFeedBarScrollTracker(HOME_SEARCH_ROW_HEIGHT);
+  private feedLaidOut: boolean = false;
+
+  private pendingFeedStart: boolean = false;
+
+  private onFeedLoaded(): void {
+    if (!this.isLoading && this.pendingFeedStart) {
+      this.getUIContext().postFrameCallback(new PlaybackViewportFrameCallback(() => {
+        if (this.pendingFeedStart) this.alignFeedStart();
+      }));
+    }
+  }
+
+  private alignFeedStart(): void {
+    this.feedStartAttempts = 0;
+    this.applyFeedStart();
+  }
+
+  private feedStartAttempts: number = 0;
+
+  private applyFeedStart(): void {
+    const scroller = this.externalScroller;
+    if (!scroller || !this.feedLaidOut) return;
+    this.pendingFeedStart = this.isLoading;
+    if (this.pendingFeedStart) return;
+    const settled = alignHomeFeedStart(scroller, this.feedSearchHeight, homeHeaderTopInset(this.statusBarHeight, this.hideStatusBar, HOME_SEARCH_ROW_HEIGHT));
+    if (!settled && ++this.feedStartAttempts < 24) {
+      this.pendingFeedStart = true;
+      this.getUIContext().postFrameCallback(new PlaybackViewportFrameCallback(() => {
+        if (this.pendingFeedStart) this.applyFeedStart();
+      }));
+    }
+  }
+
+  @Prop @Watch('alignFeedStart') feedSearchHeight: number = HOME_SEARCH_ROW_HEIGHT;
   @StorageLink('statusBarHeight') statusBarHeight: number = 0;
   private dataSource: FirstScreenDataSource<RecommendItem> = new FirstScreenDataSource<RecommendItem>();
-  @State isLoading: boolean = true;
+  @State @Watch('onFeedLoaded') isLoading: boolean = true;
   @State isLoadingMore: boolean = false;
   @State isRefreshing: boolean = false;
   @State pageNum: number = 1;
@@ -170,7 +204,7 @@ export struct DiscoverPage {
     if (!AppStorage.get<boolean>('homeFeedActive') || AppStorage.get<number>('homeChannelIndex') !== 3) return;
     this.readingPosition.reset();
     const scroller = this.externalScroller;
-    if (scroller && !scrollHomeFeedToTop(scroller, this.da, homeHeaderTopInset(this.statusBarHeight, this.hideStatusBar, this.homeSearchRowHeight))) {
+    if (scroller && !scrollHomeFeedToTop(scroller, this.da, homeHeaderTopInset(this.statusBarHeight, this.hideStatusBar, HOME_SEARCH_ROW_HEIGHT))) {
       this.isRefreshing = true;
     }
   }
@@ -525,17 +559,27 @@ export struct DiscoverPage {
       // 保留快滑的预布局余量，避免按整屏预创建热门卡片。
       .cachedCount(this.prepareOffscreenRows ? 4 : 0)
       .id('home-popular-grid')
-      .contentStartOffset(homeHeaderTopInset(this.statusBarHeight, this.hideStatusBar, this.homeSearchRowHeight))
+      .onSizeChange(() => {
+        if (this.feedLaidOut) return;
+        this.feedLaidOut = true;
+        if (this.feedSearchHeight === 0) this.alignFeedStart();
+      })
+      .contentStartOffset(homeHeaderTopInset(this.statusBarHeight, this.hideStatusBar, HOME_SEARCH_ROW_HEIGHT))
       .padding({ left: 12, right: 12 })
       .width(this.contentWidth).height('100%')
       .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.BOTTOM])
       .scrollBar(BarState.Off).edgeEffect(EdgeEffect.Spring)
-      .onTouch((event: TouchEvent) => AppNavigation.onChannelTouch(3, event))
+      .onTouch((event: TouchEvent) => {
+        if (event.type === TouchType.Down) this.pendingFeedStart = false;
+        const hidden = this.barScrollTracker.onTouch(event);
+        if (hidden !== undefined) AppStorage.set('homeBarsHidden', hidden);
+        AppNavigation.onChannelTouch(3, event);
+      })
       .onScrollStart(() => { AppNavigation.setChannelScrolling(3, true); })
       .onScrollStop(() => {
         AppNavigation.setChannelScrolling(3, false);
         this.readingPosition.remember(this.getUIContext(), this.externalScroller,
-          homeHeaderTopInset(this.statusBarHeight, this.hideStatusBar, this.homeSearchRowHeight));
+          homeHeaderTopInset(this.statusBarHeight, this.hideStatusBar, HOME_SEARCH_ROW_HEIGHT));
       })
       .onWillScroll((yOffset: number, _state: ScrollState, source: ScrollSource) => {
         this.readingPosition.onScroll(source);
@@ -566,7 +610,7 @@ export struct DiscoverPage {
       const columns = width >= 600 ? 2 : 1;
       if (AppStorage.get<number>('homeChannelIndex') === 3 && AppStorage.get<boolean>('homeFeedActive')) {
         this.readingPosition.resize(this.getUIContext(), this.externalScroller,
-          homeHeaderTopInset(this.statusBarHeight, this.hideStatusBar, this.homeSearchRowHeight), columns,
+          homeHeaderTopInset(this.statusBarHeight, this.hideStatusBar, HOME_SEARCH_ROW_HEIGHT), columns,
           (width - 24 - (columns - 1) * this.cardListMargin) / columns, 0);
       }
       this.contentWidth = width;

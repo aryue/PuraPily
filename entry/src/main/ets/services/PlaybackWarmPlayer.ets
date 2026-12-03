@@ -97,35 +97,27 @@ export class PlaybackWarmPlayer {
     this.pendingQuality = quality;
     const startedAt: number = Date.now();
     this.prepare(cid, quality, bridge, dash, referer, agent, startedAt)
+      .catch((): WarmPlayback | null => null)
       .then((entry: WarmPlayback | null) => {
         if (this.buildingBridge !== bridge) {
-          if (entry) entry.release();
-          else bridge.stopIfRunning().catch(() => {});
+          // abort() already released the player registered to this bridge.
+          bridge.stopIfRunning().catch(() => {});
           return;
         }
         this.building = false;
+        this.buildingBridge = null;
         if (entry === null) {
-          this.buildingBridge = null;
-          this.buildingPlayer = null;
+          this.releaseBuildingPlayer();
           bridge.stopIfRunning().catch(() => {});
           this.finishPending(null);
           hilog.info(DOMAIN, TAG, '%{public}s', `warm failed cid=${cid} ${Date.now() - startedAt}ms`);
           return;
         }
-        this.buildingBridge = null;
         this.buildingPlayer = null;
         this.entry = entry;
         this.armTimer();
         this.finishPending(entry);
         hilog.info(DOMAIN, TAG, '%{public}s', `warm ready cid=${cid} qn=${quality} ${Date.now() - startedAt}ms`);
-      })
-      .catch(() => {
-        bridge.stopIfRunning().catch(() => {});
-        if (this.buildingBridge !== bridge) return;
-        this.buildingBridge = null;
-        this.buildingPlayer = null;
-        this.building = false;
-        this.finishPending(null);
       });
   }
 
@@ -176,7 +168,6 @@ export class PlaybackWarmPlayer {
     await player.setMediaSource(media.createMediaSourceWithUrl(url, headers));
     const ok: boolean = await prepared;
     if (!ok) {
-      try { player.release(); } catch (e) { }
       return null;
     }
     hilog.info(DOMAIN, TAG, '%{public}s', `prepared cid=${cid} ${Date.now() - startedAt}ms`);
@@ -203,7 +194,7 @@ export class PlaybackWarmPlayer {
     const settled: WarmPlayback | null = await PlaybackWarmPlayer.bounded(pending, budgetMs);
     if (settled === null) {
       // 超时：立刻掐掉预热（否则它会和冷路径抢带宽/解码器），页面走冷启动。
-      this.abort();
+      if (this.pendingDone === pending) this.abort();
       return null;
     }
     if (this.entry === settled) {
@@ -231,17 +222,21 @@ export class PlaybackWarmPlayer {
     this.pendingDone = null;
     this.pendingSettled = true;
     this.building = false;
-    const player: PlaybackPlayer | null = this.buildingPlayer;
-    this.buildingPlayer = null;
-    if (player !== null) {
-      try { player.release(); } catch (e) { }
-    }
+    this.releaseBuildingPlayer();
     const bridge: DashPlayerBridge | null = this.buildingBridge;
     this.buildingBridge = null;
     if (bridge !== null) {
       bridge.stopIfRunning().catch(() => {});
     }
     hilog.info(DOMAIN, TAG, '%{public}s', 'warm aborted');
+  }
+
+  private releaseBuildingPlayer(): void {
+    const player = this.buildingPlayer;
+    this.buildingPlayer = null;
+    if (player !== null) {
+      try { player.release().catch(() => {}); } catch (e) { }
+    }
   }
 
   private finishPending(entry: WarmPlayback | null): void {

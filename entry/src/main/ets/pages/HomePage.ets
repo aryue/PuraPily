@@ -1,3 +1,4 @@
+import { alignHomeFeedStart } from '../utils/HomeFeedStart';
 import { scrollHomeFeedToTop } from '../utils/HomeScrollOffset';
 import { readHomeCoverRect } from '../services/HomeCardMorphSource';
 import { HomeEntranceRows } from '../utils/HomeEntranceRows';
@@ -7,10 +8,10 @@ import { HomeInitialLoading } from '../components/HomeInitialLoading';
 import { GlassMaterial } from '../utils/GlassMaterial';
 import { PageSurface } from '../components/PageSurface';
 import { pageBackgroundColor } from '../utils/SurfaceColors';
-import { HOME_SEARCH_ROW_HEIGHT, homeHeaderContentHeight, homeHeaderTopInset } from '../utils/HomeHeaderLayout';
+import { homeHeaderContentHeight, HOME_SEARCH_ROW_HEIGHT, homeHeaderTopInset } from '../utils/HomeHeaderLayout';
 import { VideoCardMenu } from '../services/VideoCardMenu';
 import { VideoCardFeedback } from '../services/VideoCardFeedback';
-import { HomeBarScrollTracker } from '../utils/HomeBarScrollTracker';
+import { HomeFeedBarScrollTracker } from '../utils/HomeFeedBarScrollTracker';
 import { FrameCallback } from '@ohos.arkui.UIContext';
 import { HomeRefreshIndicator } from '../components/HomeRefreshIndicator';
 import { common } from '@kit.AbilityKit';
@@ -147,8 +148,41 @@ export struct HomePage {
   @State lastCoverUrl: string = '';
   @State bgCoverUrl: string = '';
   @State bgFade: number = 0;
+  private feedLaidOut: boolean = false;
+
+  private pendingFeedStart: boolean = false;
+
+  private onFeedLoaded(): void {
+    if (!this.isLoading && this.pendingFeedStart) {
+      this.getUIContext().postFrameCallback(new PlaybackViewportFrameCallback(() => {
+        if (this.pendingFeedStart) this.alignFeedStart();
+      }));
+    }
+  }
+
+  private alignFeedStart(): void {
+    this.feedStartAttempts = 0;
+    this.applyFeedStart();
+  }
+
+  private feedStartAttempts: number = 0;
+
+  private applyFeedStart(): void {
+    const scroller = this.externalScroller;
+    if (!scroller || !this.feedLaidOut) return;
+    this.pendingFeedStart = this.isLoading;
+    if (this.pendingFeedStart) return;
+    const settled = alignHomeFeedStart(scroller, this.feedSearchHeight);
+    if (!settled && ++this.feedStartAttempts < 24) {
+      this.pendingFeedStart = true;
+      this.getUIContext().postFrameCallback(new PlaybackViewportFrameCallback(() => {
+        if (this.pendingFeedStart) this.applyFeedStart();
+      }));
+    }
+  }
+
+  @Prop @Watch('alignFeedStart') feedSearchHeight: number = HOME_SEARCH_ROW_HEIGHT;
   @StorageLink('statusBarHeight') statusBarHeight: number = 0;
-  @StorageLink('homeSearchRowHeight') @Watch('onHomeHeaderHeightChange') homeSearchRowHeight: number = HOME_SEARCH_ROW_HEIGHT;
   @State carouselHeight: number = 338;
   @State carouselMargin: number = 60;
   @State carouselParallaxY: number = 0;
@@ -168,7 +202,7 @@ export struct HomePage {
   @State landscapeCarouselMargin: number = 50;
   @StorageLink('landscapeCarouselCols') landscapeCarouselColsPref: number = 1;
   @State landscapeCarouselVisible: boolean = false;
-  @State isLoading: boolean = true;
+  @State @Watch('onFeedLoaded') isLoading: boolean = true;
   @State isLoadingMore: boolean = false;
   @State private showPaginationFooter: boolean = false;
   @State private paginationNeedsRetry: boolean = false;
@@ -364,7 +398,7 @@ export struct HomePage {
 
   private pageSize: number = 20;
   private hasMore: boolean = true;
-  private barScrollTracker: HomeBarScrollTracker = new HomeBarScrollTracker();
+  private barScrollTracker: HomeFeedBarScrollTracker = new HomeFeedBarScrollTracker(HOME_SEARCH_ROW_HEIGHT);
   /**
    * ⭐ 轮播换代（刷新 / 重新可见）时的缩放目标值：可见为 1，隐藏时缩到它。
    * 单独提成常量是因为这个值需要反复实机试手感 —— 调它只改这一处。
@@ -788,7 +822,7 @@ export struct HomePage {
 
   private headerContentHeight(): number {
     // Match the visible popular card edge, including VideoListItem's top spacing.
-    return homeHeaderContentHeight(this.homeSearchRowHeight) + this.cardListMargin / 2;
+    return homeHeaderContentHeight(HOME_SEARCH_ROW_HEIGHT) + this.cardListMargin / 2;
   }
 
   /**
@@ -813,11 +847,6 @@ export struct HomePage {
     const width = this.cardWidthVp();
     const column = index % this.columnCount;
     return width / 2 + ((this.columnCount - 1) / 2 - column) * (width + this.cardListMargin);
-  }
-
-  private onHomeHeaderHeightChange(): void {
-    this.recalcCarouselHeight();
-    this.recalcLandscapeCarouselWidth();
   }
 
   private updatePaddings() {
@@ -1826,7 +1855,7 @@ export struct HomePage {
                     .width('65%')
                     .aspectRatio(1)
                     .objectFit(ImageFit.Cover)
-                    .position({ x: '17.5%', y: homeHeaderContentHeight(this.homeSearchRowHeight) })
+                    .position({ x: '17.5%', y: homeHeaderContentHeight(HOME_SEARCH_ROW_HEIGHT) })
                     .scale({ x: 1.55, y: 1.55 })
                     .opacity(this.dotsOpacity * this.carouselDotsFade)
                     .animation({ expectedFrameRateRange: { min: 60, max: 120, expected: 120 }, duration: 800, curve: Curve.FastOutSlowIn })
@@ -1959,7 +1988,7 @@ export struct HomePage {
             if (this.isLoading && this.dataSource.totalCount() === 0) {
               HomeInitialLoading({ color: this.customThemeColor,
                 refreshing: this.isRefreshing || this.refreshReady,
-                topInset: homeHeaderTopInset(this.statusBarHeight, this.hideStatusBar, this.homeSearchRowHeight) })
+                topInset: homeHeaderTopInset(this.statusBarHeight, this.hideStatusBar, HOME_SEARCH_ROW_HEIGHT) })
             } else {
               // 外层 Scroll 提供视口，网格按可见范围创建和回收卡片。
               if (this.waterFlowKey >= 0) {
@@ -2017,6 +2046,11 @@ export struct HomePage {
         .scrollBar(BarState.Off).edgeEffect(EdgeEffect.Spring).backgroundColor('transparent')
         .align(Alignment.TopStart)
         .id('home-recommend-scroll')
+        .onSizeChange(() => {
+          if (this.feedLaidOut) return;
+          this.feedLaidOut = true;
+          if (this.feedSearchHeight === 0) this.alignFeedStart();
+        })
         .onWillScroll((_, yOffset: number, _state: ScrollState, source: ScrollSource) => {
           // A column change can put earlier videos in the anchor's new row.
           // Only a subsequent user scroll may replace the reading anchor.
@@ -2054,7 +2088,12 @@ export struct HomePage {
           else if (this.homeAnchorNeedsUpdate) this.rememberHomeAnchor(offset);
           this.homeAnchorNeedsUpdate = false;
         })
-        .onTouch((event: TouchEvent) => AppNavigation.onChannelTouch(2, event))
+        .onTouch((event: TouchEvent) => {
+          if (event.type === TouchType.Down) this.pendingFeedStart = false;
+          const hidden = this.barScrollTracker.onTouch(event);
+          if (hidden !== undefined) AppStorage.set('homeBarsHidden', hidden);
+          AppNavigation.onChannelTouch(2, event);
+        })
         .onScrollStart(() => { AppNavigation.setChannelScrolling(2, true); })
         .onScrollStop(() => {
           AppNavigation.setChannelScrolling(2, false);

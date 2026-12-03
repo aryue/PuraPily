@@ -10,6 +10,7 @@
  *   通过 AppStorage key `homeChannelIndex`（0-5）联动
  * - 顶部刷新路由：refreshHomeFlag → 转发到当前频道的刷新信号
  */
+import { HOME_SEARCH_ROW_HEIGHT } from '../utils/HomeHeaderLayout';
 import { HomePage } from '../pages/HomePage';
 import { DiscoverPage } from '../pages/DiscoverPage';
 import { LivePage } from '../pages/LivePage';
@@ -79,6 +80,21 @@ export struct HomeChannelContainer {
   @StorageLink('homeChannelIndex') @Watch('onChannelIndexChange') channelIndex: number = 2;
   /** 标题展示进度独立于频道选择，拖动时不会反过来驱动内容跳页。 */
   @StorageLink('homeChannelPosition') channelPosition: number = 2;
+  @StorageProp('homeSearchRowHeight') @Watch('prepareChannelInsets') searchRowHeight: number = HOME_SEARCH_ROW_HEIGHT;
+  @State private compactInsetChannels: number = 0;
+
+  private prepareChannelInsets(): void {
+    // Keep the current feed anchored. Offscreen feeds can align before a tap or drag reveals them.
+    const current = 1 << this.activeChannel;
+    const channels = (1 << CHANNEL_TABS.length) - 1;
+    this.compactInsetChannels = (this.compactInsetChannels & current) |
+      (this.searchRowHeight === 0 ? channels & ~current : 0);
+  }
+
+  private feedSearchHeight(channel: number): number {
+    return (this.compactInsetChannels & (1 << channel)) !== 0 ? 0 : HOME_SEARCH_ROW_HEIGHT;
+  }
+
   private pagerWidth: number = 0;
   @State private requestedChannels: number = 0;
   @State private settledChannels: number = 0;
@@ -218,6 +234,7 @@ export struct HomeChannelContainer {
     const saved: number = AppStorage.get<number>('homeChannelIndex') ?? 2;
     this.activeChannel = saved >= 0 && saved < CHANNEL_TABS.length ? saved : 2;
     this.channelPosition = channelPagerIndex(this.activeChannel) + 1;
+    this.compactInsetChannels = this.searchRowHeight === 0 ? (1 << CHANNEL_TABS.length) - 1 : 0;
     this.showArtwork(this.activeChannel);
     this.markChannelSettled(this.activeChannel);
     this.channelInitDone = true;
@@ -304,33 +321,33 @@ export struct HomeChannelContainer {
       Swiper(this.pagerController) {
         Stack() {
           if (this.channelRequested(1)) {
-            LivePage()
+            LivePage({ feedSearchHeight: this.feedSearchHeight(1) })
           }
         }.width('100%').height('100%').visibility(this.slotVisibility(0))
         Stack() {
           if (this.channelRequested(2)) {
-            HomePage({ externalScroller: this.externalScroller,
+            HomePage({ feedSearchHeight: this.feedSearchHeight(2), externalScroller: this.externalScroller,
               onCardReusePool: (pool?: IReusableInfo) => this.setRecommendReusePool(pool) })
           }
         }.width('100%').height('100%').visibility(this.slotVisibility(1))
         Stack() {
           if (this.channelRequested(3)) {
-            DiscoverPage({ externalScroller: this.discoverScroller, prepareOffscreenRows: this.channelHasSettled(3) })
+            DiscoverPage({ feedSearchHeight: this.feedSearchHeight(3), externalScroller: this.discoverScroller, prepareOffscreenRows: this.channelHasSettled(3) })
           }
         }.width('100%').height('100%').visibility(this.slotVisibility(2))
         Stack() {
           if (this.channelRequested(0)) {
-            RegionChannelPage({ prepareOffscreenRows: this.channelHasSettled(0) })
+            RegionChannelPage({ feedSearchHeight: this.feedSearchHeight(0), prepareOffscreenRows: this.channelHasSettled(0) })
           }
         }.width('100%').height('100%').visibility(this.slotVisibility(3))
         Stack() {
           if (this.channelRequested(4)) {
-            PgcChannelPage({ seasonType: 1, channelIndex: 4, prepareOffscreenRows: this.channelHasSettled(4) })
+            PgcChannelPage({ feedSearchHeight: this.feedSearchHeight(4), seasonType: 1, channelIndex: 4, prepareOffscreenRows: this.channelHasSettled(4) })
           }
         }.width('100%').height('100%').visibility(this.slotVisibility(4))
         Stack() {
           if (this.channelRequested(5)) {
-            PgcChannelPage({ seasonType: 2, channelIndex: 5, prepareOffscreenRows: this.channelHasSettled(5) })
+            PgcChannelPage({ feedSearchHeight: this.feedSearchHeight(5), seasonType: 2, channelIndex: 5, prepareOffscreenRows: this.channelHasSettled(5) })
           }
         }.width('100%').height('100%').visibility(this.slotVisibility(5))
       }
@@ -359,6 +376,7 @@ export struct HomeChannelContainer {
         this.jump = undefined;
         this.artworkTransition = false;
         this.onTabsChange(channelAtPager(index));
+        this.prepareChannelInsets();
       })
       .onChange((index: number) => this.onTabsChange(channelAtPager(index)))
       .width('100%')

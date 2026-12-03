@@ -12,4 +12,80 @@ assert.equal(f.homeHeaderTopInset(39,true,0),expanded-44);
 assert.equal(f.homeHeaderTopInset(-1,false,44),expanded);
 assert.equal(f.homeHeaderContentHeight(-10),expanded-44);
 assert.equal(f.homeHeaderContentHeight(70),expanded);
+const pager = fs.readFileSync(path.join(__dirname, '../entry/src/main/ets/components/HomeChannelContainer.ets'), 'utf8');
+const prepare = new Function('CHANNEL_TABS', pager.match(/private prepareChannelInsets\(\): void \{([\s\S]*?)\n  \}/)[1]);
+const height = new Function('channel', 'HOME_SEARCH_ROW_HEIGHT', pager.match(/private feedSearchHeight\(channel: number\): number \{([\s\S]*?)\n  \}/)[1]);
+const tabs = [0, 1, 2, 3, 4, 5];
+const state = { activeChannel: 2, compactInsetChannels: 0, searchRowHeight: 0 };
+prepare.call(state, tabs);
+for (const channel of tabs) assert.equal(height.call(state, channel, 44), channel === 2 ? 44 : 0);
+state.activeChannel = 3;
+prepare.call(state, tabs);
+assert.equal(height.call(state, 2, 44), 0, 'the outgoing feed realigns once the channel transition finishes');
+state.searchRowHeight = 44;
+prepare.call(state, tabs);
+for (const channel of tabs) assert.equal(height.call(state, channel, 44), channel === 3 ? 0 : 44);
+const alignment = fs.readFileSync(path.join(__dirname, '../entry/src/main/ets/utils/HomeFeedStart.ets'), 'utf8');
+const align = new Function('scroller', 'searchHeight', 'listInset', 'HOME_SEARCH_ROW_HEIGHT', 'firstTop',
+  alignment.match(/alignHomeFeedStart[^{}]+\{([\s\S]*?)\n\}/)[1]);
+for (const grouped of [true, false]) {
+  let offset = 0;
+  const scroller = { currentOffset: () => ({ yOffset: offset }), getItemRect: () => ({ width: 300, y: 84 - offset }),
+    scrollBy: (_, delta) => { offset += delta; } };
+  assert.equal(align(scroller, 0, grouped ? 84 : undefined, 44), false, 'verify the requested offset after layout');
+  assert.equal(offset, 44);
+  assert.equal(align(scroller, 0, grouped ? 84 : undefined, 44), true);
+  offset = 180;
+  align(scroller, 44, grouped ? 84 : undefined, 44);
+  assert.equal(offset, 180);
+}
+for (const page of ['HomePage', 'DiscoverPage', 'LivePage', 'PgcChannelPage', 'RegionChannelPage']) {
+  const feed = fs.readFileSync(path.join(__dirname, '../entry/src/main/ets/pages', page + '.ets'), 'utf8');
+  assert.doesNotMatch(feed, /homeSearchRowHeight/, page + ' must keep list geometry independent of the header animation');
+  assert.match(feed, /new HomeFeedBarScrollTracker\(HOME_SEARCH_ROW_HEIGHT\)/,
+    page + ' must use the search row travel as its scroll threshold');
+  assert.match(feed, /this\.barScrollTracker\.onTouch\(event\)/);
+}
+const ts = require('D:/Program Files/Huawei/DevEco Studio/sdk/default/openharmony/ets/build-tools/ets-loader/node_modules/typescript');
+let regionOffset = 0;
+const regionScroller = {
+  currentOffset: () => ({ yOffset: regionOffset }),
+  getItemRect: index => index === 0 ? { width: 0, y: 0 } : { width: 300, y: 84 - regionOffset },
+  scrollBy: (_, delta) => { regionOffset += delta; }
+};
+assert.equal(align(regionScroller, 0, 84, 44, 84 - regionOffset), false);
+assert.equal(regionOffset, 44, 'an absent conditional loading item must allow the first region card to align');
+assert.equal(align(regionScroller, 0, 84, 44, 84 - regionOffset), true);
+const scroll = { DRAG: 1, FLING: 2, SCROLL_BAR_FLING: 3 };
+const touch = { Down: 0, Up: 1, Cancel: 2 };
+const modules = {};
+for (const name of ['HomeBarScrollTracker', 'HomeFeedBarScrollTracker']) {
+  const file = path.join(__dirname, '../entry/src/main/ets/utils', name + '.ets');
+  const js = ts.transpileModule(fs.readFileSync(file, 'utf8'), {
+    compilerOptions: { target: ts.ScriptTarget.ES2020, module: ts.ModuleKind.CommonJS }
+  }).outputText;
+  new Function('exports', 'require', 'ScrollSource', 'TouchType', js)(modules, () => modules, scroll, touch);
+}
+const tracker = new modules.HomeFeedBarScrollTracker(44);
+for (const sign of [1, -1]) {
+  for (const end of [touch.Up, touch.Cancel]) {
+    tracker.onTouch({ type: touch.Down, touches: [{ windowX: 0, windowY: 0 }] });
+    assert.equal(tracker.update(43 * sign, scroll.DRAG), undefined);
+    tracker.onTouch({ type: end, touches: [] });
+    assert.equal(tracker.update(50 * sign, scroll.FLING), undefined);
+    assert.equal(tracker.update(50 * sign, scroll.DRAG), undefined);
+    tracker.onTouch({ type: touch.Down, touches: [{ windowX: 0, windowY: 0 }] });
+    assert.equal(tracker.update(sign, scroll.DRAG), undefined);
+    assert.equal(tracker.update(43 * sign, scroll.DRAG), sign > 0);
+    tracker.onTouch({ type: touch.Up, touches: [] });
+  }
+}
 console.log('Shared home header: expanded, collapsed, animation midpoint, hidden status bar and bounded heights passed.');
+
+tracker.onTouch({ type: touch.Down, touches: [{ windowX: 0, windowY: 0 }] });
+assert.equal(tracker.onTouch({ type: 3, touches: [{ windowX: 0, windowY: 43 }] }), undefined);
+assert.equal(tracker.onTouch({ type: 3, touches: [{ windowX: 0, windowY: 44 }] }), false);
+tracker.onTouch({ type: touch.Up, touches: [] });
+tracker.onTouch({ type: touch.Down, touches: [{ windowX: 0, windowY: 44 }] });
+assert.equal(tracker.onTouch({ type: 3, touches: [{ windowX: 0, windowY: 45 }] }), undefined);
+assert.equal(tracker.onTouch({ type: 3, touches: [{ windowX: 200, windowY: 90 }] }), undefined);

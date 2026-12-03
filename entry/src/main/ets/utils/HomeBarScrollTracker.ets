@@ -7,6 +7,10 @@ export class HomeBarScrollTracker {
     this.threshold = threshold;
   }
 
+  protected resetDistance(): void {
+    this.distance = 0;
+  }
+
   update(offset: number, source: ScrollSource): boolean | undefined {
     const userScroll = source === ScrollSource.DRAG || source === ScrollSource.FLING ||
       source === ScrollSource.OTHER_USER_INPUT || source === ScrollSource.SCROLL_BAR ||

@@ -20,6 +20,7 @@ function page() {
   Object.assign(instance, { searchText: 'one', resultsKeyword: '', activeTab: 'video', activeOrder: 'totalrank',
     hasActiveSearch: false, activeResults: [], showSkeleton: false, isLoading: false, activePage: 1,
     activeHasMore: true, searchRequestVersion: 0, sceneVersion: 0, suggestTimer: 0, da: false, returnToCaller: false,
+    revealedResultCardIds: new Set(),
     cachedResults: new Map(), cachedPages: new Map(), cachedHasMore: new Map(), cachedOrders: new Map(),
     addToSearchHistory() {}, setResultOptionsHidden() {}, hideHistoryWithAnimation() {}, initFollowedUsers: async () => {},
     getUIContext: () => ({ getPromptAction: () => ({ showToast: options => toasts.push(options) }),

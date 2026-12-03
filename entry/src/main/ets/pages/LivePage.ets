@@ -1,3 +1,4 @@
+import { PlaybackViewportFrameCallback } from '../utils/PlaybackViewportFrameCallback';
 import { armChannelCover } from '../services/HomeCardMorphSource';
 import { HomeChannelReadingPosition } from '../utils/HomeChannelReadingPosition';
 import { HomeEntranceRows } from '../utils/HomeEntranceRows';
@@ -9,9 +10,10 @@ import { cardItemBg } from '../utils/CardStyle';
 import { CHANNEL_CARD_RADIUS, ChannelCardSurface } from '../components/ChannelCardSurface';
 import { HOME_SEARCH_ROW_HEIGHT, homeHeaderTopInset } from '../utils/HomeHeaderLayout';
 import { VideoCardMoreButton } from '../components/VideoCardMoreButton';
-import { HomeBarScrollTracker } from '../utils/HomeBarScrollTracker';
+import { HomeFeedBarScrollTracker } from '../utils/HomeFeedBarScrollTracker';
 import { HomeRefreshIndicator } from '../components/HomeRefreshIndicator';
 import { VibrateUtils } from '../utils/VibrateUtils';
+import { alignHomeFeedStart } from '../utils/HomeFeedStart';
 import { publishHomeScrollOffset, scrollHomeFeedToTop } from '../utils/HomeScrollOffset';
 /**
  * LivePage.ets — 直播信息流页面（B站风格）
@@ -60,9 +62,42 @@ export struct LivePage {
   @StorageProp('videoCardEdgeLight') videoCardEdgeLight: boolean = false;
   @StorageLink('isDarkMode') isDarkMode: boolean = false;
   @StorageLink('customThemeColor') customThemeColor: string = '#00A1D6';
+  private feedLaidOut: boolean = false;
+
+  private pendingFeedStart: boolean = false;
+
+  private onFeedLoaded(): void {
+    if (!this.isLoading && this.pendingFeedStart) {
+      this.getUIContext().postFrameCallback(new PlaybackViewportFrameCallback(() => {
+        if (this.pendingFeedStart) this.alignFeedStart();
+      }));
+    }
+  }
+
+  private alignFeedStart(): void {
+    this.feedStartAttempts = 0;
+    this.applyFeedStart();
+  }
+
+  private feedStartAttempts: number = 0;
+
+  private applyFeedStart(): void {
+    const scroller = this.scroller;
+    if (!scroller || !this.feedLaidOut) return;
+    this.pendingFeedStart = this.isLoading;
+    if (this.pendingFeedStart) return;
+    const settled = alignHomeFeedStart(scroller, this.feedSearchHeight);
+    if (!settled && ++this.feedStartAttempts < 24) {
+      this.pendingFeedStart = true;
+      this.getUIContext().postFrameCallback(new PlaybackViewportFrameCallback(() => {
+        if (this.pendingFeedStart) this.applyFeedStart();
+      }));
+    }
+  }
+
+  @Prop @Watch('alignFeedStart') feedSearchHeight: number = HOME_SEARCH_ROW_HEIGHT;
   @StorageLink('statusBarHeight') statusBarHeight: number = 0;
   @StorageLink('hideStatusBar') hideStatusBar: boolean = false;
-  @StorageLink('homeSearchRowHeight') homeSearchRowHeight: number = HOME_SEARCH_ROW_HEIGHT;
   @StorageProp('reselectHomeChannel1') @Watch('onReselectHome') reselectHomeFlag: number = 0;
   @StorageLink('tabBarHidden') tabBarHidden: boolean = false;
   @StorageLink('refreshLiveFlag') @Watch('onRefreshFlagChange') refreshFlag: number = 0;
@@ -92,9 +127,9 @@ export struct LivePage {
   private followedLoading: boolean = false;  // 防止重复请求
 
   // 加载状态
-  private barScrollTracker: HomeBarScrollTracker = new HomeBarScrollTracker(20);
+  private barScrollTracker: HomeFeedBarScrollTracker = new HomeFeedBarScrollTracker(HOME_SEARCH_ROW_HEIGHT);
   // ⭐ 滚动方向阈值：与分类页一致，delta 为自上次触发以来的累积位移，慢速滑动也能触发显隐
-  @State isLoading: boolean = true;
+  @State @Watch('onFeedLoaded') isLoading: boolean = true;
   @State isRefreshing: boolean = false;
   @State isLoadingMore: boolean = false;
   @State hasMore: boolean = true;
@@ -127,7 +162,7 @@ export struct LivePage {
   private readonly TAB_BAR_HEIGHT: number = 56;
   private headerTopInset(): number {
     // Match the visible popular card edge, including VideoListItem's top spacing.
-    return homeHeaderTopInset(this.statusBarHeight, this.hideStatusBar, this.homeSearchRowHeight) + this.cardListMargin / 2;
+    return homeHeaderTopInset(this.statusBarHeight, this.hideStatusBar, HOME_SEARCH_ROW_HEIGHT) + this.cardListMargin / 2;
   }
 
   private visibleFilterHeight(): number {
@@ -690,17 +725,27 @@ export struct LivePage {
             .width('100%')
             // Share the current home header and filter heights when entering this channel.
             .padding({
-              top: this.isLoading && this.dataSource.totalCount() === 0 ? homeHeaderTopInset(this.statusBarHeight, this.hideStatusBar, this.homeSearchRowHeight) : this.headerTopInset() + this.visibleFilterHeight(),
+              top: this.isLoading && this.dataSource.totalCount() === 0 ? homeHeaderTopInset(this.statusBarHeight, this.hideStatusBar, HOME_SEARCH_ROW_HEIGHT) : this.headerTopInset() + this.visibleFilterHeight(),
               bottom: this.floatingBottomBar ? 84 + this.navIndicatorHeight : 0
             })
           }
           .scrollBar(BarState.Off).edgeEffect(EdgeEffect.Spring)
-          .onTouch((event: TouchEvent) => AppNavigation.onChannelTouch(1, event))
+          .onTouch((event: TouchEvent) => {
+            if (event.type === TouchType.Down) this.pendingFeedStart = false;
+            const hidden = this.barScrollTracker.onTouch(event);
+            if (hidden !== undefined) AppStorage.set('homeBarsHidden', hidden);
+            AppNavigation.onChannelTouch(1, event);
+          })
           .onScrollStart(() => { AppNavigation.setChannelScrolling(1, true); })
+          .onSizeChange(() => {
+            if (this.feedLaidOut) return;
+            this.feedLaidOut = true;
+            if (this.feedSearchHeight === 0) this.alignFeedStart();
+          })
           .onScrollStop(() => {
             AppNavigation.setChannelScrolling(1, false);
             this.readingPosition.remember(this.getUIContext(), this.scroller,
-              homeHeaderTopInset(this.statusBarHeight, this.hideStatusBar, this.homeSearchRowHeight));
+              homeHeaderTopInset(this.statusBarHeight, this.hideStatusBar, HOME_SEARCH_ROW_HEIGHT));
           })
           .onWillScroll((_, yOffset: number, _state: ScrollState, source: ScrollSource) => {
             this.readingPosition.onScroll(source);
@@ -736,7 +781,7 @@ export struct LivePage {
     const columns = width >= 840 ? 5 : width >= 600 ? 3 : 2;
     if (AppStorage.get<number>('homeChannelIndex') === 1 && AppStorage.get<boolean>('homeFeedActive')) {
       this.readingPosition.resize(this.getUIContext(), this.scroller,
-        homeHeaderTopInset(this.statusBarHeight, this.hideStatusBar, this.homeSearchRowHeight), columns,
+        homeHeaderTopInset(this.statusBarHeight, this.hideStatusBar, HOME_SEARCH_ROW_HEIGHT), columns,
         (width - 24 - (columns - 1) * this.cardListMargin) / columns, this.cardListMargin);
     }
     this.gridWidth = width;

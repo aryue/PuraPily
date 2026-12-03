@@ -1,3 +1,4 @@
+import { PlaybackViewportFrameCallback } from '../utils/PlaybackViewportFrameCallback';
 import { armChannelCover } from '../services/HomeCardMorphSource';
 import { HomeChannelReadingPosition } from '../utils/HomeChannelReadingPosition';
 import { HomeEntranceRows } from '../utils/HomeEntranceRows';
@@ -6,7 +7,7 @@ import { AppNavigation } from '../services/AppNavigation';
 import { HomeInitialLoading } from '../components/HomeInitialLoading';
 import { HomeChannelCardEntrance } from '../components/HomeChannelCardEntrance';
 import { HOME_SEARCH_ROW_HEIGHT, homeHeaderTopInset } from '../utils/HomeHeaderLayout';
-import { HomeBarScrollTracker } from '../utils/HomeBarScrollTracker';
+import { HomeFeedBarScrollTracker } from '../utils/HomeFeedBarScrollTracker';
 import { HomeRefreshIndicator } from '../components/HomeRefreshIndicator';
 import { VideoListItem, videoListPublished } from '../components/VideoListItem';
 import { fetchRegionContent, REGION_TABS, RegionTab } from '../api/RegionApi';
@@ -15,6 +16,7 @@ import { prefetchVideoPlayback } from '../api/BilibiliApi';
 import { FirstScreenDataSource } from '../model/FirstScreenDataSource';
 import { logError } from '../utils/Logger';
 import { VideoCardFeedback } from '../services/VideoCardFeedback';
+import { alignHomeFeedStart } from '../utils/HomeFeedStart';
 import { publishHomeScrollOffset, scrollHomeFeedToTop } from '../utils/HomeScrollOffset';
 
 class RegionContentState {
@@ -39,15 +41,54 @@ export struct RegionChannelPage {
   @StorageLink('isDarkMode') isDarkMode: boolean = true;
   @StorageLink('cardListMargin') cardListMargin: number = 12;
   @StorageLink('customThemeColor') customThemeColor: string = '#007DFF';
+  private feedLaidOut: boolean = false;
+
+  private pendingFeedStart: boolean = false;
+
+  private onFeedLoaded(): void {
+    if (!this.isLoading && this.pendingFeedStart) {
+      this.getUIContext().postFrameCallback(new PlaybackViewportFrameCallback(() => {
+        if (this.pendingFeedStart) this.alignFeedStart();
+      }));
+    }
+  }
+
+  private alignFeedStart(): void {
+    this.feedStartAttempts = 0;
+    this.applyFeedStart();
+  }
+
+  private feedStartAttempts: number = 0;
+
+  private applyFeedStart(): void {
+    const scroller = this.currentScroller();
+    if (!scroller || !this.feedLaidOut) return;
+    this.pendingFeedStart = this.isLoading;
+    if (this.pendingFeedStart) return;
+    const sidebarSettled = alignHomeFeedStart(this.sidebarScroller, this.feedSearchHeight);
+    const item = this.regionState(this.selectedRid).items[0];
+    const first = item ? this.getUIContext().getFrameNodeById(
+      `home-region-grid-${this.activePane}-entrance-${this.selectedRid}:${item.id}`) : undefined;
+    const settled = first ? alignHomeFeedStart(scroller, this.feedSearchHeight,
+      homeHeaderTopInset(this.statusBarHeight, this.hideStatusBar, HOME_SEARCH_ROW_HEIGHT),
+      first.getPositionToWindow().y) : false;
+    if ((!settled || !sidebarSettled) && ++this.feedStartAttempts < 24) {
+      this.pendingFeedStart = true;
+      this.getUIContext().postFrameCallback(new PlaybackViewportFrameCallback(() => {
+        if (this.pendingFeedStart) this.applyFeedStart();
+      }));
+    }
+  }
+
+  @Prop @Watch('alignFeedStart') feedSearchHeight: number = HOME_SEARCH_ROW_HEIGHT;
   @StorageLink('statusBarHeight') statusBarHeight: number = 0;
-  @StorageLink('homeSearchRowHeight') homeSearchRowHeight: number = HOME_SEARCH_ROW_HEIGHT;
   @StorageLink('navIndicatorHeight') navIndicatorHeight: number = 0;
   @StorageLink('hideStatusBar') hideStatusBar: boolean = false;
   @StorageLink('refreshHomeFlag') @Watch('onRefreshFlagChange') refreshFlag: number = 0;
   @StorageProp('reselectHomeChannel0') @Watch('onReselectHome') reselectHomeFlag: number = 0;
   @State selectedRid: number = 0;
   @StorageLink('cardFeedbackRevision') @Watch('onCardFeedbackChange') feedbackRevision: number = 0;
-  @State isLoading: boolean = true;
+  @State @Watch('onFeedLoaded') isLoading: boolean = true;
   @State isRefreshing: boolean = false;
   @State loadingMore: boolean = false;
   @State itemCount: number = 0;
@@ -80,7 +121,7 @@ export struct RegionChannelPage {
   private incomingScroller(): Scroller { return this.paneScrollers[1 - this.activePane]; }
   private sidebarScroller: Scroller = new Scroller();
   private returnScroller?: Scroller;
-  private barScrollTracker: HomeBarScrollTracker = new HomeBarScrollTracker(20);
+  private barScrollTracker: HomeFeedBarScrollTracker = new HomeFeedBarScrollTracker(HOME_SEARCH_ROW_HEIGHT);
 
   aboutToAppear(): void { this.disposed = false; void this.loadRanking(true, true); }
   aboutToDisappear(): void {
@@ -106,7 +147,7 @@ export struct RegionChannelPage {
     if (!this.isActive() || this.transitionActive) return;
     this.readingPositions[this.activePane].reset();
     const scroller = this.currentScroller();
-    if (scroller && !scrollHomeFeedToTop(scroller, false, homeHeaderTopInset(this.statusBarHeight, this.hideStatusBar, this.homeSearchRowHeight))) {
+    if (scroller && !scrollHomeFeedToTop(scroller, false, homeHeaderTopInset(this.statusBarHeight, this.hideStatusBar, HOME_SEARCH_ROW_HEIGHT))) {
       this.isRefreshing = true;
     }
   }
@@ -328,7 +369,7 @@ export struct RegionChannelPage {
           .accessibilityText(`分区：${tab.name}`).onClick(() => { void this.onRegionSelect(tab.rid); })
         }, (tab: RegionTab) => tab.rid.toString())
       }.width('100%').padding({
-        top: homeHeaderTopInset(this.statusBarHeight, this.hideStatusBar, this.homeSearchRowHeight),
+        top: homeHeaderTopInset(this.statusBarHeight, this.hideStatusBar, HOME_SEARCH_ROW_HEIGHT),
         bottom: 100 + this.navIndicatorHeight
       })
     }.width(60).height('100%').align(Alignment.TopStart)
@@ -389,8 +430,13 @@ export struct RegionChannelPage {
       }.width(this.contentWidth).height('100%').scrollBar(BarState.Off).cachedCount(this.prepareOffscreenRows ? 8 : 0)
       .lanes(this.paneCounts[pane] > 0 ? this.contentColumns() : 1, this.cardListMargin)
       .id(`home-region-grid-${pane}`)
+      .onSizeChange(() => {
+        if (this.feedLaidOut || pane !== this.activePane) return;
+        this.feedLaidOut = true;
+        if (this.feedSearchHeight === 0) this.alignFeedStart();
+      })
       .padding({ left: 8, right: 8 })
-      .contentStartOffset(homeHeaderTopInset(this.statusBarHeight, this.hideStatusBar, this.homeSearchRowHeight))
+      .contentStartOffset(homeHeaderTopInset(this.statusBarHeight, this.hideStatusBar, HOME_SEARCH_ROW_HEIGHT))
       .contentEndOffset(100 + this.navIndicatorHeight)
       .onReachEnd(() => {
         if (pane === this.activePane && this.isActive() && !this.transitionActive &&
@@ -409,7 +455,7 @@ export struct RegionChannelPage {
       .onScrollStop(() => {
         this.stopReturnScroll(this.paneScrollers[pane]);
         this.readingPositions[pane].remember(this.getUIContext(), this.paneScrollers[pane],
-          homeHeaderTopInset(this.statusBarHeight, this.hideStatusBar, this.homeSearchRowHeight));
+          homeHeaderTopInset(this.statusBarHeight, this.hideStatusBar, HOME_SEARCH_ROW_HEIGHT));
       })
       .onWillScroll((yOffset: number, _state: ScrollState, source: ScrollSource) => {
         this.readingPositions[pane].onScroll(source);
@@ -444,7 +490,7 @@ export struct RegionChannelPage {
         const columns = width >= 560 ? 2 : 1;
         if (AppStorage.get<number>('homeChannelIndex') === 0 && AppStorage.get<boolean>('homeFeedActive')) {
           this.readingPositions[this.activePane].resize(this.getUIContext(), this.currentScroller(),
-            homeHeaderTopInset(this.statusBarHeight, this.hideStatusBar, this.homeSearchRowHeight), columns,
+            homeHeaderTopInset(this.statusBarHeight, this.hideStatusBar, HOME_SEARCH_ROW_HEIGHT), columns,
             (width - 16 - (columns - 1) * this.cardListMargin) / columns, 0);
         }
         this.contentWidth = width;
@@ -457,6 +503,11 @@ export struct RegionChannelPage {
       })
     }.width('100%').height('100%').alignItems(VerticalAlign.Top)
     .padding({ right: 12 })
-    .onTouch((event: TouchEvent) => AppNavigation.onChannelTouch(0, event))
+    .onTouch((event: TouchEvent) => {
+      if (event.type === TouchType.Down) this.pendingFeedStart = false;
+      const hidden = this.barScrollTracker.onTouch(event);
+      if (hidden !== undefined) AppStorage.set('homeBarsHidden', hidden);
+      AppNavigation.onChannelTouch(0, event);
+    })
   }
 }
