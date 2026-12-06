@@ -13279,7 +13279,10 @@ export struct VideoPlayerPage {
     }
     // 播放区域与面板共用边界，包括松手进入连刷的每一帧。
     if (this.referenceFeedProgress >= 1) return Math.max(1, this.ch);
-    return Math.max(1, Math.min(this.ch, this.referenceDetailPanelTop() - this.referenceAreaTop()));
+    const areaTop = this.referenceAreaTop();
+    // 下拉铺满时以屏幕底边为界；进入连刷再连续过渡到原有整屏高度。
+    const maximum = this.ch - areaTop * (1 - this.referenceFeedProgress);
+    return Math.max(1, Math.min(maximum, this.referenceDetailPanelTop() - areaTop));
   }
 
   private referenceDetailBaseHeight(): number {
@@ -13290,9 +13293,16 @@ export struct VideoPlayerPage {
     return portraitMinimumHeight(this.cw) - this.referenceDetailBaseHeight();
   }
 
+  private referencePanelExpansionOffset(): number {
+    // 完整画幅先放大到屏幕等宽或可用窗口等高，再进入下拉阻尼。
+    const fittedHeight = Math.min(Math.max(1, this.ch - this.referenceSafeTop()),
+      this.cw / Math.max(0.2, this.ar));
+    return Math.max(0, fittedHeight - this.referenceDetailBaseHeight());
+  }
+
   private referencePanelDragOffset(offset: number): number {
     // 上推到屏幕等宽的 16:9 区域即停止，不再向更小的视频区域回弹越界。
-    return portraitPanelDragOffset(offset, this.referenceMinimumPanelOffset());
+    return portraitPanelDragOffset(offset, this.referenceMinimumPanelOffset(), this.referencePanelExpansionOffset());
   }
 
   private referenceDetailAreaHeight(): number {
@@ -13339,8 +13349,14 @@ export struct VideoPlayerPage {
       return feedCommentMediaTop(this.cw, this.ch, this.referenceSafeTop(), aspect,
         this.effectiveScaleMode(aspect) === 'auto', this.referenceFeedCommentAmount());
     }
-    const top = this.referenceSafeTop() + (this.referenceFeedComments || this.mp ? 0 : Math.max(0, this.referencePanelOffset) * 0.4);
-    if (this.referenceFeedComments || this.mp) return top;
+    const safeTop = this.referenceSafeTop();
+    if (this.referenceFeedComments || this.mp) return safeTop;
+    // 未铺到最大可见尺寸时，下拉全部用于放大；铺满后才整体下移。
+    // 位移不能吃掉已铺满的空间，否则面板越拖低，视频反而会缩小。
+    const expansion = this.referencePanelExpansionOffset();
+    const remaining = Math.max(0, this.ch - safeTop - this.referenceDetailBaseHeight() - expansion);
+    const shift = Math.min(remaining, Math.max(0, this.referencePanelOffset - expansion) * 0.4);
+    const top = safeTop + shift;
     // 原版横片中心位于屏幕约 40% 处；竖片仍按整屏容纳。
     // 使用最终画幅计算目标位置，不能用正在变大的高度反算目标位置。
     const center = feedMediaTop(this.cw, this.ch, aspect, this.effectiveScaleMode(aspect) === 'auto');

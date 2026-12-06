@@ -26,6 +26,7 @@ const methods = section('  private referenceFeedAspect(', '  private referenceDe
   section('  private requestReferenceFeedPreview(', '  private async prepareReferenceFeedPreview(') +
   section('  private async prepareReferenceFeedPreview(', '  private stillFrameInUse(') +
   section('  private effectiveScaleMode(', '  private onPlaybackViewportChanged(') +
+  section('  private referenceDetailBaseHeight(', '  private referenceDetailPanelTop(') +
   section('  private referenceMediaDimension(', '  private onReferencePreviewXc');
 const viewport = { exports: {} };
 vm.runInNewContext(ts.transpileModule(fs.readFileSync('entry/src/main/ets/utils/PlaybackViewport.ets', 'utf8'), {
@@ -69,7 +70,7 @@ async function main() {
     referenceDecodeRatios: new Map(), vi: { bvid: 'playing' },
     referenceLayout: true, referenceFeed: true, referenceFeedProgress: 1,
     referenceFeedPortraitScaleScope: 'standard', referenceFeedPortraitScaleMode: 'fill',
-    cw: 400, ch: 800, referenceAreaHeight: () => 800,
+    cw: 400, ch: 800, ar: 9 / 16, referenceAreaHeight: () => 800,
     referenceSafeTop: () => 24, referencePanelOffset: 0
   });
   // A cold landscape neighbour following a portrait must be landscape on its first render.

@@ -7,8 +7,10 @@ export function portraitDetailBaseHeight(width: number, height: number, aspect: 
   return Math.max(portraitMinimumHeight(width), Math.min(height * 0.52, width / Math.max(0.2, aspect)));
 }
 
-export function portraitPanelDragOffset(offset: number, minimum: number): number {
-  return Math.max(minimum, offset > 110 ? 110 + Math.min(50, (offset - 110) * 0.25) : offset);
+export function portraitPanelDragOffset(offset: number, minimum: number, expansion: number = 0): number {
+  const resistanceStart = Math.max(110, expansion);
+  return Math.max(minimum, offset > resistanceStart
+    ? resistanceStart + Math.min(50, (offset - resistanceStart) * 0.25) : offset);
 }
 
 /** The canvas keeps its resting dimensions while the detail panel is dragged. */
