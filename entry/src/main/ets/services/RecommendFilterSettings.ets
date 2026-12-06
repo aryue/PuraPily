@@ -14,6 +14,7 @@ export const FILTER_KEY_MIN_PLAY: string = 'rcmdFilterMinPlay';
 export const FILTER_KEY_MIN_LIKE: string = 'rcmdFilterMinLikeRatio';
 export const FILTER_KEY_EXEMPT_FOLLOWED: string = 'rcmdFilterExemptFollowed';
 export const FILTER_KEY_RELATED: string = 'rcmdFilterRelated';
+export const FILTER_KEY_FEED: string = 'rcmdFilterFeed';
 export const FILTER_KEY_HOT: string = 'rcmdFilterHot';
 export const FILTER_KEY_RANK: string = 'rcmdFilterRank';
 export const FILTER_KEY_SEARCH: string = 'rcmdFilterSearch';
@@ -111,6 +112,7 @@ export class RecommendFilterSettings {
     AppStorage.setOrCreate(FILTER_KEY_MIN_LIKE, pref.getSync(FILTER_KEY_MIN_LIKE, 0) as number);
     AppStorage.setOrCreate(FILTER_KEY_EXEMPT_FOLLOWED, pref.getSync(FILTER_KEY_EXEMPT_FOLLOWED, true) === true);
     AppStorage.setOrCreate(FILTER_KEY_RELATED, pref.getSync(FILTER_KEY_RELATED, true) === true);
+    AppStorage.setOrCreate(FILTER_KEY_FEED, pref.getSync(FILTER_KEY_FEED, false) === true);
     AppStorage.setOrCreate(FILTER_KEY_HOT, pref.getSync(FILTER_KEY_HOT, false) === true);
     AppStorage.setOrCreate(FILTER_KEY_RANK, pref.getSync(FILTER_KEY_RANK, false) === true);
     AppStorage.setOrCreate(FILTER_KEY_SEARCH, pref.getSync(FILTER_KEY_SEARCH, false) === true);
@@ -275,6 +277,7 @@ export class RecommendFilterSettings {
     config.minLikeRatio = RecommendFilterSettings.getNumber(FILTER_KEY_MIN_LIKE, 0);
     config.exemptFollowed = RecommendFilterSettings.getBoolean(FILTER_KEY_EXEMPT_FOLLOWED, true);
     config.applyRelated = RecommendFilterSettings.getBoolean(FILTER_KEY_RELATED, true);
+    config.applyFeed = RecommendFilterSettings.getBoolean(FILTER_KEY_FEED, false);
     config.applyHot = RecommendFilterSettings.getBoolean(FILTER_KEY_HOT, false);
     config.applyRank = RecommendFilterSettings.getBoolean(FILTER_KEY_RANK, false);
     config.applySearch = RecommendFilterSettings.getBoolean(FILTER_KEY_SEARCH, false);

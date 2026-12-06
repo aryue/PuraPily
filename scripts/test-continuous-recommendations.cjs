@@ -27,19 +27,33 @@ function load(file, imports = {}, globals = {}) {
 async function main() {
   const { RecommendItem } = load('model/RecommendItem');
   const { hasLoginSession } = load('utils/LoginCookie');
+  const filterModel = load('model/RecommendFilterModel');
+  const filterConfig = new filterModel.RecommendFilterConfig();
+  const { RecommendFilterService } = load('services/RecommendFilterService', {
+    '../model/RecommendFilterModel': filterModel,
+    './RecommendFilterSettings': { RecommendFilterSettings: { config: () => filterConfig } },
+    '../utils/Logger': logger
+  });
   const raw = { bvid: 'BV1hb411c7RQ', aid: 10, cid: 11, title: 'story', goto: 'av', cover: 'https://cover',
     owner: { mid: 20 }, dimension: { width: 1920, height: 1080 } };
   const requests = [], web = [];
-  let code = 0;
+  let code = 0, responseCode = 200, requestError = false;
   const api = load('api/StoryRecommendApi', {
     '@kit.NetworkKit': { http: { RequestMethod: { GET: 'GET' }, createHttp: () => ({
-      async request(url, options) { requests.push({ url, options }); return {
-        responseCode: 200, result: JSON.stringify({ code, data: { items: [raw, { ...raw, ad_info: {} }] } })
+      async request(url, options) {
+        if (requestError) throw new Error('network');
+        requests.push({ url, options }); return {
+        responseCode, result: JSON.stringify({ code, data: { items: [raw, { ...raw, ad_info: {} }] } })
       }; }, destroy() {}
     }) } },
     '../model/RecommendItem': { RecommendItem }, '../utils/Logger': logger,
+    '../model/RecommendFilterModel': filterModel,
+    '../services/RecommendFilterService': { RecommendFilterService },
     '../utils/LoginCookie': { hasLoginSession },
-    './BilibiliApi': { async getRecommendVideos(index, size) { web.push([index, size]); return [raw]; } },
+    './BilibiliApi': { async getRecommendVideos(index, size, scene = filterModel.RecommendFilterScene.HomeWeb) {
+      web.push([index, size, scene]);
+      return RecommendFilterService.filterList([RecommendItem.fromPopularApi(raw)], scene);
+    } },
     '../utils/SignUtils': { AppSign: { async signParams(params, platform) {
       assert.equal(platform, 'android_hd'); assert.equal(params.access_key, 'app-key');
       params.appkey = 'configured-key'; params.sign = 'signature';
@@ -47,7 +61,7 @@ async function main() {
   });
   storage.set('biliCookie', 'SESSDATA=web; DedeUserID=1');
   await api.getStoryRecommendVideos(9, 'feed-session');
-  assert.deepEqual(web, [[9, 20]]);
+  assert.deepEqual(web, [[9, 20, filterModel.RecommendFilterScene.Feed]]);
   assert.equal(requests.length, 0, 'Cookie-only sessions must never silently accept anonymous Story feeds');
   storage.set('biliAccessKey', 'app-key');
   const result = await api.getStoryRecommendVideos(10, 'feed-session');
@@ -59,13 +73,39 @@ async function main() {
   assert.equal(requests[0].options.header.session_id, 'feed-session');
   code = -101;
   await api.getStoryRecommendVideos(11, 'feed-session');
-  assert.deepEqual(web.at(-1), [11, 20], 'rejected App credentials can use an authenticated Web fallback');
+  assert.deepEqual(web.at(-1), [11, 20, filterModel.RecommendFilterScene.Feed],
+    'rejected App credentials must preserve the feed scene in the authenticated Web fallback');
   storage.delete('biliCookie');
   assert.equal((await api.getStoryRecommendVideos(12, 'feed-session')).length, 0,
     'without a Cookie session, rejected App credentials must not retry anonymously');
   storage.clear(); code = 0;
   await api.getStoryRecommendVideos(12, 'guest-session');
   assert.equal(new URL(requests.at(-1).url).searchParams.has('access_key'), false);
+
+  filterConfig.titleRules = filterModel.compileKeywordRules('story');
+  assert.equal((await api.getStoryRecommendVideos(13, 'guest-session')).length, 1,
+    'Story does not use homepage rules while the feed switch is off');
+  filterConfig.applyFeed = true;
+  assert.equal((await api.getStoryRecommendVideos(14, 'guest-session')).length, 0,
+    'Story candidates pass through the feed filter before entering the queue');
+  filterConfig.applyFeed = false;
+  storage.set('biliCookie', 'SESSDATA=web; DedeUserID=1');
+  assert.equal((await api.getStoryRecommendVideos(15, 'feed-session')).length, 1,
+    'Cookie-only fallback must not inherit the active homepage filter');
+  filterConfig.applyFeed = true;
+  assert.equal((await api.getStoryRecommendVideos(16, 'feed-session')).length, 0,
+    'Cookie-only fallback uses the feed switch');
+  storage.set('biliAccessKey', 'app-key');
+  for (const failure of ['http', 'api', 'network']) {
+    responseCode = failure === 'http' ? 500 : 200;
+    code = failure === 'api' ? -101 : 0;
+    requestError = failure === 'network';
+    assert.equal((await api.getStoryRecommendVideos(17, 'feed-session')).length, 0,
+      `${failure} fallback must use feed rules`);
+    assert.equal(web.at(-1)[2], filterModel.RecommendFilterScene.Feed);
+  }
+  filterConfig.applyFeed = false;
+  storage.clear();
 
   const historyCalls = [];
   const stateImports = { '../api/BilibiliHistoryApi': { BilibiliHistoryApi: { getInstance: () => ({

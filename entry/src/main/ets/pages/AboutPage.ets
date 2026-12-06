@@ -228,7 +228,7 @@ export struct AboutPage {
         Column() {
           PageSurface({ radius: 14 }) {
             Column() {
-              this.ExternalLink('项目地址', this.projectUrl, this.projectUrl)
+              this.ExternalLink('项目地址', '仅在Github发布，请注意甄别', this.projectUrl)
               this.ExternalLink('反馈与建议', 'Github Issues', this.feedbackUrl)
             }.width('100%')
           }

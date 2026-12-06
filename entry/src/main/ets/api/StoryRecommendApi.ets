@@ -4,6 +4,8 @@
 
 import { http } from '@kit.NetworkKit';
 import { RecommendItem } from '../model/RecommendItem';
+import { RecommendFilterScene } from '../model/RecommendFilterModel';
+import { RecommendFilterService } from '../services/RecommendFilterService';
 import { logInfo, logWarn } from '../utils/Logger';
 import { getRecommendVideos } from './BilibiliApi';
 import { hasLoginSession } from '../utils/LoginCookie';
@@ -22,7 +24,7 @@ export async function getStoryRecommendVideos(displayId: number, sessionId: stri
   const accessKey = AppStorage.get<string>('biliAccessKey') || '';
   // App Story cannot be assumed to authenticate a Web Cookie. Keep the caller's
   // independent cursor while using the source that understands this login.
-  if (!accessKey && hasLoginSession(cookie)) return getRecommendVideos(displayId, 20);
+  if (!accessKey && hasLoginSession(cookie)) return getRecommendVideos(displayId, 20, RecommendFilterScene.Feed);
   const request = http.createHttp();
   try {
     const params: Record<string, string> = {
@@ -51,12 +53,12 @@ export async function getStoryRecommendVideos(displayId: number, sessionId: stri
       });
     if (response.responseCode !== 200) {
       logWarn(`[Story推荐] HTTP ${response.responseCode}`);
-      return hasLoginSession(cookie) ? getRecommendVideos(displayId, 20) : [];
+      return hasLoginSession(cookie) ? getRecommendVideos(displayId, 20, RecommendFilterScene.Feed) : [];
     }
     const data: StoryResponse = JSON.parse(response.result as string);
     if (data.code !== 0) {
       logWarn(`[Story推荐] code=${data.code}`);
-      return hasLoginSession(cookie) ? getRecommendVideos(displayId, 20) : [];
+      return hasLoginSession(cookie) ? getRecommendVideos(displayId, 20, RecommendFilterScene.Feed) : [];
     }
     const items = data.data?.items || [];
     const blocked = AppStorage.get<Set<string>>('blockedUploaders') || new Set<string>();
@@ -86,9 +88,9 @@ export async function getStoryRecommendVideos(displayId: number, sessionId: stri
       }
     }
     logInfo(`[Story推荐] display_id=${displayId} received=${items.length} accepted=${result.length} portrait=${portraitCount} landscape=${landscapeCount} first=${result[0]?.id ?? ''}`);
-    return result;
+    return RecommendFilterService.filterList(result, RecommendFilterScene.Feed, '连刷Story推荐');
   } catch (error) {
     logWarn('[Story推荐] 请求失败', error);
-    return hasLoginSession(cookie) ? getRecommendVideos(displayId, 20) : [];
+    return hasLoginSession(cookie) ? getRecommendVideos(displayId, 20, RecommendFilterScene.Feed) : [];
   } finally { request.destroy(); }
 }

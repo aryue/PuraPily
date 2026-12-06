@@ -38,6 +38,8 @@ assert.match(settingsSource, /compileKeywordRules/);
 assert.match(settingsSource, /cachedRevision/);
 
 assert.match(apiSource, /RecommendFilterScene\.HomeWeb/);
+assert.match(apiSource, /scene: RecommendFilterScene = RecommendFilterScene\.HomeWeb/);
+assert.match(apiSource, /filterList\(result, scene, 'Web推荐'\)/);
 assert.match(apiSource, /RecommendFilterScene\.Hot/);
 assert.match(apiSource, /RecommendFilterScene\.Related/);
 assert.match(appApiSource, /RecommendFilterScene\.HomeApp/);
@@ -49,6 +51,7 @@ assert.match(sectionSource, /ContentFilterPage\(\)/);
 assert.match(filterPageSource, /titleKeywordCount/);
 assert.match(filterPageSource, /currentNumberValue/);
 assert.match(filterPageSource, /编辑|保存/);
+assert.match(filterPageSource, /SwitchRow\(FILTER_KEY_FEED, '连刷模式'/);
 
 const js = ts.transpileModule(modelSource, {
   compilerOptions: {
@@ -186,6 +189,40 @@ assert.equal(d.drop, true);
 cfg.applyRelated = false;
 d = drop(RecommendFilterScene.Related, { title: '测试标题' }, cfg);
 assert.equal(d.drop, false, 'related switch disables full rules');
+
+cfg = config({
+  titleRules: compileKeywordRules('广告'),
+  upNameRules: compileKeywordRules('广告UP'),
+  zoneRules: compileKeywordRules('动画'),
+  minDuration: 60, minPlay: 1000, minLikeRatio: 2
+});
+assert.equal(cfg.applyFeed, false, 'continuous feed filtering is opt-in');
+assert.equal(drop(RecommendFilterScene.Feed, { title: '广告', duration: 10 }, cfg).drop, false,
+  'feed switch off bypasses keywords, zone and numeric rules');
+assert.equal(drop(RecommendFilterScene.HomeWeb, { title: '广告' }, cfg).drop, true,
+  'feed switch does not disable home filtering');
+cfg.applyFeed = true;
+for (const [overrides, reason] of [
+  [{ tname: '', title: '广告' }, '标题关键词命中'],
+  [{ tname: '', ownerName: '广告UP' }, 'UP 名称关键词命中'],
+  [{ tname: '动画' }, '分区关键词命中'],
+  [{ tname: '', duration: 30 }, '时长达不到下限'],
+  [{ tname: '', playCount: 500 }, '播放量达不到下限'],
+  [{ tname: '', likeCount: 100 }, '点赞率达不到下限']
+]) {
+  assert.equal(drop(RecommendFilterScene.Feed, overrides, cfg).reason, reason);
+}
+assert.equal(drop(RecommendFilterScene.Feed, {
+  tname: '', duration: 0, playKnown: false, likeKnown: false, playCount: 0, likeCount: 0
+}, cfg).drop, false, 'missing Story statistics must not be mistaken for zero');
+cfg.whitelistMids.add('100');
+assert.equal(drop(RecommendFilterScene.Feed, { title: '广告', duration: 10 }, cfg).drop, false,
+  'feed whitelist bypasses zone, keywords and numeric rules');
+cfg.blockedMids.add('100');
+assert.equal(drop(RecommendFilterScene.Feed, {}, cfg).reason, '推荐屏蔽用户');
+cfg.enabled = false;
+assert.equal(drop(RecommendFilterScene.Feed, { title: '广告' }, cfg).drop, false,
+  'master switch disables the new scene too');
 
 const rules = compileKeywordRules('广告\n[非法正则');
 assert.equal(rules.length, 1, 'invalid line is skipped without killing valid lines');

@@ -902,7 +902,8 @@ function getBiliRequestHeaders(): Record<string, string> {
  *
  * ⭐ 调用者必须在每次请求成功后自己递增 freshIdx！
  */
-export async function getRecommendVideos(freshIdx: number, pageSize: number = 30): Promise<RecommendItem[]> {
+export async function getRecommendVideos(freshIdx: number, pageSize: number = 30,
+  scene: RecommendFilterScene = RecommendFilterScene.HomeWeb): Promise<RecommendItem[]> {
   const actualFreshIdx = freshIdx;
   const actualBrush = freshIdx;
   const fetchRow = (actualFreshIdx - 1) * pageSize;  // 累计加载行数
@@ -960,7 +961,7 @@ export async function getRecommendVideos(freshIdx: number, pageSize: number = 30
     // ⭐ 不再自动递增！让调用者完全控制 fresh_idx
     // 调用者应该在请求成功后自己递增索引
 
-    const filtered = RecommendFilterService.filterList(result, RecommendFilterScene.HomeWeb, 'Web推荐');
+    const filtered = RecommendFilterService.filterList(result, scene, 'Web推荐');
     logInfo(`[推荐] 返回 ${result.length} 条数据，过滤后 ${filtered.length} 条，fresh_idx=${actualFreshIdx}`);
     return filtered;
   } catch (err) {

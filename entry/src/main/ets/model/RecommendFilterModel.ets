@@ -4,6 +4,7 @@ import { RecommendItem } from './RecommendItem';
 export enum RecommendFilterScene {
   HomeApp = 'homeApp',
   HomeWeb = 'homeWeb',
+  Feed = 'feed',
   Related = 'related',
   Hot = 'hot',
   Rank = 'rank',
@@ -21,6 +22,7 @@ export class RecommendFilterConfig {
   minLikeRatio: number = 0;
   exemptFollowed: boolean = true;
   applyRelated: boolean = true;
+  applyFeed: boolean = false;
   applyHot: boolean = false;
   applyRank: boolean = false;
   applySearch: boolean = false;
@@ -129,6 +131,9 @@ function matchesUserRules(item: RecommendItem, config: RecommendFilterConfig): R
 export function evaluateRecommendItem(item: RecommendItem, scene: RecommendFilterScene,
   config: RecommendFilterConfig): RecommendFilterDecision {
   if (!config.enabled) return new RecommendFilterDecision(false, '');
+  if (scene === RecommendFilterScene.Feed && !config.applyFeed) {
+    return new RecommendFilterDecision(false, '');
+  }
 
   const whitelisted = isWhitelisted(item, config);
   const pgc = isPgcItem(item);
@@ -147,9 +152,10 @@ export function evaluateRecommendItem(item: RecommendItem, scene: RecommendFilte
     return new RecommendFilterDecision(true, '无权查看');
   }
 
-  // 分区关键词在 App 推荐、热门、排行中始终生效，即使完整过滤关闭。
+  // App 推荐、热门、排行始终应用分区关键词；连刷须先通过上方的场景开关。
   if ((scene === RecommendFilterScene.HomeApp || scene === RecommendFilterScene.Hot ||
-    scene === RecommendFilterScene.Rank) && !whitelisted && !pgc && item.tname.length > 0 &&
+    scene === RecommendFilterScene.Rank || scene === RecommendFilterScene.Feed) &&
+    !whitelisted && !pgc && item.tname.length > 0 &&
     keywordMatches(item.tname, config.zoneRules)) {
     return new RecommendFilterDecision(true, '分区关键词命中');
   }
