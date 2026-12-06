@@ -372,8 +372,11 @@ struct Index {
           Row({ space: 8 }) {
             Image($r('app.media.ref_search')).width(20).height(20)
               .fillColor(this.isDarkMode ? '#E7E9EB' : '#454A50')
+              .hitTestBehavior(HitTestMode.None)
+            // HitTestMode.None on the Row does not exclude its children from hit testing.
             Text('搜索视频、UP主').fontSize(14)
               .fontColor(this.isDarkMode ? '#CFD3D8' : '#61666D').maxLines(1)
+              .hitTestBehavior(HitTestMode.None)
           }.width('100%').padding({ left: 14, right: 14 }).hitTestBehavior(HitTestMode.None)
         }
       }.layoutWeight(1).height(40)

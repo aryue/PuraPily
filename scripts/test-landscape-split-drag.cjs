@@ -90,9 +90,9 @@ assert.match(exitAnim, /!this\.da/, '关动画（da）时不得启用');
 const exitParams = source.slice(exitAnimEnd, exitAnimEnd + 400);
 assert.match(exitParams, /duration: this\.FS_ANIM_DURATION/, '节点动画必须与退全屏 animateTo 同参（duration）');
 assert.match(exitParams, /curve: Curve\.FastOutSlowIn/, '节点动画必须与退全屏 animateTo 同参（curve）');
-assert.match(source, /\.animation\(this\.fsSplitExitAnimating\(\) \? this\.fsSplitExitAnim\(\) :\n\s*\(this\.fullscreenRotationTransition \|\| this\.referenceLayout \? undefined :/,
+assert.match(source, /\.animation\(this\.fsSplitExitAnimating\(\) \? this\.fsSplitExitAnim\(\) :\n\s*\(this\.referenceModeAnimating \? this\.referenceModeAnim\(\) :\n\s*\(this\.fullscreenRotationTransition \|\| this\.referenceLayout \? undefined :/,
   '主视频节点 width/height 的 animation 必须接上退全屏参数');
-assert.match(source, /\.animation\(this\.fsSplitExitAnimating\(\) \? this\.fsSplitExitAnim\(\) : undefined\)/,
+assert.match(source, /\.animation\(this\.fsSplitExitAnimating\(\) \? this\.fsSplitExitAnim\(\) :\n\s*\(this\.referenceModeAnimating \? this\.referenceModeAnim\(\) : undefined\)\)/,
   '主视频节点 position/scale 段的 animation(undefined) 必须接上退全屏参数（这正是"视频跳、详情栏动"的根因）');
 
 // ---- ⑤ 行为 ----

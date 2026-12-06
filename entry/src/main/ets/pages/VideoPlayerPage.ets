@@ -349,6 +349,7 @@ export struct VideoPlayerPage {
   @State private referenceIntroTabWidth: number = 28
   @State private referenceCommentTabWidth: number = 70
   @State referenceModeAnimating: boolean = false
+  private referenceModeTarget: boolean = false;
   /**
    * ⭐ 连刷进出动画的代数号。
    * 改用渲染侧 animateTo（同 animateVidShrink）后没有 Animator 句柄可比较，
@@ -1336,15 +1337,16 @@ export struct VideoPlayerPage {
    * 为什么可以换成 scale：竖屏非全屏（半屏详情）的 effectiveScaleMode 恒为 auto（contain），
    *   视频任意时刻都是同一宽高比的等比缩放，所以固定一块「最大可视基准 buffer」，
    *   视觉尺寸用 .scale() 表达即可，画面不变形、不重建 surface。
-   *   fill / stretch / fitWidth 等视口比例会变的模式仍走原逻辑（固定 buffer 会被拉伸）。
+   *   auto / fill / fitWidth / fitHeight 都保持源画幅，共用基准，避免进出连刷换 buffer。
+   *   stretch 才改变画幅，保留原尺寸通道。
    *
    * 基准取值 = 竖屏最大可视区域下的 contain 尺寸（与连刷全屏时一致），
-   * 因此缩放系数恒 ≤ 1，缩小显示不会损失清晰度。
+   * contain 缩放系数 ≤ 1；cover 可略大于 1，溢出由视口裁剪，基准不随模式切换。
    */
   private portraitScaleByTransform(): boolean {
     return this.referenceLayout && !this.fs && !this.isLs && !this.isLandscapeVertical &&
       !this.fsEntering && !this.referenceLandscapeResizeActive && !this.isLightsOff &&
-      this.effectiveScaleMode() === 'auto';
+      this.effectiveScaleMode() !== 'stretch';
   }
   private portraitBaseW(): number {
     const aspect = Math.max(0.2, this.ar || 16 / 9);
@@ -1425,6 +1427,13 @@ export struct VideoPlayerPage {
     };
   }
 
+  private referenceModeAnim(onFinish?: () => void): AnimateParam {
+    return {
+      expectedFrameRateRange: { min: 60, max: 120, expected: 120 },
+      duration: 320, curve: Curve.EaseInOut, onFinish: onFinish
+    };
+  }
+
   private ovVideoW(): number {
     return Math.max(1, this.ovVideoWidthRaw() * this.fsExitVideoScale());
   }
@@ -1436,10 +1445,8 @@ export struct VideoPlayerPage {
       return this.fs ? target + (this.fsLerpSnapVW - target) * this.fsPanProgress : target;
     }
     if (this.referenceLayout && !this.fs && !this.isLs) {
-      // 进入连刷的过渡帧仍按视口走：cover 尺寸会溢出 ovRect，动画期间会漏到详情页上。
-      if (this.referenceFeedProgress < 0.999) {
-        return this.effectiveScaleMode() === 'fitHeight' ? this.referenceAreaHeight() * Math.max(0.2, this.ar) : this.referenceMediaWidth();
-      }
+      // 视口与 Surface 分开：全程保持源画幅，由外层裁掉 cover 溢出。
+      // 不能在进度接近 1 时才从视口尺寸切成 cover，否则首尾会跳变。
       return this.feedSurfaceW();
     }
     let t: number;
@@ -1473,9 +1480,6 @@ export struct VideoPlayerPage {
       return this.fs ? target + (this.fsLerpSnapVH - target) * this.fsPanProgress : target;
     }
     if (this.referenceLayout && !this.fs && !this.isLs) {
-      if (this.referenceFeedProgress < 0.999) {
-        return this.effectiveScaleMode() === 'fitWidth' ? this.cw / Math.max(0.2, this.ar) : this.referenceMediaHeight();
-      }
       return this.feedSurfaceH();
     }
     let t: number;
@@ -11039,10 +11043,12 @@ export struct VideoPlayerPage {
         //    所以只能让它与 animateVidShrink 里那条共享 animateTo **完全同参**（300ms + EaseOut）。
         //    其余场景（旋转/分支切换）仍走 120ms，保持不变。
         // Reference layouts share gesture/animateTo progress with the divider
-        // and detail panel. A per-node animation makes the Surface lag behind.
+        // and detail panel. Feed mode needs the same explicit parameters in each
+        // animation scope; undefined would cancel the outer animateTo here.
         .animation(this.fsSplitExitAnimating() ? this.fsSplitExitAnim() :
-          (this.fullscreenRotationTransition || this.referenceLayout ? undefined :
-            { duration: this.shrinkAnimating ? this.SHRINK_ANIM_DURATION : 120, curve: Curve.EaseOut }))
+          (this.referenceModeAnimating ? this.referenceModeAnim() :
+            (this.fullscreenRotationTransition || this.referenceLayout ? undefined :
+              { duration: this.shrinkAnimating ? this.SHRINK_ANIM_DURATION : 120, curve: Curve.EaseOut })))
         .constraintSize({ minWidth: 1, minHeight: 1 }) // ⭐ 窗口模式切换瞬时 0 尺寸布局时保底，防 surface 被杀
         .borderRadius(this.referenceLayout ? (this.isLs ? this.fsLerpRadius(0, this.referenceDragRadius(this.cardBorderRadius)) : 0) : this.fsLerpRadius(this.cardBorderRadius, 0))
         .clip(true)
@@ -11055,7 +11061,8 @@ export struct VideoPlayerPage {
         .position({ x: this.floatingMorph || this.referenceSecondSurfaceActive || (this.referenceFeedPreviewPinned && !this.referenceFeedSurfaceReady) ? -this.cw * 3 : (this.ovRectW() - (this.referenceLandscapeResizeActive ? this.referenceResizeSurfaceW : (this.portraitScaleByTransform() ? (this.minimizingToPip_ ? this.ovVideoW() : this.portraitBaseW()) : this.ovVideoW()))) / 2,
           y: this.referenceSecondSurfaceActive ? 0 : (this.ovRectH() - (this.referenceLandscapeResizeActive ? this.referenceResizeSurfaceH : (this.portraitScaleByTransform() ? (this.minimizingToPip_ ? this.ovVideoH() : this.portraitBaseH()) : this.ovVideoH()))) / 2 })
         .hitTestBehavior(HitTestMode.None)
-        .animation(this.fsSplitExitAnimating() ? this.fsSplitExitAnim() : undefined)
+        .animation(this.fsSplitExitAnimating() ? this.fsSplitExitAnim() :
+          (this.referenceModeAnimating ? this.referenceModeAnim() : undefined))
 
       if (this.referenceSpareSurfaceMounted || this.referenceSecondSurfaceActive || !this.referenceLayout) {
       XComponent({ id: 'reference_feed_video_xc', type: XComponentType.SURFACE, controller: this.referencePreviewXc })
@@ -11068,8 +11075,9 @@ export struct VideoPlayerPage {
         //      duration 写 0   → 这一层直接瞬跳到位，反而更不同步。
         //    所以只能让它与 animateVidShrink 里那条共享 animateTo **完全同参**（300ms + EaseOut）。
         //    其余场景（旋转/分支切换）仍走 120ms，保持不变。
-        .animation(this.fullscreenRotationTransition || this.referenceLayout ? undefined :
-          { duration: this.shrinkAnimating ? this.SHRINK_ANIM_DURATION : 120, curve: Curve.EaseOut })
+        .animation(this.referenceModeAnimating ? this.referenceModeAnim() :
+          (this.fullscreenRotationTransition || this.referenceLayout ? undefined :
+            { duration: this.shrinkAnimating ? this.SHRINK_ANIM_DURATION : 120, curve: Curve.EaseOut }))
         .constraintSize({ minWidth: 1, minHeight: 1 }) // ⭐ 窗口模式切换瞬时 0 尺寸布局时保底，防 surface 被杀
         .borderRadius(this.referenceLayout ? (this.isLs ? this.fsLerpRadius(0, this.referenceDragRadius(this.cardBorderRadius)) : 0) : this.fsLerpRadius(this.cardBorderRadius, 0))
         .clip(true)
@@ -11081,7 +11089,7 @@ export struct VideoPlayerPage {
         .position({ x: !this.floatingMorph && this.referenceSecondSurfaceActive && (!this.referenceFeedPreviewPinned || this.referenceFeedSurfaceReady) ? (this.ovRectW() - (this.referenceLandscapeResizeActive ? this.referenceResizeSurfaceW : (this.portraitScaleByTransform() ? this.portraitBaseW() : this.ovVideoW()))) / 2 : -this.cw * 3,
           y: this.referenceSecondSurfaceActive ? (this.ovRectH() - (this.referenceLandscapeResizeActive ? this.referenceResizeSurfaceH : (this.portraitScaleByTransform() ? this.portraitBaseH() : this.ovVideoH()))) / 2 : 0 })
         .hitTestBehavior(HitTestMode.None)
-        .animation(undefined)
+        .animation(this.referenceModeAnimating ? this.referenceModeAnim() : undefined)
 
       }
       // ⭐ 切换早于首帧时，视频区先铺封面（与飞行封面同一张图/同一裁切）。
@@ -11396,8 +11404,9 @@ export struct VideoPlayerPage {
     // ⚠️ 同 XComponent：缩小/还原期间必须与共享 animateTo **同参**（300ms + EaseOut），不能写 0。
     //    原因见 XComponent 那条注释 —— 节点自带的 .animation() 覆盖外层 animateTo，
     //    写 0 会让这一层瞬跳、写 120 会让它先到位，两者都不同步。
-    .animation(this.fullscreenRotationTransition || this.referenceLayout ? undefined :
-      { duration: this.shrinkAnimating ? this.SHRINK_ANIM_DURATION : 120, curve: Curve.EaseOut })
+    .animation(this.referenceModeAnimating ? this.referenceModeAnim() :
+      (this.fullscreenRotationTransition || this.referenceLayout ? undefined :
+        { duration: this.shrinkAnimating ? this.SHRINK_ANIM_DURATION : 120, curve: Curve.EaseOut }))
     // ⭐ 透明度必须在 .animation() 之后：这样它由外层 animateTo 驱动，与 vidShrink 同步 300ms 淡出；
     //    若写在 .animation() 之前，会被那条 120ms 的隐式动画接管而先到位。
     .opacity(this.shrinkPlateOpacity())
@@ -13783,6 +13792,8 @@ export struct VideoPlayerPage {
   private referenceSetFeed(value: boolean): void {
     if (!value) this.loadReferenceIntroExtras();
     if (this.fs || this.fsEntering || this.isAnimatingToFS) return;
+    // animateTo 已把模型进度写到终点；重复退出不能把它误判成动画已经落位。
+    if (this.referenceModeAnimating && this.referenceModeTarget === value) return;
     if (!this.referenceModeAnimating && this.referenceFeed === value && this.referenceFeedProgress === (value ? 1 : 0)) return;
     this.referenceCancelFeedPlayerTouch();
     this.resetFullscreenVideo();
@@ -13798,6 +13809,7 @@ export struct VideoPlayerPage {
     this.referenceFeedComments = false;
     this.vidShrink = 0;
     this.isLightsOff = false;
+    this.referenceModeTarget = value;
     this.referenceModeAnimating = true;
     // 两种状态共用常驻视频和详情面板，以同一进度连续移动，不在切换瞬间卸载。
     this.referenceFeed = true;
@@ -13868,7 +13880,7 @@ export struct VideoPlayerPage {
     }
     try {
       this.getUIContext().animateTo(
-        { expectedFrameRateRange: { min: 60, max: 120, expected: 120 }, duration: 320, curve: Curve.EaseInOut, onFinish: finish },
+        this.referenceModeAnim(finish),
         () => { this.referenceFeedProgress = target; });
     } catch (_) {
       finish();
