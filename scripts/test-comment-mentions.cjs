@@ -7,6 +7,13 @@ const src = file => fs.readFileSync(base + file, 'utf8');
 const ctx = { exports: {} };
 const run = code => vm.runInNewContext(ts.transpileModule(code,
   { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 } }).outputText, ctx);
+const timestamp = { exports: {} };
+vm.runInNewContext(ts.transpileModule(src('utils/VideoTimestamp.ts'),
+  { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 } }).outputText, timestamp);
+ctx.require = name => {
+  assert.ok(name.includes('VideoTimestamp'), name);
+  return timestamp.exports;
+};
 run(src('utils/CommentText.ts'));
 const parse = ctx.exports.commentTextSegments;
 const msg = '@小明同学[笑]，@小明 @a.b @a.b foo@example.com @未知';

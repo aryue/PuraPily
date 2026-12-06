@@ -30,6 +30,7 @@ export enum DanmakuColor {
 
 // 弹幕项初始化参数接口
 export interface DanmakuItemInit {
+  isSelf?: boolean
   id?: number
   content?: string
   time?: number
@@ -44,6 +45,8 @@ export interface DanmakuItemInit {
 
 // 弹幕项数据结构
 export class DanmakuItem {
+  // 仅本次发送成功的本地回显享有优先上屏与外框标识。
+  isSelf: boolean = false
   // 基础属性
   id: number = 0                    // 弹幕唯一ID
   content: string = ''              // 弹幕内容
@@ -121,6 +124,7 @@ export class DanmakuItem {
 
   constructor(init?: DanmakuItemInit) {
     if (init) {
+      if (init.isSelf !== undefined) this.isSelf = init.isSelf
       if (init.id !== undefined) this.id = init.id
       if (init.content !== undefined) this.content = init.content
       if (init.time !== undefined) this.time = init.time

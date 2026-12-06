@@ -453,7 +453,7 @@ struct Index {
       Stack({ alignContent: Alignment.TopStart }) {
         // Keep the native title scope fixed; glass and controls inherit one translation.
         NativeHeaderGlass({ surfaceWidth: this.headerMaterialWidth,
-          materialStyle: uiMaterial.ImmersiveStyle.REGULAR,
+          materialStyle: uiMaterial.ImmersiveStyle.THICK,
           surfaceHeight: this.headerTopInset() + HOME_SEARCH_ROW_HEIGHT + HOME_CHANNEL_ROW_HEIGHT,
           scopeId: 'home-header-native-scope' })
         Stack({ alignContent: Alignment.TopStart }) {

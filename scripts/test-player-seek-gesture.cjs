@@ -6,6 +6,7 @@ const file = 'entry/build/default/cache/default/default@CompileArkTS/esmodule/de
 const source = ts.createSourceFile(file, fs.readFileSync(file, 'utf8'), ts.ScriptTarget.Latest, true);
 const cls = source.statements.find(n => ts.isClassDeclaration(n) && n.name.text === 'VideoPlayerPage');
 const names = ['onTD', 'onTM', 'onTU', 'onTC', 'levelGestureCenterX',
+  'captureDanmakuTimestamp', 'commitDanmakuTimestamp', 'seekTextTimestamp',
   'referenceLandscapeViewport', 'referenceLandscapePlayerWidth',
   'scheduleHoldSpeed', 'referenceHandleFeedPlayerTouch', 'referenceCancelFeedPlayerTouch',
   'referenceFeedPlayerTouchAvailable'];
@@ -27,6 +28,11 @@ vm.runInNewContext(ts.transpileModule(
     compilerOptions: { module: ts.ModuleKind.CommonJS }
   }).outputText, gesture);
 Object.assign(ctx, gesture.exports);
+const timestamp = { exports: {} };
+vm.runInNewContext(ts.transpileModule(fs.readFileSync('entry/src/main/ets/utils/VideoTimestamp.ets', 'utf8'), {
+  compilerOptions: { module: ts.ModuleKind.CommonJS }
+}).outputText, timestamp);
+Object.assign(ctx, timestamp.exports);
 vm.runInNewContext(ts.transpileModule('class Page {' + methods.join('\n') + '} globalThis.Page = Page;', {
   compilerOptions: { target: ts.ScriptTarget.ES2020 }
 }).outputText, ctx);
@@ -36,6 +42,8 @@ function page(start = true) {
   Object.assign(p, { playerTouchId_: -1, dt_: -1, lt_: -1, gt_: -1, ct_: -1,
     ct: 120, dur: 600, cw: 400, screenH_: 800, vol: .5, bri: .5, rt: 1,
     cv: true, sk_: false, gm_: '', playbackResources_: { video: { state: 'playing', setVolume() {} } },
+    vi: { cid: 1 }, isDanmakuEnabled: false, pendingDanmakuTimestamp_: -1,
+    danmakuTimestampTarget_: new timestamp.exports.DanmakuTimestampTarget(), referenceCancelFeedTap() {},
     seeks: [], haptics: 0, hints: [], rates: [],
     triggerHaptic() { this.haptics++; }, fireHaptic() {},
     sGH(...args) { this.hints.push(args); }, formatDuration: String,
@@ -203,4 +211,36 @@ for (const [phase, dx, dy] of [['Up', 0, 0], ['Move', 16, 0], ['Move', 0, 16], [
 const pausedFeed = feedPage({ playbackResources_: { video: { state: 'paused' } } });
 feedTouch(pausedFeed, 'Down');
 assert.equal(pausedFeed.lt_, -1);
+
+function withTimestamp(p, seconds = 83) {
+  Object.assign(p, { isDanmakuEnabled: true, isVidShrunk: () => false,
+    isLightsOffDanmakuOutside: () => false, isLightsOffDanmakuRight: () => false });
+  p.danmakuTimestampTarget_.attach(() => seconds);
+  return p;
+}
+const timestampTap = withTimestamp(page(false));
+timestampTap.onTD(touch());
+timestampTap.referenceCancelFeedPlayerTouch(); // 页面冒泡：非连刷态的清理不能清掉普通播放器目标。
+timestampTap.danmakuTimestampTarget_.attach(() => 154); // 弹幕已移动；跳转仍以按下目标为准。
+timestampTap.onTU(touch());
+assert.deepEqual(timestampTap.seeks, [83]);
+assert.equal(timestampTap.dt_, -1, 'timestamp does not schedule control visibility or double tap');
+for (const finish of ['drag', 'hold', 'cancel', 'switch', 'multitouch']) {
+  const p = withTimestamp(page(false)); p.onTD(touch());
+  if (finish === 'drag') p.onTM(touch(12));
+  if (finish === 'hold') timers.get(p.lt_)();
+  if (finish === 'cancel') p.onTC();
+  if (finish === 'switch') p.vi.cid++;
+  if (finish === 'multitouch') p.onTM({ touches: [...touch().touches, ...touch(0, 0, 8).touches] });
+  p.onTU(touch()); assert.deepEqual(p.seeks, [], 'timestamp suppressed by ' + finish);
+}
+const outOfRange = withTimestamp(page(false), 601); outOfRange.onTD(touch()); outOfRange.onTU(touch());
+assert.deepEqual(outOfRange.seeks, []);
+const feedTimestamp = withTimestamp(feedPage());
+feedTouch(feedTimestamp, 'Down'); feedTouch(feedTimestamp, 'Up');
+assert.deepEqual(feedTimestamp.seeks, [83]);
+assert.equal(feedTimestamp.lt_, -1, 'timestamp tap releases hold timer');
+const cancelledFeedTimestamp = withTimestamp(feedPage());
+feedTouch(cancelledFeedTimestamp, 'Down'); feedTouch(cancelledFeedTimestamp, 'Cancel'); feedTouch(cancelledFeedTimestamp, 'Up');
+assert.deepEqual(cancelledFeedTimestamp.seeks, []);
 console.log('PASS: compiled player gestures — regular and feed seek, accidental motion, control exclusion, cancellation, volume/brightness, hold speed and double tap.');

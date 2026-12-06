@@ -15,6 +15,8 @@ export struct CommentThreadPanel {
   @Prop oidStr: string = '';
   @Prop commentType: number = 1;
   @Prop targetRpid: number = 0;
+  onTimestampTap?: (seconds: number) => void;
+  @Prop timestampDuration: number = 0;
   @Prop bottomInset: number = 0;
   @Prop @Watch('refreshReplies') refreshVersion: number = 0;
   @StorageProp('isDarkMode') isDarkMode: boolean = false;
@@ -128,6 +130,7 @@ export struct CommentThreadPanel {
       List({ scroller: this.scroller, initialIndex: this.initialIndex }) {
         ListItem() {
           CommentItemComponent({ comment: this.comment, videoDetail: this.videoDetail, oidStr: this.oidStr,
+            onTimestampTap: this.onTimestampTap, timestampDuration: this.timestampDuration,
             isLast: true, showReplyPreview: false, fullContent: true, forceReferenceLayout: true,
             onReplyTap: (_root: number, parent: number, name: string) => {
               this.onReply?.(this.comment.rpid, parent, name);
@@ -157,6 +160,7 @@ export struct CommentThreadPanel {
         ForEach(this.replies, (reply: ObservableComment, index: number) => {
           ListItem() {
             CommentItemComponent({ comment: reply, videoDetail: this.videoDetail, oidStr: this.oidStr,
+              onTimestampTap: this.onTimestampTap, timestampDuration: this.timestampDuration,
               resolveReplyParent: () => reply.replyParentMember(this.oidStr, [this.comment, ...this.replies]),
               isLast: index === this.replies.length - 1,
               showReplyPreview: false, fullContent: true, forceReferenceLayout: true,

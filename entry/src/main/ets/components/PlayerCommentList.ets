@@ -27,6 +27,8 @@ export struct PlayerCommentList {
   @Prop listVisibility: Visibility = Visibility.Visible;
   @Prop listOpacity: number = 1;
   onSort: (sort: number) => void = () => {};
+  onTimestampTap?: (seconds: number) => void;
+  @Prop timestampDuration: number = 0;
   onRetry: () => void = () => {};
   onOpenThread: (comment: ObservableComment, targetRpid?: number) => void = () => {};
   onCollapse: (rpid: number) => void = () => {};
@@ -57,6 +59,7 @@ export struct PlayerCommentList {
               CommentItemComponent({
                 picBoxW: this.pictureWidth, picBoxH: this.pictureHeight,
                 comment: c,
+                onTimestampTap: this.onTimestampTap, timestampDuration: this.timestampDuration,
                 isLast: i === this.dataSource.totalCount() - 1,
                 videoDetail: this.videoDetail,
                 isExpanded: this.expandedCommentIds.has(c.rpid),

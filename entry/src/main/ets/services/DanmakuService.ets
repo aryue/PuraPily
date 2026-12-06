@@ -14,7 +14,7 @@ export function createSentDanmaku(dmid: number, content: string, time: number, m
   const init: DanmakuItemInit = {
     id: dmid || Date.now(), content, time, color, fontSize,
     type: mode === 4 ? DanmakuType.BOTTOM : mode === 5 ? DanmakuType.TOP : DanmakuType.ROLL,
-    sendTime: Date.now(), pool: 0, weight: 10
+    sendTime: Date.now(), pool: 0, weight: 10, isSelf: true
   };
   return new DanmakuItem(init);
 }

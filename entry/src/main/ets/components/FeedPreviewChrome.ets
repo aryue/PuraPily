@@ -88,7 +88,7 @@ export struct FeedPreviewChrome {
         }.width('100%').height(244 + this.bottomInset).justifyContent(FlexAlign.End)
           .padding({ left: 8, right: 8, bottom: this.bottomInset })
           .position({ x: 0, y: this.top })
-          .linearGradient({ angle: 180, colors: [['#00000000', 0], ['#CC000000', 0.5], ['#FF000000', 1]] })
+          // .linearGradient({ angle: 180, colors: [['#00000000', 0], ['#CC000000', 0.5], ['#FF000000', 1]] })
       }
     }.width('100%').height('100%').hitTestBehavior(HitTestMode.None)
   }

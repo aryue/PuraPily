@@ -9,11 +9,27 @@
 import { DanmakuItem, DanmakuConfig, DanmakuStats } from '../model/DanmakuItem'
 import { logInfo, logWarn, logError } from '../utils/Logger';
 import { DanmakuController } from '../services/DanmakuController'
+import { DanmakuTimestampTarget } from '../utils/VideoTimestamp'
+
+let danmakuCanvasSequence: number = 0
 
 // ⭐ 不使用 @Reusable：复用会把旧位置的 Canvas/渲染上下文一起带到新位置，
 // onReady 不再触发 → 渲染到失效画布（关灯切换到视频外弹幕时表现为不显示）
 @Component
 export struct DanmakuView {
+  timestampTarget?: DanmakuTimestampTarget
+  private timestampCanvasId: string = `danmaku-timestamp-${++danmakuCanvasSequence}`
+  private hitTestTimestamp_ = (windowX: number, windowY: number): number => {
+    if (!this.controller || !this.initialized || !this.config.enable) return -1
+    try {
+      const rect = this.getUIContext().getComponentUtils().getRectangleById(this.timestampCanvasId)
+      const x = windowX - this.getUIContext().px2vp(rect.windowOffset.x)
+      const y = windowY - this.getUIContext().px2vp(rect.windowOffset.y)
+      const height = this.trackAreaHeight > 0 ? Math.min(this.canvasHeight, this.trackAreaHeight) : this.canvasHeight
+      if (x < 0 || x >= this.canvasWidth || y < 0 || y >= height) return -1
+      return this.controller.hitTestTimestamp(x, y, this.duration / 1000)
+    } catch (_) { return -1 }
+  }
   // 配置参数
   @Prop cid: number = 0                    // 视频cid
   @Prop aid: number = 0                    // 视频aid
@@ -136,6 +152,7 @@ export struct DanmakuView {
   // 避免 @Watch + 定时器两套机制重复调用 controller.updateTime()
 
   aboutToAppear(): void {
+    this.timestampTarget?.attach(this.hitTestTimestamp_)
     logInfo('[DanmakuView] aboutToAppear开始')
     logInfo(`[DanmakuView] 参数: cid=${this.cid}, aid=${this.aid}, duration=${this.duration}, isPlaying=${this.isPlaying}`)
     
@@ -166,6 +183,7 @@ export struct DanmakuView {
   }
 
   aboutToDisappear(): void {
+    this.timestampTarget?.detach(this.hitTestTimestamp_)
     // 注意：不要在这里销毁controller，因为组件可能被复用
     // 只停止渲染，保留controller供复用
     if (this.controller) {
@@ -387,6 +405,7 @@ export struct DanmakuView {
       this.initialized = true
       this.lastCid = this.cid
       logInfo('[DanmakuView] 弹幕数据重新初始化完成')
+      await this.controller.updateTime(this.currentTime)
       this.tryInjectPendingSelfDanmaku()
 
       // 如果正在播放，开始渲染
@@ -439,6 +458,7 @@ export struct DanmakuView {
     Stack() {
       // Canvas渲染层
       Canvas(this.canvasContext)
+        .id(this.timestampCanvasId)
         .width('100%')
         .height('100%')
         .onReady(() => {
@@ -568,12 +588,12 @@ export struct DanmakuView {
       this.initialized = true
       this.lastCid = this.cid
       logInfo('[DanmakuView] 弹幕数据初始化完成')
-      this.tryInjectPendingSelfDanmaku()
 
       // ⭐ 同步当前播放时间到控制器
       // 初始化完成前 onTimeChange() 因 initialized=false 跳过同步，
       // 这里补调确保 controller.currentTime 与视频实时进度一致
-      this.controller.updateTime(this.currentTime)
+      await this.controller.updateTime(this.currentTime)
+      this.tryInjectPendingSelfDanmaku()
       logInfo(`[DanmakuView] 初始化后同步当前时间: ${this.currentTime}ms`)
 
       // 如果正在播放，开始渲染
@@ -676,7 +696,7 @@ export struct DanmakuConfigPanel {
           Text('字体大小')
             .fontSize(14)
             .width(80)
-          Slider({ value: this.config.fontSize, min: 14, max: 48, step: 1 })
+          Slider({ value: this.config.fontSize, min: 8, max: 48, step: 1 })
             .onChange((value: number) => {
               this.config.fontSize = Math.round(value)
             })

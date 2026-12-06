@@ -1,8 +1,10 @@
 import { DanmakuView } from './DanmakuView';
 import { DanmakuConfig, DanmakuItem } from '../model/DanmakuItem';
+import { DanmakuTimestampTarget } from '../utils/VideoTimestamp';
 
 @Component
 export struct PlaybackDanmakuLayer {
+  timestampTarget?: DanmakuTimestampTarget;
   @Prop cid: number = 0;
   @Prop aid: number = 0;
   @Prop duration: number = 0;
@@ -40,6 +42,7 @@ export struct PlaybackDanmakuLayer {
         // The canvas stays mounted while hidden so it retains measurable bounds.
         // 尺寸由 DanmakuView 自己按 surfaceWidth/surfaceHeight 定（没传就铺满本层）。
         DanmakuView({
+          timestampTarget: this.timestampTarget,
           cid: cid,
           aid: this.aid,
           duration: this.duration,

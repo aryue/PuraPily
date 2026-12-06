@@ -3,8 +3,71 @@
  * 高性能批量绘制弹幕
  */
 import { DanmakuItem, DanmakuConfig, DanmakuType } from '../model/DanmakuItem'
+import { videoTimestampSegments, videoTimestampInRange } from '../utils/VideoTimestamp'
+
+interface DanmakuTextRun {
+  text: string
+  offset: number
+  seconds?: number
+}
 
 export class DanmakuRenderer {
+  private drawnItems: DanmakuItem[] = []
+  private timestampDuration: number = 0
+  private timestampRuns: Map<string, DanmakuTextRun[]> = new Map()
+
+  /** 时间片段用固定链接色；分段和测量结果按内容/字号缓存，不逐帧解析。 */
+  private drawTimestampText(item: DanmakuItem): void {
+    if (!this.context) return
+    if (!(this.timestampDuration > 0) || (!item.content.includes(':') && !item.content.includes('：'))) {
+      this.context.fillText(item.content, item.x, item.y)
+      return
+    }
+    const size = item.fontSize || this.config.fontSize
+    const key = `${size}|${item.content}`
+    let runs = this.timestampRuns.get(key)
+    if (runs === undefined) {
+      runs = []
+      const parts = videoTimestampSegments(item.content)
+      if (parts.some(part => part.seconds !== undefined)) {
+        for (const part of parts) {
+          runs.push({ text: part.text, seconds: part.seconds,
+            offset: part.start === 0 ? 0 : this.measureWidth(item.content.substring(0, part.start), size) })
+        }
+      }
+      if (this.timestampRuns.size >= 1000) this.timestampRuns.clear()
+      this.timestampRuns.set(key, runs)
+    }
+    if (!runs.length) {
+      this.context.fillText(item.content, item.x, item.y)
+      return
+    }
+    for (const run of runs) {
+      this.applyFillStyle(run.seconds !== undefined && videoTimestampInRange(run.seconds, this.timestampDuration)
+        ? '#4FA9DD' : item.getColorString())
+      this.context.fillText(run.text, item.x + run.offset, item.y)
+    }
+  }
+
+  /** 与最后一次实际绘制的位置、字体共用坐标，不把整条弹幕当作跳转按钮。 */
+  hitTestTimestamp(x: number, y: number, duration: number): number {
+    if (!this.context || !this.config.enable || this.config.opacity <= 0) return -1
+    for (let i = this.drawnItems.length - 1; i >= 0; i--) {
+      const item = this.drawnItems[i]
+      const size = item.fontSize || this.config.fontSize
+      if (!item.visible || item.dropped || y < item.y - size || y > item.y + size * 0.25 ||
+        x < item.x || x > item.x + this.measureWidth(item.content, size)) continue
+      for (const part of videoTimestampSegments(item.content)) {
+        if (part.seconds === undefined || !videoTimestampInRange(part.seconds, duration)) continue
+        const left = item.x + this.measureWidth(item.content.substring(0, part.start), size)
+        const right = item.x + this.measureWidth(item.content.substring(0, part.start + part.text.length), size)
+        if (x >= left && x <= right) return part.seconds
+      }
+      // 上层文字挡住下层弹幕时，不穿透跳转。
+      return -1
+    }
+    return -1
+  }
   private config: DanmakuConfig
   /** 逻辑视口（几何口径）：出屏判定 / 静止弹幕居中 / 速度兜底都按它算 */
   private canvasWidth: number = 0
@@ -71,6 +134,7 @@ export class DanmakuRenderer {
    * 设置渲染上下文
    */
   setContext(context: CanvasRenderingContext2D): void {
+    this.timestampRuns.clear()
     this.context = context
     this.invalidateStateCache()
     // ⭐ 换了上下文就重新标定字体单位（画布重建 / 换设备密度后比例可能变）
@@ -171,7 +235,9 @@ export class DanmakuRenderer {
    * @param dt 帧间增量时间（毫秒，用于滚动弹幕位置推进）
    * @returns 是否还有在画布内或正在进场的弹幕。
    */
-  render(items: DanmakuItem[], currentTime: number, dt: number): boolean {
+  render(items: DanmakuItem[], currentTime: number, dt: number, duration: number = 0): boolean {
+    this.timestampDuration = duration
+    this.drawnItems.length = 0
     if (!this.context || !this.config.enable) {
       return items.length > 0
     }
@@ -405,6 +471,7 @@ export class DanmakuRenderer {
     }
 
     const ctx = this.context
+    if (item.isSelf) alpha = 1.0
     const faded = alpha < 1.0
     if (faded) {
       ctx.globalAlpha = this.config.opacity * alpha
@@ -413,13 +480,15 @@ export class DanmakuRenderer {
     this.applyFont(item.fontSize || this.config.fontSize)
     this.applyFillStyle(item.getColorString())
 
+    this.drawSelfFrame(item)
     // 绘制描边（黑色，大量弹幕模式跳过）
     if (this.config.borderWidth > 0 && !this.massiveModeActive) {
       ctx.strokeText(item.content, item.x, item.y)
     }
 
     // 绘制文本
-    ctx.fillText(item.content, item.x, item.y)
+    this.drawTimestampText(item)
+    if (alpha > 0.05) this.drawnItems.push(item)
 
     // 还原透明度（不用 restore，见方法注释）
     if (faded) {
@@ -492,13 +561,38 @@ export class DanmakuRenderer {
     // 设置颜色（带状态缓存，颜色未变则跳过）
     this.applyFillStyle(item.getColorString())
 
+    this.drawSelfFrame(item)
     // 描边（大量弹幕模式跳过）
     if (this.config.borderWidth > 0 && !this.massiveModeActive) {
       this.context.strokeText(item.content, item.x, item.y)
     }
 
     // 绘制文本
-    this.context.fillText(item.content, item.x, item.y)
+    this.drawTimestampText(item)
+    this.drawnItems.push(item)
+  }
+
+  /** 自发弹幕用金色外框和深色底衬，亮色视频与海量弹幕模式下也能辨认。 */
+  private drawSelfFrame(item: DanmakuItem): void {
+    if (!item.isSelf || !this.context) return
+    const ctx = this.context
+    const size = item.fontSize || this.config.fontSize
+    const x = item.x - 4
+    const y = item.y - size * 0.85 - 2
+    const width = item.width + 8
+    const height = size * 1.1 + 4
+    // 仅自发项使用状态栈，恢复后不影响正文绘制的样式缓存。
+    ctx.save()
+    ctx.shadowBlur = 0
+    // ctx.fillStyle = 'rgba(0, 0, 0, 0.72)'
+    ctx.fillRect(x, y, width, height)
+    ctx.strokeStyle = '#000000'
+    ctx.lineWidth = 4
+    ctx.strokeRect(x, y, width, height)
+    ctx.strokeStyle = '#FFD54F'
+    ctx.lineWidth = 2
+    ctx.strokeRect(x, y, width, height)
+    ctx.restore()
   }
   
   /**
@@ -540,6 +634,7 @@ export class DanmakuRenderer {
    * 更新配置
    */
   updateConfig(config: DanmakuConfig): void {
+    this.timestampRuns.clear()
     this.config = config
     this.fontCache.clear()  // 字体配置可能变化，缓存失效
     this.widthCache.clear()  // 字号/字体变了，之前测出来的宽度全部作废
@@ -550,6 +645,7 @@ export class DanmakuRenderer {
    * 清空画布
    */
   clear(): void {
+    this.drawnItems.length = 0
     if (this.context) {
       this.context.clearRect(0, 0, this.clearWidth(), this.clearHeight())
       this.needsClear = false

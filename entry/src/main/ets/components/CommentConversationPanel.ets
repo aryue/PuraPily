@@ -11,6 +11,8 @@ export struct CommentConversationPanel {
   @ObjectLink root: ObservableComment;
   @ObjectLink selected: ObservableComment;
   @Prop videoDetail: VideoDetail | null = null;
+  onTimestampTap?: (seconds: number) => void;
+  @Prop timestampDuration: number = 0;
   @Prop bottomInset: number = 0;
   @Prop @Watch('refreshConversation') refreshVersion: number = 0;
   @StorageProp('isDarkMode') isDarkMode: boolean = false;
@@ -92,6 +94,7 @@ export struct CommentConversationPanel {
         ForEach(this.replies, (reply: ObservableComment, index: number) => {
           ListItem() {
             CommentItemComponent({ comment: reply, videoDetail: this.videoDetail,
+              onTimestampTap: this.onTimestampTap, timestampDuration: this.timestampDuration,
               isLast: index === this.replies.length - 1,
               showReplyPreview: false, fullContent: true, forceReferenceLayout: true,
               onReplyTap: (_root: number, parent: number, name: string) => {

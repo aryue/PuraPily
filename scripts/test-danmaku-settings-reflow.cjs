@@ -250,7 +250,7 @@ assert.equal(bottom.y, 4 + bottomRow * 48 + 48 * 0.8, '底部弹幕贴显示区�
 
 // ── 8) 接入点守护 ─────────────────────────────────────────────────────────
 assert.ok(/reflowVisibleDanmaku\(\)/.test(controllerSrc), 'applyDisplaySettings 必须调用重排');
-assert.ok(/this\.renderer\.render\(kept, this\.currentTime, 0\)/.test(controllerSrc),
+assert.ok(/this\.renderer\.render\(this\.visibleDanmaku, this\.currentTime, 0, this\.videoDuration \/ 1000\)/.test(controllerSrc),
   '重排后必须以 dt=0 重绘一帧（暂停时唯一能看到设置的途径）');
 assert.ok(!/if \(trackCount === this\.trackCount\) \{\s*return/.test(trackSrc),
   'updateGeometry 不能再"行数没变就 return"');

@@ -298,6 +298,24 @@ export class DanmakuTrackManager {
       item.type = DanmakuType.ROLL
     }
 
+    let track = this.assignTrackByType(item, currentTime)
+    if (track < 0 && item.isSelf) {
+      // 最小区域也至少有一行。满轨时让普通弹幕让位，不能丢掉发送成功的本地回显。
+      const tracks = item.type === DanmakuType.REVERSE ? this.reverseTracks :
+        item.isScrolling() ? this.scrollTracks : item.type === DanmakuType.BOTTOM ? this.bottomTracks : this.topTracks
+      if (tracks.length > 0) {
+        tracks[0] = new TrackState()
+        track = this.assignTrackByType(item, currentTime)
+      }
+    }
+    if (track >= 0 && item.isSelf && item.isScrolling()) {
+      // 立即在可见区露出内容；暂停发送时也无需等下一次播放才能看到。
+      item.x = item.type === DanmakuType.REVERSE ? 6 : Math.max(6, this.canvasWidth - item.width - 6)
+    }
+    return track
+  }
+
+  private assignTrackByType(item: DanmakuItem, currentTime: number): number {
     // ⚠️ REVERSE 必须在 isScrolling() 之前分流：isScrolling() 把逆向也算作滚动弹幕，
     //   而两者的进入方向与轨道占用判定完全相反（见 reverseTracks 注释）。
     if (item.type === DanmakuType.REVERSE) {
@@ -389,7 +407,7 @@ export class DanmakuTrackManager {
   private isScrollTrackAvailable(index: number, item: DanmakuItem): boolean {
     const track = this.scrollTracks[index]
     const last = track.lastItem
-    if (last === null) {
+    if (last === null || last.missed) {
       return true   // 该轨道从未使用或已空闲
     }
 
@@ -474,7 +492,7 @@ export class DanmakuTrackManager {
   private isReverseTrackAvailable(index: number, item: DanmakuItem): boolean {
     const track = this.reverseTracks[index]
     const last = track.lastItem
-    if (last === null) {
+    if (last === null || last.missed) {
       return true
     }
 

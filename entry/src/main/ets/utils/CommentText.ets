@@ -1,4 +1,5 @@
 import type { CommentContent } from '../api/BilibiliApi';
+import { videoTimestampSegments } from './VideoTimestamp';
 
 export interface CommentTextSegment {
   text: string;
@@ -6,9 +7,23 @@ export interface CommentTextSegment {
   mention?: boolean;
   replyPrefix?: boolean;
   mid?: number;
+  seconds?: number;
 }
 
-export function commentTextSegments(content: CommentContent | null): CommentTextSegment[] {
+export function commentTextSegments(content: CommentContent | null, recognizeTimestamps: boolean = false): CommentTextSegment[] {
+  const segments = commentRichTextSegments(content);
+  if (!recognizeTimestamps) return segments;
+  const result: CommentTextSegment[] = [];
+  for (const segment of segments) {
+    if (segment.mention || segment.emoteUrl) result.push(segment);
+    else {
+      for (const part of videoTimestampSegments(segment.text)) result.push({ text: part.text, seconds: part.seconds });
+    }
+  }
+  return result;
+}
+
+function commentRichTextSegments(content: CommentContent | null): CommentTextSegment[] {
   const message = content?.message ?? '';
   const emoteKeys = content?.emote ? Object.keys(content.emote) : [];
   if (!message.includes('@') && !emoteKeys.length) return [{ text: message }];

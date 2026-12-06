@@ -97,6 +97,8 @@ export struct CommentItemComponent {
   @State hasTopReply: boolean = false;
 
   onExpandComment?: (comment: ObservableComment) => void;
+  onTimestampTap?: (seconds: number) => void;
+  @Prop timestampDuration: number = 0;
   onOpenThread?: (comment: ObservableComment, targetRpid: number) => void;
   resolveReplyParent?: () => Promise<CommentMember | null>;
   onCollapseComment?: (rpid: number) => void;
@@ -380,6 +382,7 @@ export struct CommentItemComponent {
         Text(this.formatCommentDate(this.comment.ctime) + (this.comment.ipLocation ? `  IP属地：${this.comment.ipLocation}` : ''))
           .fontSize(10).fontColor(secondaryTextColor(this.isDarkMode))
         CommentContentRenderer({ content: this.comment.content, fontSize: 14,
+          onTimestampTap: this.onTimestampTap, timestampDuration: this.timestampDuration,
           textColor: this.isDarkMode ? '#E7E9EB' : '#18191C', maxLines: this.fullContent || this.isTextExpanded ? 999 : 8,
           isCenter: false, thumbIdPrefix: String(this.comment.rpid), picBoxW: this.picBoxW, picBoxH: this.picBoxH,
           resolveReplyParent: () => this.resolveReplyParent ? this.resolveReplyParent() : this.comment.replyParentMember(this.oidStr),
@@ -445,6 +448,7 @@ export struct CommentItemComponent {
               Row() {
                 CommentContentRenderer({
                   content: reply.content, fontSize: 13,
+                  onTimestampTap: this.onTimestampTap, timestampDuration: this.timestampDuration,
                   textColor: this.isDarkMode ? '#E7E9EB' : '#18191C',
                   maxLines: this.isExpanded || this.referenceReplyCount() <= 2 ? 999 : 3,
                   textPrefix: reply.member?.uname ?? '', textPrefixSuffix: '：', showPictures: false,

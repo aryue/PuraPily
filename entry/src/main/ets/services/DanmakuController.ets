@@ -17,6 +17,9 @@ import { DanmakuRenderer } from './DanmakuRenderer'
 const INJECT_GRACE_MS: number = 1000
 
 export class DanmakuController {
+  hitTestTimestamp(x: number, y: number, duration: number): number {
+    return this.renderer.hitTestTimestamp(x, y, duration)
+  }
   // 配置
   private config: DanmakuConfig
 
@@ -138,7 +141,7 @@ export class DanmakuController {
     this.cachedCandidates = []
     this.timeBuckets.clear()
     this.lastUpdateTime = -1
-    this.renderer.render(this.visibleDanmaku, this.currentTime, 0)
+    this.renderer.render(this.visibleDanmaku, this.currentTime, 0, this.videoDuration / 1000)
     this.reconcileFrameDriver()
 
     this.cid = cid
@@ -426,7 +429,7 @@ export class DanmakuController {
     }
     // 宽度变化不动屏上弹幕；但暂停时渲染循环是停的，静止弹幕要按新视口重新居中就得补画一帧
     if (!this.isPlaying) {
-      this.renderer.render(this.visibleDanmaku, this.currentTime, 0)
+      this.renderer.render(this.visibleDanmaku, this.currentTime, 0, this.videoDuration / 1000)
     }
   }
 
@@ -517,7 +520,7 @@ export class DanmakuController {
     this.currentTime = time
     if (prev > 0 && Math.abs(time - prev) > 5000) {
       this.resetScrollingState()
-      this.renderer.render(this.visibleDanmaku, this.currentTime, 0)
+      this.renderer.render(this.visibleDanmaku, this.currentTime, 0, this.videoDuration / 1000)
       this.lastFrameTimestamp = 0
       this.runFrame(true)
     }
@@ -790,7 +793,7 @@ export class DanmakuController {
       // ⭐ 播放途中被面板改过的屏蔽开关（按类型 / 彩色 / 云屏蔽等级）在这里即时生效。
       //   不能只靠加载期的 shouldFilter：那时候数据早就进管线了，
       //   而用户勾掉"顶部弹幕"时**上半屏正在显示的顶部弹幕必须当场消失**。
-      if (this.filter.shouldFilterRuntime(item)) {
+      if (!item.isSelf && this.filter.shouldFilterRuntime(item)) {
         item.visible = false
         continue
       }
@@ -819,12 +822,13 @@ export class DanmakuController {
       item.visible = true
       assigned.push(item)
     }
-    this.visibleDanmaku = assigned
+    this.visibleDanmaku = this.prioritizeSelfDanmaku(assigned)
 
     // ⭐ 限制最大数量：优先保留【已在屏幕上】（已分配轨道）的弹幕，剩余名额给最新的。
     //   原实现直接 slice(0, maxCount)，而列表是按时间升序排的 —— 等于永远砍掉队尾的新弹幕，
     //   密集时段新弹幕被系统性挤掉（"该出现的没出现"）。
-    if (this.visibleDanmaku.length > this.config.maxCount) {
+    if (this.visibleDanmaku.length > this.config.maxCount &&
+      !this.visibleDanmaku.some((item: DanmakuItem) => item.isSelf)) {
       const onScreen: DanmakuItem[] = []
       const pending: DanmakuItem[] = []
       for (let i = 0; i < this.visibleDanmaku.length; i++) {
@@ -865,6 +869,24 @@ export class DanmakuController {
     logInfo('[DanmakuController] 开始渲染')
   }
 
+  /** 自发项最后绘制并保留名额；同一可见行上的普通项让位，避免一行区域内叠字。 */
+  private prioritizeSelfDanmaku(items: DanmakuItem[]): DanmakuItem[] {
+    const self = items.filter((item: DanmakuItem) => item.isSelf)
+    if (self.length === 0) return items
+    const normal = items.filter((item: DanmakuItem) => {
+      if (item.isSelf) return false
+      if (self.some((own: DanmakuItem) => Math.abs(own.y - item.y) < Math.max(own.height, item.height))) {
+        item.track = -1
+        item.missed = true
+        item.dropped = true
+        item.visible = false
+        return false
+      }
+      return true
+    })
+    return normal.slice(0, Math.max(0, this.config.maxCount - self.length)).concat(self)
+  }
+
   /**
    * 有弹幕时首选 120Hz displaySync；空屏只保留 250ms 候选检查。
    * 两条驱动链在切换前先停掉旧的一条，避免同时推进弹幕。
@@ -882,7 +904,7 @@ export class DanmakuController {
       this.stopFrameSync()
       if (this.renderTimerDelay !== 250) {
         // 末条弹幕可能是从播放时间回调剔除的，交给 renderer 的脏标记清掉上一帧。
-        this.renderer.render(this.visibleDanmaku, this.currentTime, 0)
+        this.renderer.render(this.visibleDanmaku, this.currentTime, 0, this.videoDuration / 1000)
       }
       this.lastFrameTimestamp = 0
       this.scheduleRenderTimer(250)
@@ -987,7 +1009,7 @@ export class DanmakuController {
     const startTime = now
 
     // 使用增量时间(dt)推进滚动位置，每帧移动固定像素量
-    if (this.renderer.render(this.visibleDanmaku, this.currentTime, cappedDt) === false) {
+    if (this.renderer.render(this.visibleDanmaku, this.currentTime, cappedDt, this.videoDuration / 1000) === false) {
       this.visibleDanmaku = []
       this.stats.displayedCount = 0
     }
@@ -1005,6 +1027,8 @@ export class DanmakuController {
    * 添加弹幕（实时发送）
    */
   addDanmaku(item: DanmakuItem): void {
+    // 本地回显以真正注入的播放进度为锚点，加载等待不能吃掉静止弹幕的停留时间。
+    if (item.isSelf) item.time = this.currentTime
     // 添加到列表
     this.allDanmaku.push(item)
 
@@ -1016,6 +1040,9 @@ export class DanmakuController {
       this.timeBuckets.set(key, bucket)
     }
     bucket.push(item)
+    // 注入发生在同一播放时刻时也必须刷新候选，否则下一帧会拿旧缓存把它剔掉。
+    this.cachedCandidates = []
+    this.lastUpdateTime = -1
 
     // 立即分配轨道（与 updateVisibleDanmaku 路径保持一致：先归一化字号 + 取真实宽度）
     this.trackManager.normalizeFontSize(item)
@@ -1024,10 +1051,20 @@ export class DanmakuController {
       item.width = mw
       item.widthFontSize = item.fontSize
     }
-    this.trackManager.assignTrack(item, this.currentTime)
+    const track = this.trackManager.assignTrack(item, this.currentTime)
+    if (track < 0) {
+      item.missed = true
+      item.dropped = true
+      return
+    }
 
     // 添加到可见列表
     this.visibleDanmaku.push(item)
+    this.visibleDanmaku = this.prioritizeSelfDanmaku(this.visibleDanmaku)
+    item.visible = true
+    item.dropped = false
+    // 暂停时没有帧驱动，也要立即回显已成功发送的弹幕。
+    this.renderer.render(this.visibleDanmaku, this.currentTime, 0, this.videoDuration / 1000)
     this.reconcileFrameDriver()
 
     logInfo(`[DanmakuController] 添加弹幕: ${item.content}`)
@@ -1099,7 +1136,7 @@ export class DanmakuController {
    */
   private reflowVisibleDanmaku(): void {
     if (this.visibleDanmaku.length === 0) {
-      this.renderer.render(this.visibleDanmaku, this.currentTime, 0)
+      this.renderer.render(this.visibleDanmaku, this.currentTime, 0, this.videoDuration / 1000)
       this.stats.displayedCount = 0
       return
     }
@@ -1113,11 +1150,17 @@ export class DanmakuController {
         continue
       }
       if (item.track >= rows) {
-        item.track = -1
-        item.missed = true
-        item.visible = false
-        item.dropped = true
-        continue
+        if (item.isSelf) {
+          // 缩到一行时，自发项迁入仍可见的行，而不是被区域裁掉。
+          item.track = -1
+          this.trackManager.assignTrack(item, this.currentTime)
+        } else {
+          item.track = -1
+          item.missed = true
+          item.visible = false
+          item.dropped = true
+          continue
+        }
       }
       // 字号：统一字号模式直接取新 baseFont；保留大小差异模式按 rawFontSize 重新收敛
       this.trackManager.normalizeFontSize(item)
@@ -1130,10 +1173,10 @@ export class DanmakuController {
       kept.push(item)
     }
 
-    this.visibleDanmaku = kept
-    this.stats.displayedCount = kept.length
+    this.visibleDanmaku = this.prioritizeSelfDanmaku(kept)
+    this.stats.displayedCount = this.visibleDanmaku.length
     // dt=0：只重画，不推进位置
-    this.renderer.render(kept, this.currentTime, 0)
+    this.renderer.render(this.visibleDanmaku, this.currentTime, 0, this.videoDuration / 1000)
     this.reconcileFrameDriver()
   }
 

@@ -133,6 +133,7 @@ import { CommentConversationPanel } from '../components/CommentConversationPanel
 import { TextSelectionDialog } from '../components/TextSelectionDialog';
 // ⭐ 弹幕组件
 import { PlaybackDanmakuLayer } from '../components/PlaybackDanmakuLayer';
+import { DanmakuTimestampTarget, videoTimestampInRange } from '../utils/VideoTimestamp';
 import { ReferenceDanmakuSettings } from '../components/ReferenceDanmakuSettings';
 import { DanmakuConfig, DanmakuItem } from '../model/DanmakuItem';
 // ⭐ 实况窗
@@ -7129,6 +7130,7 @@ export struct VideoPlayerPage {
     if (this.commentThread) {
       Stack({ alignContent: Alignment.TopStart }) {
         CommentThreadPanel({ comment: this.commentThread, videoDetail: this.vd,
+          onTimestampTap: (seconds: number) => this.seekTextTimestamp(seconds), timestampDuration: this.dur,
           targetRpid: this.commentTargetRpid,
           bottomInset: this.isLs || this.fs ? 0 : this.navIndicatorHeight,
           refreshVersion: this.commentThreadRefresh,
@@ -7142,6 +7144,7 @@ export struct VideoPlayerPage {
           .hitTestBehavior(this.commentDialog ? HitTestMode.None : HitTestMode.Default)
         if (this.commentDialog) {
           CommentConversationPanel({ root: this.commentThread, selected: this.commentDialog, videoDetail: this.vd,
+            onTimestampTap: (seconds: number) => this.seekTextTimestamp(seconds), timestampDuration: this.dur,
             bottomInset: this.isLs || this.fs ? 0 : this.navIndicatorHeight,
             refreshVersion: this.commentThreadRefresh,
             onClose: () => { this.closeCommentThread(); },
@@ -10249,9 +10252,37 @@ export struct VideoPlayerPage {
     return this.cw / 2;
   }
 
+  private danmakuTimestampTarget_: DanmakuTimestampTarget = new DanmakuTimestampTarget();
+  private pendingDanmakuTimestamp_: number = -1;
+  private pendingDanmakuCid_: number = 0;
+  private danmakuTimestampClickUntil_: number = 0;
+
+  private seekTextTimestamp(seconds: number): void {
+    if (!this.playbackResources_.video || !videoTimestampInRange(seconds, this.dur)) return;
+    this.referenceCancelFeedTap();
+    this.seek(seconds, false, true);
+  }
+
+  private captureDanmakuTimestamp(x: number, y: number): void {
+    this.pendingDanmakuCid_ = this.vi.cid;
+    this.pendingDanmakuTimestamp_ = this.isDanmakuEnabled && !this.isVidShrunk() && !this.lk && !this.mp &&
+      !this.isLightsOffDanmakuOutside() && !this.isLightsOffDanmakuRight()
+      ? this.danmakuTimestampTarget_.find(x, y) : -1;
+  }
+
+  private commitDanmakuTimestamp(): boolean {
+    const seconds = this.pendingDanmakuTimestamp_;
+    this.pendingDanmakuTimestamp_ = -1;
+    if (this.pendingDanmakuCid_ !== this.vi.cid || !videoTimestampInRange(seconds, this.dur)) return false;
+    this.danmakuTimestampClickUntil_ = Date.now() + 350;
+    this.seekTextTimestamp(seconds);
+    return true;
+  }
+
   private onTD(e: TouchEvent) {
     if (e.touches.length !== 1) { this.onTC(); return; }
     const t = e.touches[0];
+    this.captureDanmakuTimestamp(t.windowX, t.windowY);
     this.playerTouchId_ = t.id;
     this.gm_ = '';
     this.sx_ = t.windowX;
@@ -10264,6 +10295,10 @@ export struct VideoPlayerPage {
     this.dtp_ = false;
     this.wcv_ = this.cv;
 
+    if (this.pendingDanmakuTimestamp_ >= 0 && this.dt_ !== -1) {
+      clearTimeout(this.dt_);
+      this.dt_ = -1;
+    }
     // 双击检测：如果上次抬起到这次按下在250ms内，视为双击
     if (this.dt_ !== -1) {
       clearTimeout(this.dt_);
@@ -10447,6 +10482,7 @@ export struct VideoPlayerPage {
 
     // 单击处理：控制栏已显示时200ms后隐藏，按钮回调可取消
     if (!this.dtp_ && !wasMoved && !wasLongPress) {
+      if (this.commitDanmakuTimestamp()) { this.gm_ = ''; this.ml_ = false; return; }
       if (this.cv) {
         this.ip = false;
         // 取消之前待处理的延迟隐藏
@@ -10481,6 +10517,7 @@ export struct VideoPlayerPage {
   }
 
   private onTC() {
+    this.pendingDanmakuTimestamp_ = -1;
     this.playerTouchId_ = -1;
     if (this.lp_) {
       this.lp_ = false;
@@ -11143,6 +11180,7 @@ export struct VideoPlayerPage {
         !(this.isLightsOffDanmakuOutside() && !this.isLs && !this.fs) && !this.isLightsOffDanmakuRight()) {
         // 缩小动画冻结容器尺寸。竖屏半屏拖动时只改变轨道可用高度。
         PlaybackDanmakuLayer({
+          timestampTarget: this.danmakuTimestampTarget_,
           cid: this.vi.cid,
           aid: this.vd?.aid || 0,
           duration: this.dur * 1000,
@@ -11672,6 +11710,7 @@ export struct VideoPlayerPage {
   @Builder
   commentListCore(hideOnTransition: boolean, useFsScroller: boolean, inRefresh: boolean = false) {
     PlayerCommentList({
+      onTimestampTap: (seconds: number) => this.seekTextTimestamp(seconds), timestampDuration: this.dur,
       dataSource: this.commentDataSource,
       commentScroller: this.commentScroller, fullscreenScroller: this.fsCommentScroller, useFsScroller: useFsScroller,
       hasComments: this.commentCount_ > 0,
@@ -13428,7 +13467,8 @@ export struct VideoPlayerPage {
    * 系统手势条更高时取手势条，避免操作栏压进手势区。
    */
   private referenceChromeInset(): number {
-    return Math.max(this.referenceSafeTop(), this.navIndicatorHeight + 4);
+    // return Math.max(this.referenceSafeTop(), this.navIndicatorHeight + 4);
+    return Math.max(10, this.navIndicatorHeight + 4)
   }
 
   /**
@@ -14080,6 +14120,7 @@ export struct VideoPlayerPage {
 
   private referenceCancelFeedPlayerTouch(): void {
     if (!this.referenceFeedPlayerTouchTracking) return;
+    this.pendingDanmakuTimestamp_ = -1;
     this.referenceFeedPlayerTouchTracking = false;
     if (this.gm_ === 'seek' || this.lp_) {
       this.onTC();
@@ -14113,6 +14154,7 @@ export struct VideoPlayerPage {
           touch.windowY >= fullscreenButtonTop && touch.windowY <= fullscreenButtonTop + 36) return;
       }
       this.referenceFeedPlayerTouchTracking = true;
+      this.captureDanmakuTimestamp(touch.windowX, touch.windowY);
       this.playerTouchId_ = touch.id;
       this.sx_ = touch.windowX;
       this.sy_ = touch.windowY;
@@ -14135,6 +14177,11 @@ export struct VideoPlayerPage {
       return;
     }
     const target = this.ct;
+    if (e.type === TouchType.Up && e.changedTouches.some(touch => touch.id === this.playerTouchId_) &&
+      !this.ml_ && !this.la_ && !this.referenceVerticalSwipe && this.commitDanmakuTimestamp()) {
+      this.referenceCancelFeedPlayerTouch();
+      return;
+    }
     if (e.type === TouchType.Up && e.changedTouches.some(touch => touch.id === this.playerTouchId_) &&
       this.gm_ === 'seek' && this.sk_ && Math.abs(target - this.st_) >= 0.25) {
       this.referenceFeedPlayerTouchTracking = false;
@@ -15367,6 +15414,7 @@ export struct VideoPlayerPage {
   }
 
   private referenceHandleFeedClick(): void {
+    if (Date.now() < this.danmakuTimestampClickUntil_) return;
     if (Date.now() < this.referenceFeedDoubleTapUntil) return;
     if (!this.referencePortraitFeedActive() || this.referenceFeedComments || this.referenceFeedLoading ||
       this.referenceVerticalSwipe || this.referenceFeedPanOwnsTouch || this.mp || this.lk ||
@@ -15929,7 +15977,7 @@ export struct VideoPlayerPage {
         .opacity(this.referenceFeedProgress * (1 - this.referenceFeedCommentAmount()))
         .hitTestBehavior(this.referenceFeedChromeHitTest())
         .translate({ y: (1 - this.referenceFeedProgress) * 28 })
-        .linearGradient({ angle: 180, colors: [['#00000000', 0], ['#CC000000', 0.5], ['#FF000000', 1]] })
+        // .linearGradient({ angle: 180, colors: [['#00000000', 0], ['#CC000000', 0.5], ['#FF000000', 1]] })
     }
   }
 }

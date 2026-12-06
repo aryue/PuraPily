@@ -1,6 +1,7 @@
 import { StatusBarUtils } from '../utils/StatusBarUtils';
 import { CommentContent, CommentMember, CommentPicture, searchByType } from '../api/BilibiliApi';
 import { commentTextSegments, CommentTextSegment } from '../utils/CommentText';
+import { videoTimestampInRange } from '../utils/VideoTimestamp';
 import { AppNavigation } from '../services/AppNavigation';
 import { curves, window, display, promptAction } from '@kit.ArkUI';
 import { common } from '@kit.AbilityKit';
@@ -49,6 +50,8 @@ export struct CommentContentRenderer {
   onPrefixTap?: () => void;
   resolveReplyParent?: () => Promise<CommentMember | null>;
   onTextTap?: () => void;
+  onTimestampTap?: (seconds: number) => void;
+  @Prop timestampDuration: number = 0;
   onTextLongPress?: () => void;
   @StorageProp('isDarkMode') isDarkMode: boolean = false;
   private mentionRequest: number = 0;
@@ -673,7 +676,7 @@ export struct CommentContentRenderer {
         Span(this.textPrefixSuffix).fontColor(this.prefixColor)
           .onClick(() => { this.onTextTap?.(); })
       }
-      ForEach(commentTextSegments(this.content), (seg: CommentTextSegment) => {
+      ForEach(commentTextSegments(this.content, !!this.onTimestampTap), (seg: CommentTextSegment) => {
         if (seg.emoteUrl) {
           ImageSpan(seg.emoteUrl)
             .width(this.fontSize * 1.35)
@@ -684,6 +687,9 @@ export struct CommentContentRenderer {
         } else if (seg.mention) {
           Span(seg.text).fontColor(this.isDarkMode ? '#4FA9DD' : '#008AC5')
             .onClick(() => { this.openMention(seg); })
+        } else if (seg.seconds !== undefined && videoTimestampInRange(seg.seconds, this.timestampDuration)) {
+          Span(seg.text).fontColor(this.isDarkMode ? '#4FA9DD' : '#008AC5')
+            .onClick(() => { if (seg.seconds !== undefined) this.onTimestampTap?.(seg.seconds); })
         } else {
           Span(seg.text).fontColor(this.textColor)
             .onClick(() => { this.onTextTap?.(); })
