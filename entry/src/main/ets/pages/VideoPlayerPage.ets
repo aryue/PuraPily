@@ -15967,11 +15967,15 @@ export struct VideoPlayerPage {
             // 连刷浮层弹幕输入入口：与评论页输入胶囊同款 capsule 材质、全圆角。
             NativeGlassInput({ inputHeight: 34 }) {
               Row({ space: 10 }) {
-                Image($r('app.media.ref_danmaku_checked')).width(23).height(23)
+                Image(this.isDanmakuEnabled ? $r('app.media.ref_danmaku_checked') : $r('app.media.ref_apk_danmaku_off'))
+                  .width(23).height(23).id('feed-danmaku-toggle')
+                  .accessibilityText(this.isDanmakuEnabled ? '关闭弹幕' : '开启弹幕')
+                  .onClick(() => { this.toggleDanmaku(); })
                 Rect().width(0.5).height(13).fill('#888888')
                 Text('发弹幕').fontSize(13).fontColor('#E7E9EB')
+                  .layoutWeight(1).height('100%').id('feed-danmaku-input')
+                  .onClick(() => { this.showDanmakuSheet = true; })
               }.width('100%').height('100%').padding({ left: 12, right: 12 })
-                .onClick(() => { this.showDanmakuSheet = true; })
             }
           }.layoutWeight(1).constraintSize({ maxWidth: FEED_DANMAKU_MAX_W })
           // 按钮组固定宽度靠右：输入框吃掉剩余宽度，四个按钮间距不随屏宽变化。
