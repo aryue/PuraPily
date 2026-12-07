@@ -51,12 +51,18 @@ brightnessListener(7, { currentHeadroom: 1, sdrNits: 140 });
 assert.deepEqual(brightness, [[2, 100], [2.25, 120], [4, 130]]);
 assert.equal(subscriptions, 1); assert.equal(removals, 1);
 const player = fs.readFileSync(root + 'pages/VideoPlayerPage.ts', 'utf8');
-const group = player.match(/Stack\.renderGroup\((this\.qn !== 125[\s\S]*?)\);/);
-assert.ok(group, 'compiled player contains HDR-aware group-cache policy');
-vm.runInNewContext('globalThis.useGroup = function() { return ' + group[1] + '; }', context);
-for (const qn of [125, 126]) {
-  assert.equal(context.useGroup.call({ qn, referencePortraitFeedActive: () => false, referenceFeedComments: false }), false,
-    'HDR playback controls bypass the shared offscreen cache');
+const parsedPlayer = ts.createSourceFile('VideoPlayerPage.ts', player, ts.ScriptTarget.Latest, true);
+const playerClass = parsedPlayer.statements.find(n => ts.isClassDeclaration(n) && n.name?.text === 'VideoPlayerPage');
+const overlay = playerClass?.members.find(n => ts.isMethodDeclaration(n) && n.name.getText(parsedPlayer) === 'buildPlayerOverlay');
+assert.ok(overlay, 'compiled player overlay exists');
+const overlayCode = overlay.getText(parsedPlayer);
+assert.doesNotMatch(overlayCode, /Stack\.renderGroup\(/,
+  'SDR and HDR video both stay outside the shared overlay offscreen cache');
+assert.match(overlayCode, /Stack\.opacity\(this\.shrinkPlateOpacity\(\)\)/,
+  'removing the group retains the shrink fade');
+assert.match(overlayCode, /Stack\.clip\(!this\.referencePortraitFeedActive\(\) \|\| this\.referenceFeedComments\)/,
+  'removing the group retains explicit viewport clipping');
+for (const effect of ['saturate', 'contrast', 'brightness', 'sepia', 'colorBlend']) {
+  assert.ok(overlayCode.includes(`Stack.${effect}(`), `${effect} remains available`);
 }
-assert.equal(context.useGroup.call({ qn: 120, referencePortraitFeedActive: () => false, referenceFeedComments: false }), true);
 console.log('PASS: compiled HDR UI quality gating, display headroom, glare ceiling, effect reuse, API and permission fallback');

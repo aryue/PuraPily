@@ -14,7 +14,7 @@ export class HighRefreshService {
   private listening: boolean = false;
   private selected: number = 0;
   private applied: number = 0;
-  /** 正在播放的播放器实例：跟随系统时由它们把面板撑在最高可用档。 */
+  /** 正在播放 120fps 视频的实例：跟随系统时额外请求 120Hz。 */
   private playing: Set<number> = new Set();
   private displayChanged: (id: number) => void = (_id: number): void => {
     if (this.foreground) this.setForeground(true);
@@ -81,25 +81,30 @@ export class HighRefreshService {
   }
 
   /**
-   * 播放器登记「正在播放」。跟随系统时系统会在无触摸时把面板降回 60Hz，
-   * 所以播放期间必须由应用自己撑住最高可用档；用户手动选了 90/120/144 时档位已常驻，不参与合并。
+   * 只登记正在播放的 120fps 源（含 120000/1001 ≈ 119.88fps），普通视频和未知帧率不额外申请。
+   * 用户手动选了 90/120/144 时以设置为准。
    * owner 为播放器实例号：连刷/预览多实例各自登记，退出只移除自己那条。
    */
-  setPlaybackActive(active: boolean, owner: number): void {
+  setPlaybackActive(active: boolean, owner: number, frameRate: string = ''): void {
+    const parts = frameRate.trim().split('/');
+    const numerator = Number(parts[0]);
+    const denominator = parts.length === 2 ? Number(parts[1]) : 1;
+    const fps = numerator / denominator;
+    const needs120 = active && parts.length <= 2 && numerator > 0 && denominator > 0 &&
+      Number.isFinite(fps) && Math.round(fps) === 120;
     const wasActive = this.playing.has(owner);
-    if (active) this.playing.add(owner); else this.playing.delete(owner);
+    if (needs120) this.playing.add(owner); else this.playing.delete(owner);
     // Feed previews start/stop constantly; only a real change is worth a line.
-    if (wasActive !== active) {
-      logInfo(`[HighRefresh] playback active=${active}, owners=${this.playing.size}`);
+    if (wasActive !== needs120) {
+      logInfo(`[HighRefresh] playback active=${needs120}, sourceFps=${frameRate}, owners=${this.playing.size}`);
     }
     try { this.apply(); } catch (error) { logError('应用播放高刷失败', error); }
   }
 
   private apply(): void {
     const supported = this.foreground ? this.supportedRates() : [];
-    // 跟随系统（0）且正在播放 → 自己请求最高可用档，避免无触摸时掉回 60Hz。
-    const content = this.selected === 0 && this.playing.size > 0 && supported.length > 0
-      ? supported[supported.length - 1] : 0;
+    // 跟随系统（0）时，仅为 120fps 视频请求设备明确支持的 120Hz 档。
+    const content = this.selected === 0 && this.playing.size > 0 && supported.includes(120) ? 120 : 0;
     const wanted = Math.max(this.selected, content);
     const rate = this.foreground && supported.includes(wanted) ? wanted : 0;
     AppStorage.setOrCreate('highRefreshAvailable', this.selected === 0 || supported.includes(this.selected));

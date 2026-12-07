@@ -81,8 +81,10 @@ const controlsSrc = source('components/VideoControls');
 const playerSrc = source('pages/VideoPlayerPage');
 assert.equal((controlsSrc.match(/NativeGlassInput\(\{ inputHeight: (32|34) \}\)/g) || []).length, 1,
   'legacy control-layer danmaku entry removed; reference entry remains');
-assert.equal((playerSrc.match(/NativeGlassInput\(\{ inputHeight: (28|34) \}\)/g) || []).length, 2,
-  'both VideoPlayerPage danmaku entries aligned');
+assert.equal((playerSrc.match(/NativeGlassInput\(\{ inputHeight: 28, colorInvert: false \}\)/g) || []).length, 1,
+  'portrait tab entry keeps native glass and disables unnecessary adaptive inversion');
+assert.equal((playerSrc.match(/NativeGlassInput\(\{ inputHeight: 34 \}\)/g) || []).length, 1,
+  'feed entry retains the shared capsule defaults');
 assert.equal((source('components/FeedPreviewChrome').match(/NativeGlassInput\(\{ inputHeight: 34 \}\)/g) || []).length, 1,
   'the feed preview also uses the shared material');
 assert.ok(playerSrc.includes(".fontColor($r('app.color.color_player_text_secondary'))"),

@@ -90,37 +90,67 @@ for (const fail of ['native', 'persistence']) {
   t.service.destroy();
 }
 
-// Playback keeps the panel high while "follow system" would otherwise idle at 60Hz.
+// Only 120fps playback adds a 120Hz request in follow-system mode.
 {
   const t = setup(0, [60, 90, 120, 144]);
   t.service.setForeground(true);
   assert.deepEqual(t.calls, [], 'follow-system must not request while idle');
-  t.service.setPlaybackActive(true, 1);
-  assert.deepEqual(t.calls, [144], 'playback must hold the highest supported mode');
+  t.service.setPlaybackActive(true, 1, '120000/1001');
+  assert.deepEqual(t.calls, [120], '120fps playback requests 120Hz even on a 144Hz panel');
   t.service.setPlaybackActive(false, 2);
-  assert.deepEqual(t.calls, [144], 'another player must not release the active playback');
+  assert.deepEqual(t.calls, [120], 'another player must not release the active playback');
   t.service.setPlaybackActive(false, 1);
-  assert.deepEqual(t.calls, [144, 0], 'pause must fall back to the system default');
-  t.service.setPlaybackActive(true, 1);
-  assert.deepEqual(t.calls, [144, 0, 144], 'resume must re-hold the mode');
+  assert.deepEqual(t.calls, [120, 0], 'pause must fall back to the system default');
+  t.service.setPlaybackActive(true, 1, '120');
+  assert.deepEqual(t.calls, [120, 0, 120], 'resume must re-hold the mode');
   t.service.setForeground(false);
-  assert.deepEqual(t.calls, [144, 0, 144, 0], 'background must release');
+  assert.deepEqual(t.calls, [120, 0, 120, 0], 'background must release');
   t.service.setForeground(true);
-  assert.deepEqual(t.calls, [144, 0, 144, 0, 144], 'foreground must restore playback');
+  assert.deepEqual(t.calls, [120, 0, 120, 0, 120], 'foreground must restore playback');
   t.service.destroy();
 }
 {
   const t = setup(90, [60, 90, 120, 144]);
   t.service.setForeground(true);
-  t.service.setPlaybackActive(true, 1);
+  t.service.setPlaybackActive(true, 1, '120');
   assert.deepEqual(t.calls, [90], 'an explicit user mode wins over playback');
   t.service.destroy();
 }
-for (const support of [[60], []]) {
+for (const support of [[60], [], [60, 90], [60, 144]]) {
   const t = setup(0, support);
   t.service.setForeground(true);
-  t.service.setPlaybackActive(true, 1);
+  t.service.setPlaybackActive(true, 1, '120');
   assert.deepEqual(t.calls, [], 'playback must not invent a mode the panel lacks');
+  t.service.destroy();
+}
+for (const fps of ['120', '120/1', '120000/1001', '119.88', ' 120 ']) {
+  const t = setup(0, [60, 120]);
+  t.service.setForeground(true);
+  t.service.setPlaybackActive(true, 1, fps);
+  assert.deepEqual(t.calls, [120], 'recognize 120fps: ' + fps);
+  t.service.destroy();
+}
+for (const fps of [undefined, '', '24', '25', '30', '60', '60000/1001', '90', '144',
+  '0', '-120', 'NaN', 'Infinity', '120/0', '120/', '120/1/1', '120fps', '-120/-1']) {
+  const t = setup(0, [60, 120, 144]);
+  t.service.setForeground(true);
+  t.service.setPlaybackActive(true, 1, fps);
+  assert.deepEqual(t.calls, [], 'ordinary or unknown fps must not add a request: ' + fps);
+  t.service.destroy();
+}
+{
+  const t = setup(0, [60, 120, 144]);
+  t.service.setForeground(true);
+  t.service.setPlaybackActive(true, 1, '120');
+  t.service.setPlaybackActive(true, 2, '120');
+  t.service.setPlaybackActive(true, 1, '60');
+  assert.deepEqual(t.calls, [120], 'another 120fps player retains the request');
+  t.service.setPlaybackActive(true, 2, '60');
+  assert.deepEqual(t.calls, [120, 0], 'switching the last 120fps stream to 60 releases');
+  t.service.setPlaybackActive(true, 1, '120');
+  t.screen.supportedRefreshRates = [60, 144];
+  t.change();
+  assert.deepEqual(t.calls, [120, 0, 120, 0], 'unsupported 120Hz releases without guessing a replacement');
   t.service.destroy();
 }
 // Exercise the menu method emitted by CompileArkTS, including dynamic tuples and cancel.

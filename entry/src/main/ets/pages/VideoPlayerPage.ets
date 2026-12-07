@@ -11456,11 +11456,8 @@ export struct VideoPlayerPage {
     // The page still clips to the screen; details and comment layouts keep their slot clipping.
     .clip(!this.referencePortraitFeedActive() || this.referenceFeedComments)
     .backgroundColor($r('app.color.color_player_background'))
-    // A grouped offscreen layer also crops overflow to its texture bounds, even with clip(false).
-    // HDR controls must reach the HDR compositor without an ancestor's SDR
-    // group cache flattening their extended-range foreground into a texture.
-    .renderGroup(this.qn !== 125 && this.qn !== 126 &&
-      (!this.referencePortraitFeedActive() || this.referenceFeedComments))
+    // Keep the video Surface independent from the animated danmaku/controls.
+    // Grouping this Stack forces video into GPU drawing at the overlay refresh rate.
     .saturate(this.saturateVal_)
     .contrast(this.contrastVal_)
     .brightness(this.brightnessVal_)
@@ -15225,7 +15222,8 @@ export struct VideoPlayerPage {
                 Blank()
                 Row() {
                   // 竖屏 Tab 栏弹幕输入入口：沿用评论页输入胶囊的 capsule 材质与次级前景色。
-                  NativeGlassInput({ inputHeight: 28 }) {
+                  // 固定前景色无需反色，避免原生取色周期使头部材质反复失效。
+                  NativeGlassInput({ inputHeight: 28, colorInvert: false }) {
                     Row({ space: 8 }) {
                       Text('点我发弹幕').fontSize(11).fontColor($r('app.color.color_player_text_secondary')).height('100%')
                         .onClick(() => { this.showDanmakuSheet = true; })
@@ -15944,24 +15942,28 @@ export struct VideoPlayerPage {
             .width(30).height(30).borderRadius(15).backgroundColor('#CC252525')
         }.width('100%').onClick(() => this.referenceSetFeed(false))
         }
-        Row() {
-          Stack({ alignContent: Alignment.Center }) {
-            Image(this.play ? $r('app.media.ref_pause') : $r('app.media.ref_play_triangle'))
-              .width(22).height(22).fillColor('#FFFFFF')
-          }.width(40).height(40).id('feed-play-pause')
-            .accessibilityText(this.play ? '暂停' : '播放')
-            .onTouch((event: TouchEvent) => event.stopPropagation())
-            .onClick(() => this.togglePP())
-          Text(`${this.formatDuration(this.ct)} / ${this.formatDuration(this.dur)}`)
-            .fontSize(12).fontColor('#EEEEEE').maxLines(1).id('feed-playback-time')
-        }.width('100%').height(40)
-        Slider({ value: this.ct, min: 0, max: Math.max(1, this.dur), style: SliderStyle.OutSet })
-          .trackThickness(2).blockSize({ width: 5, height: 5 }).selectedColor('#D34E7E').blockColor('#D34E7E')
-          .trackColor(bufferedTrack(this.bufferedUntil, this.dur, '#45494F'))
-          .onChange((value: number, mode: SliderChangeMode) => {
-            if (this.referenceVerticalSwipe || this.referenceFeedPanOwnsTouch) return;
-            this.onSeekBarInteract_(mode === SliderChangeMode.Begin || mode === SliderChangeMode.Moving, value);
-          }).width('100%').height(20).id('feed-seek-bar')
+        // 原生 Slider 的扩展脏区会碰到下方胶囊的模糊取景区，进度更新因此反复使其缓存失效。
+        // 裁剪父层才能限制该脏区；40 + 6 + 20 保持原来的行高、间距与控件坐标。
+        Column({ space: 6 }) {
+          Row() {
+            Stack({ alignContent: Alignment.Center }) {
+              Image(this.play ? $r('app.media.ref_pause') : $r('app.media.ref_play_triangle'))
+                .width(22).height(22).fillColor('#FFFFFF')
+            }.width(40).height(40).id('feed-play-pause')
+              .accessibilityText(this.play ? '暂停' : '播放')
+              .onTouch((event: TouchEvent) => event.stopPropagation())
+              .onClick(() => this.togglePP())
+            Text(`${this.formatDuration(this.ct)} / ${this.formatDuration(this.dur)}`)
+              .fontSize(12).fontColor('#EEEEEE').maxLines(1).id('feed-playback-time')
+          }.width('100%').height(40)
+          Slider({ value: this.ct, min: 0, max: Math.max(1, this.dur), style: SliderStyle.OutSet })
+            .trackThickness(2).blockSize({ width: 5, height: 5 }).selectedColor('#D34E7E').blockColor('#D34E7E')
+            .trackColor(bufferedTrack(this.bufferedUntil, this.dur, '#45494F'))
+            .onChange((value: number, mode: SliderChangeMode) => {
+              if (this.referenceVerticalSwipe || this.referenceFeedPanOwnsTouch) return;
+              this.onSeekBarInteract_(mode === SliderChangeMode.Begin || mode === SliderChangeMode.Moving, value);
+            }).width('100%').height(20).id('feed-seek-bar')
+        }.width('100%').height(66).clip(true)
         Row() {
           Row() {
             // 连刷浮层弹幕输入入口：与评论页输入胶囊同款 capsule 材质、全圆角。

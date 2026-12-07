@@ -33,6 +33,7 @@ export class IjkPlaybackPlayer implements PlaybackPlayer {
   private total: number = 0;
   /** playurl 的 timelength：puradual 解不出容器时长时的唯一权威兜底。 */
   private metadataDuration: number = 0;
+  private sourceFrameRate: string = '';
   private timer: number = -1;
   private preparing: Promise<void> | null = null;
   private preparedResolve: (() => void) | null = null;
@@ -92,12 +93,12 @@ export class IjkPlaybackPlayer implements PlaybackPlayer {
   }
 
   /**
-   * 播放/暂停时登记到 HighRefreshService：跟随系统时系统会在无触摸时把面板降回 60Hz，
-   * 播放期间由播放器自己撑住最高可用档；用户手动选了档位时以用户设置为准。
+   * 按实际选中视频流的源帧率申请播放高刷；不使用解码吞吐或倍速后的输出帧率。
+   * 用户手动选了档位时以用户设置为准。
    */
   private syncRefresh(): void {
     try {
-      HighRefreshService.getInstance().setPlaybackActive(this.state === 'playing', this.instanceNo);
+      HighRefreshService.getInstance().setPlaybackActive(this.state === 'playing', this.instanceNo, this.sourceFrameRate);
     } catch (error) {
       logWarn('[IJK] 申请播放高刷失败: ' + String(error));
     }
@@ -149,6 +150,7 @@ export class IjkPlaybackPlayer implements PlaybackPlayer {
     if (!this.source) throw new Error('IJK input creation failed');
     this.width = video.width || 0;
     this.height = video.height || 0;
+    this.sourceFrameRate = video.frameRate || video.frame_rate || '';
     // 4K fMP4 常见 mvhd 时长为 0，puradual 可能算不出 ic->duration。
     // 先把 playurl 的 timelength 存住，prepared 时若 native 报 0 就回退到这里。
     this.metadataDuration = dash.timelength || 0;

@@ -12,6 +12,7 @@ export struct HeaderGlassControl {
   @Prop actionEnabled: boolean = true;
   @Prop onGlassHeader: boolean = false;
   @Prop scrolling: boolean = false;
+  @Prop untinted: boolean = false;
   @State private held: boolean = false;
   @BuilderParam content: () => void;
   onActivate: () => void = () => {};
@@ -33,7 +34,7 @@ export struct HeaderGlassControl {
     NativeGlassSurface({
       surfaceWidth: this.controlWidth, surfaceHeight: this.controlHeight,
       radius: this.controlHeight / 2, kind: 'control', dark: this.dark,
-      supported: insideScope, attachPress: true,
+      supported: insideScope, useTint: this.untinted, tintColor: Color.Transparent, attachPress: true,
       insetX: insideScope ? 16 : 0, insetY: insideScope ? 16 : 0,
       onActivate: () => { if (this.actionEnabled) this.onActivate(); }
     }) { this.content() }
@@ -50,6 +51,7 @@ export struct HeaderGlassControl {
       Stack({ alignContent: Alignment.TopStart }) {
         NativeGlassSurface({ surfaceWidth: this.controlWidth, surfaceHeight: this.controlHeight,
           radius: this.controlHeight / 2, kind: 'control', dark: this.dark, supported: true, attachPress: true,
+          useTint: this.untinted, tintColor: Color.Transparent,
           onActivate: () => { if (this.actionEnabled) this.onActivate(); } }) {}
       }.width(this.controlWidth).height(this.controlHeight).opacity(this.useHeaderBackdrop() ? 0 : 1)
       if (this.useHeaderBackdrop()) {

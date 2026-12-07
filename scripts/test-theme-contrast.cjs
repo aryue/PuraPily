@@ -62,6 +62,22 @@ assert.equal(GlassMaterial.createWithStyle({ style: 0, inverted: true }).options
 // 底栏是唯一有 sys.color.font_primary 配套前景的控件，反色必须保留。
 assert.equal(GlassMaterial.invertedFor('capsule'), true);
 assert.equal(GlassMaterial.invertedFor('control'), false);
+// 局部关闭反色只改 colorInvert，玻璃厚度、染色、光效、阴影与交互保持原配方。
+for (const dark of [false, true]) {
+  const original = JSON.parse(JSON.stringify(GlassMaterial.create('capsule', dark).options));
+  const local = JSON.parse(JSON.stringify(GlassMaterial.create('capsule', dark, { inverted: false }).options));
+  assert.equal(original.colorInvert, true, 'other capsules retain their default inversion');
+  assert.equal(local.colorInvert, false, 'explicit false must override the capsule default');
+  delete original.colorInvert;
+  delete local.colorInvert;
+  assert.deepEqual(local, original, 'disabling inversion preserves all other material options');
+}
+const inputSource = fs.readFileSync(path.join(SRC, 'components/NativeGlassInput.ets'), 'utf8');
+const capsuleSource = fs.readFileSync(path.join(SRC, 'components/NativeGlassCapsule.ets'), 'utf8');
+assert.match(inputSource, /@Prop colorInvert: boolean = true/);
+assert.match(inputSource, /colorInvert: this\.colorInvert/);
+assert.match(capsuleSource, /@Prop colorInvert: boolean = true/);
+assert.match(capsuleSource, /inverted: this\.colorInvert/);
 assert.ok(!fs.readFileSync(path.join(SRC, 'utils/GlassMaterial.ets'), 'utf8').includes('INVERTED'),
   'GlassMaterial.ets 仍残留写死反色常量');
 

@@ -21,7 +21,8 @@ export struct PlayerTopBar {
   build() {
     Stack({ alignContent: Alignment.TopStart }) {
       Row({ space: 16 }) {
-        HeaderBackButton({ hdrUiRatio: this.hdrUiRatio, iconColor: '#FFFFFF', onBack: this.onBack })
+        HeaderBackButton({ hdrUiRatio: this.hdrUiRatio, iconColor: '#FFFFFF',
+          untinted: this.feed && !this.landscape, onBack: this.onBack })
         if (this.landscape || !this.feed) {
           Column() {
             HeaderGlassControl({ label: '回首页', controlId: 'video-header-home', onActivate: this.onHome }) {
@@ -34,7 +35,7 @@ export struct PlayerTopBar {
         if (!this.landscape && this.feed) {
           Column() {
             HeaderGlassControl({ label: '分享', controlId: 'reference-feed-top-share',
-              onActivate: this.onShare }) {
+              untinted: true, onActivate: this.onShare }) {
               Image($r('app.media.ref_share')).width(22).height(22).fillColor('#FFFFFF').hitTestBehavior(HitTestMode.None)
                 .foregroundFilter(playbackHdrUiFilter(this.hdrUiRatio))
             }
@@ -54,14 +55,15 @@ export struct PlayerTopBar {
         if (!this.landscape) {
           Column() {
             HeaderGlassControl({ label: '系统小窗', controlId: 'video-header-pip',
-              onActivate: this.onPiP }) {
+              untinted: this.feed && !this.landscape, onActivate: this.onPiP }) {
               Image($r('app.media.ref_pip')).width(22).height(22).hitTestBehavior(HitTestMode.None)
                 .foregroundFilter(playbackHdrUiFilter(this.hdrUiRatio))
             }
           }.width(40).height(40)
         }
         Column() {
-          HeaderGlassControl({ label: '更多', controlId: 'video-header-more', onActivate: this.onMore }) {
+          HeaderGlassControl({ label: '更多', controlId: 'video-header-more',
+            untinted: this.feed && !this.landscape, onActivate: this.onMore }) {
             Image($r('app.media.ref_more')).width(24).height(24).fillColor('#FFFFFF').hitTestBehavior(HitTestMode.None)
                 .foregroundFilter(playbackHdrUiFilter(this.hdrUiRatio))
           }

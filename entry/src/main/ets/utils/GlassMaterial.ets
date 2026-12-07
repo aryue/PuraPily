@@ -19,6 +19,7 @@ export interface GlassOverrides {
   tint?: ResourceColor;
   light?: ResourceColor;
   interactive?: boolean;
+  inverted?: boolean;
 }
 
 export interface GlassRecipe {
@@ -84,7 +85,7 @@ export class GlassMaterial {
       interactive: overrides?.interactive ?? GlassMaterial.interactiveFor(kind),
       shadow: GlassMaterial.shadowFor(kind),
       light: GlassMaterial.lightFor(kind, overrides?.light ?? Color.White),
-      inverted: GlassMaterial.invertedFor(kind)
+      inverted: overrides?.inverted ?? GlassMaterial.invertedFor(kind)
     };
     return GlassMaterial.createWithStyle(recipe);
   }

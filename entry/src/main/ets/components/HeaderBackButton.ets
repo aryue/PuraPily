@@ -7,6 +7,7 @@ import { playbackHdrUiFilter } from '../utils/PlaybackHdrUi';
 export struct HeaderBackButton {
   @Prop hdrUiRatio: number = 1;
   @Prop iconColor: ResourceColor | undefined = undefined;
+  @Prop untinted: boolean = false;
   onBack: () => void = () => {};
   @StorageLink('isDarkMode') dark: boolean = true;
   @State private supported: boolean = false;
@@ -27,7 +28,7 @@ export struct HeaderBackButton {
   private glassButton(insideScope: boolean) {
     NativeGlassSurface({
       surfaceWidth: 40, surfaceHeight: 40, radius: 20, kind: 'control', dark: this.dark,
-      supported: insideScope, attachPress: true,
+      supported: insideScope, useTint: this.untinted, tintColor: Color.Transparent, attachPress: true,
       insetX: insideScope ? 16 : 0, insetY: insideScope ? 16 : 0,
       onActivate: () => this.onBack()
     }) { this.arrow() }
