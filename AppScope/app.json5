@@ -2,8 +2,8 @@
   "app": {
     "bundleName": "com.pura.pili",
     "vendor": "example",
-    "versionCode": 2005008,
-    "versionName": "2.5.8",
+    "versionCode": 2006000,
+    "versionName": "2.6.0",
     "buildVersion": "1",
     "icon": "$media:layered_image",
     "label": "$string:app_name",
