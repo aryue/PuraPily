@@ -12,6 +12,10 @@ import { logWarn } from '../utils/Logger';
 
 let commentPictureDragOwner: CommentContentRenderer | undefined;
 
+export function isCommentImagePreviewVisible(): boolean {
+  return AppStorage.get<boolean>('commentImagePreviewVisible') === true;
+}
+
 export function isCommentPictureDragAutoScroll(source: ScrollSource): boolean {
   // ArkUI 的拖拽边缘滚动以轴输入上报。
   return commentPictureDragOwner !== undefined && source === ScrollSource.OTHER_USER_INPUT;
@@ -77,6 +81,7 @@ export struct CommentContentRenderer {
 
   /** 是否显示全屏图片预览（@State 局部状态，每个实例独立；@Watch 在变化时驱动图片入场/退场缩放） */
   @State @Watch('onShowPreviewChange') showPreview: boolean = false;
+  private ownsPreviewPlayback: boolean = false;
   /** 所有预览图片 URL 列表 */
   @State previewImageUrls: string[] = [];
   private previewOriginalUrls: string[] = [];
@@ -155,6 +160,8 @@ export struct CommentContentRenderer {
   /** showPreview 变化时驱动图片缩放（背景保持全屏静止，只图片一镜到底） */
   onShowPreviewChange(_propName: string): void {
     if (this.showPreview) {
+      this.ownsPreviewPlayback = true;
+      AppStorage.setOrCreate('commentImagePreviewVisible', true);
       // ⭐ 预览打开：隐藏状态栏（沉浸式全屏），关闭时恢复
       this.setSystemBarsVisible(false);
       // ⭐ @Reusable 复用可能残留上一条评论预览的缩放/平移状态：每次打开重置为未缩放
@@ -283,6 +290,13 @@ export struct CommentContentRenderer {
   aboutToDisappear(): void {
     this.mentionRequest++;
     this.endPictureDrag();
+    this.finishPreviewPlayback();
+  }
+
+  private finishPreviewPlayback(): void {
+    if (!this.ownsPreviewPlayback) return;
+    this.ownsPreviewPlayback = false;
+    AppStorage.setOrCreate('commentImagePreviewVisible', false);
   }
 
   private onPicturePreDrag(status: PreDragStatus): void {
@@ -314,6 +328,8 @@ export struct CommentContentRenderer {
     // 全屏图片预览（@StorageProp 持久化，旋转屏幕后自动恢复）
     // ⭐ 背景保持全屏静止（transition 仅 opacity 淡入淡出），图片缩放由 previewImgScale 单独驱动
     .bindContentCover($$this.showPreview, this.imagePreviewBuilder(), {
+      // 退场完成后才清除，覆盖浮层整个生命周期；系统返回也走这里。
+      onDisappear: () => { this.finishPreviewPlayback(); },
       transition: TransitionEffect.asymmetric(
         TransitionEffect.opacity(0)
           .animation({ expectedFrameRateRange: { min: 60, max: 120, expected: 120 }, curve: curves.interpolatingSpring(0, 1, 228, 22) }),

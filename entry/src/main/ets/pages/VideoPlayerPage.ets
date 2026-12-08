@@ -68,7 +68,7 @@ import { VideoInteractionResult } from '../api/VideoInteractionApi';
 // VideoPlayerPage.ets
 import { curves, SegmentButton, SegmentButtonOptions, componentUtils, display, KeyboardAvoidMode, LengthMetrics, AnimatorResult } from '@kit.ArkUI';
 import { logInfo, logWarn, logError, errMsg } from '../utils/Logger';
-import { isCommentPictureDragAutoScroll } from '../components/CommentContentRenderer';
+import { isCommentPictureDragAutoScroll, isCommentImagePreviewVisible } from '../components/CommentContentRenderer';
 import { VideoIntroCard, VideoIntroTag, getVideoPlayUrl, invalidatePlayUrlCache, PlayUrlResult, getVideoDetail, VideoDetail, CommentItem, VideoPageItem, modifyFollow, clearFollowedMidsCache, getUserInfo, UserInfo, getPgcPlayUrl, getPgcSeasonInfo, getPgcEpisodeInfo, PgcSeasonInfo, PgcEpisode, sendDanmakuVideo, SeasonEpisode, SeasonSection, UgcSeason } from '../api/BilibiliApi';
 import { SkipSegment } from '../model/SkipSegment';
 import { SkipCallbacks, SkipSegmentEngine } from '../services/SkipSegmentEngine';
@@ -6077,6 +6077,9 @@ export struct VideoPlayerPage {
    * 后台播放只允许真正切后台，页面跳转始终暂停，包括尚未准备完成的播放器。
    */
   onPageHide(): void {
+    // 评论大图仅覆盖本页；跳页、另一播放实例和切后台仍走原有隐藏逻辑。
+    if (isCommentImagePreviewVisible() && !this.appInBackground &&
+      this.currentTopPage() === 'pages/VideoPlayerPage' && this.isTopPlayerPageInstance()) return;
     this.saveDanmakuDisplaySettings();
     this.playbackWindow_.cancelBarsRefresh();
     this.referenceCancelFeedPlayerTouch();
@@ -6162,6 +6165,12 @@ export struct VideoPlayerPage {
         + ` topInstance=${this.topPlayerPageInstanceId()} self=${this.pageInstanceId_}，播放页已被覆盖，保持暂停`);
       this.pausePlaybackForCoveredPage();
       return;
+    }
+    // 大图可能已触发过 onPageHide，切后台时不会再次收到隐藏通知。
+    if (isCommentImagePreviewVisible()) {
+      this.playerPageVisible = false;
+      this.playbackWindow_.keepScreenOn(this.mw, false);
+      if (!this.bgp) this.pausePlaybackForCoveredPage();
     }
     if (!this.bgpPausedByPageHide_) return;
     this.bgpPausedByPageHide_ = false;

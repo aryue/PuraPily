@@ -9,12 +9,15 @@ function method(start, end) {
   return source.slice(a, b);
 }
 const context = { exports: {}, logInfo() {}, LiveViewHelper: { updatePlayState() {} },
+  StatusBarUtils: { restoreThemeStatusBarContent() {} },
+  previewVisible: false, isCommentImagePreviewVisible() { return context.previewVisible; },
   PlaybackAudioSession: { async activate() {} },
   PlayerService: { getInstance: () => ({ hasActivePlayer: false }) } };
 const helpers = method('    private pagePlaybackAllowed(', '    /**') +
+  method('    private pausePlaybackForCoveredPage(', '    // Native play()') +
   method('    private playbackIsTerminal(', '    /**') +
   method('    private async startPagePlayback(', '    /**');
-const hide = method('    onPageHide()', '    /**');
+const hide = method('    onPageHide()', '    /**') + method('    onAppBackgroundConfirmed()', '    /**');
 vm.runInNewContext(ts.transpileModule('export class Page {' + helpers + hide + '}', {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 }
 }).outputText, context);
@@ -30,10 +33,41 @@ function fixture() {
     playbackListPrefetch: { pause() {} }, releaseReferenceFeedPreview() {},
     danmakuSaves: 0, saveDanmakuDisplaySettings() { this.danmakuSaves++; }, referenceCancelFeedPlayerTouch() {},
     progressSaves: 0, saveWatchHistory() { this.progressSaves++; },
-    fullscreenDeviceOrientation: { stop() {} }, currentTopPage: () => '', markAutoPlay() {} });
+    fullscreenDeviceOrientation: { stop() {} }, currentTopPage: () => '', markAutoPlay() {},
+    isTopPlayerPageInstance: () => true, backgroundTopPage: () => 'pages/VideoPlayerPage', appBgTimestamp: 1,
+    getUIContext: () => ({ getHostContext() {} }) });
   return p;
 }
 async function main() {
+  context.previewVisible = true;
+  for (const bgp of [false, true]) {
+    const preview = fixture(); preview.bgp = bgp;
+    preview.currentTopPage = () => 'pages/VideoPlayerPage';
+    await preview.startPagePlayback(preview.playbackResources_.video); preview.play = true;
+    preview.onPageHide();
+    assert.equal(preview.playerPageVisible, true, 'comment preview retains page playback eligibility');
+    assert.equal(preview.playbackResources_.video.state, 'playing');
+    assert.equal(preview.playbackResources_.audio.state, 'playing');
+    preview.appInBackground = true; preview.onAppBackgroundConfirmed();
+    assert.equal(preview.playerPageVisible, false, 'background is handled even when preview already hid the page');
+    assert.equal(preview.playbackResources_.video.state, bgp ? 'playing' : 'paused');
+    assert.equal(preview.playbackResources_.audio.state, bgp ? 'playing' : 'paused');
+  }
+  const manualPause = fixture(); manualPause.currentTopPage = () => 'pages/VideoPlayerPage';
+  manualPause.userPaused_ = true; manualPause.playbackResources_.video.state = 'paused';
+  manualPause.onPageHide();
+  assert.equal(manualPause.playbackResources_.video.state, 'paused', 'preview preserves manual pause');
+  assert.equal(await manualPause.startPagePlayback(manualPause.playbackResources_.video), false);
+  for (const sameRoute of [false, true]) {
+    const covered = fixture(); covered.play = true;
+    covered.playbackResources_.video.state = covered.playbackResources_.audio.state = 'playing';
+    covered.currentTopPage = () => sameRoute ? 'pages/VideoPlayerPage' : 'pages/UpSpacePage';
+    covered.isTopPlayerPageInstance = () => !sameRoute;
+    covered.onPageHide();
+    assert.equal(covered.playbackResources_.video.state, 'paused', 'preview must not bypass navigation pause');
+    assert.equal(covered.playbackResources_.audio.state, 'paused');
+  }
+  context.previewVisible = false;
   for (const bgp of [false, true]) {
     const p = fixture(); p.bgp = bgp;
     p.onPageHide();
