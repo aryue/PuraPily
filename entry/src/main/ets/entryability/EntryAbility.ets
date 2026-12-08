@@ -44,6 +44,8 @@ export default class EntryAbility extends UIAbility {
   private pendingAudioLab: boolean = false;
   private pendingSurfaceLab: string = '';
   private pendingContinuation: ContinuationSnapshot | null = null;
+  private continuationRejected: boolean = false;
+  private windowLoadGeneration: number = 0;
   /** --ps cellularPrefetch 只覆盖本次启动，不写偏好文件；设置页里的开关才是持久值。 */
   private cellularPrefetchLaunchOverride: boolean | null = null;
   private continuationPage: string = '';
@@ -114,7 +116,8 @@ export default class EntryAbility extends UIAbility {
   // ==================== 生命周期 ====================
 
   onCreate(want: Want, launchParam: AbilityConstant.LaunchParam): void {
-    hilog.info(DOMAIN, TAG, '%{public}s', 'Ability onCreate');
+    hilog.info(DOMAIN, TAG, 'Ability onCreate reason=%{public}d continuationPayload=%{public}s',
+      launchParam.launchReason, String(want.parameters?.[CONTINUATION_KEY] !== undefined));
     // 联调日志开关：只有显式 `--ps verboseLog on` 才把 logInfo 放出来。
     if (want.parameters?.['verboseLog'] !== undefined) {
       setVerboseLog(String(want.parameters['verboseLog']) === 'on');
@@ -333,7 +336,8 @@ export default class EntryAbility extends UIAbility {
         });
       return;
     }
-    hilog.info(DOMAIN, TAG, '%{public}s', 'Ability onNewWant');
+    hilog.info(DOMAIN, TAG, 'Ability onNewWant reason=%{public}d continuationPayload=%{public}s',
+      launchParam.launchReason, String(want.parameters?.[CONTINUATION_KEY] !== undefined));
     if (launchParam.launchReason === AbilityConstant.LaunchReason.CONTINUATION) {
       this.receiveContinuation(want);
       return;
@@ -342,6 +346,8 @@ export default class EntryAbility extends UIAbility {
   }
 
   onContinue(wantParam: Record<string, Object>): AbilityConstant.OnContinueResult {
+    hilog.info(DOMAIN, TAG, 'Continuation requested, targetVersion=%{public}s',
+      typeof wantParam['version'] === 'number' ? String(wantParam['version']) : 'unknown');
     if (typeof wantParam['version'] === 'number' && wantParam['version'] < CONTINUATION_MIN_VERSION) {
       this.continuationToast('请先更新目标设备上的应用，再使用接续');
       return AbilityConstant.OnContinueResult.MISMATCH;
@@ -349,18 +355,22 @@ export default class EntryAbility extends UIAbility {
     try {
       const path = AppNavigation.currentPath();
       if (!AppContinuation.isPlaybackPage(path) || AppStorage.get<boolean>('floatingPiPActive')) {
+        hilog.warn(DOMAIN, TAG, 'Continuation rejected: page=%{public}s pip=%{public}s',
+          path, String(AppStorage.get<boolean>('floatingPiPActive') === true));
         this.continuationToast('仅支持在在线播放页使用接续');
         return AbilityConstant.OnContinueResult.REJECT;
       }
       const snapshot = AppContinuation.snapshot(path, AppNavigation.getParams() ?? EMPTY_ROUTE_PARAMS);
       if (!snapshot) {
+        hilog.warn(DOMAIN, TAG, 'Continuation rejected: no valid playback snapshot, page=%{public}s', path);
         this.continuationToast('当前内容暂不支持接续，请在在线播放页重试');
         return AbilityConstant.OnContinueResult.REJECT;
       }
       wantParam[CONTINUATION_KEY] = JSON.stringify(snapshot);
       wantParam[wantConstant.Params.SUPPORT_CONTINUE_PAGE_STACK_KEY] = false;
       wantParam[wantConstant.Params.SUPPORT_CONTINUE_SOURCE_EXIT_KEY] = true;
-      hilog.info(DOMAIN, TAG, 'Continuation prepared: %{public}s', snapshot.destination.page);
+      hilog.info(DOMAIN, TAG, 'Continuation prepared: %{public}s length=%{public}d',
+        snapshot.destination.page, (wantParam[CONTINUATION_KEY] as string).length);
       return AbilityConstant.OnContinueResult.AGREE;
     } catch (error) {
       hilog.error(DOMAIN, TAG, 'Continuation preparation failed: %{public}s', errMsg(error));
@@ -377,7 +387,15 @@ export default class EntryAbility extends UIAbility {
     this.linkGeneration++;
     this.pendingLinkWant = null;
     this.linkWindowReady = false;
-    this.pendingContinuation = AppContinuation.decode(want.parameters?.[CONTINUATION_KEY]);
+    const raw = want.parameters?.[CONTINUATION_KEY];
+    this.pendingContinuation = AppContinuation.decode(raw);
+    this.continuationRejected = this.pendingContinuation === null;
+    if (this.continuationRejected) {
+      hilog.warn(DOMAIN, TAG, 'Continuation payload missing or invalid, type=%{public}s length=%{public}d',
+        typeof raw, typeof raw === 'string' ? raw.length : 0);
+    } else {
+      hilog.info(DOMAIN, TAG, 'Continuation payload accepted: %{public}s', this.pendingContinuation!.destination.page);
+    }
     // Invalid/newer payloads land safely at the root, without loading arbitrary routes.
     const snapshot = this.pendingContinuation;
     AppStorage.setOrCreate('continuationMainTab', snapshot?.tab ?? 0);
@@ -391,6 +409,7 @@ export default class EntryAbility extends UIAbility {
   }
 
   onWindowStageRestore(windowStage: window.WindowStage): void {
+    hilog.info(DOMAIN, TAG, '%{public}s', 'Ability onWindowStageRestore');
     // Manual route reconstruction also handles hot continuation; always keep Index underneath.
     this.restoreContinuationWindow(windowStage);
   }
@@ -542,6 +561,7 @@ export default class EntryAbility extends UIAbility {
   onWindowStageCreate(windowStage: window.WindowStage): void {
     HighRefreshService.getInstance().setMainWindow(windowStage.getMainWindowSync());
     hilog.info(DOMAIN, TAG, '%{public}s', 'Ability onWindowStageCreate');
+    AppNavigation.prepareForWindowReload();
     // ★ 在 loadContent 之前设置全屏模式，避免首帧渲染时状态栏/胶囊闪烁
     // （首帧 statusBarHeight 由 onCreate 中持久化的默认值 40 兜底，不再依赖异步 getWindowAvoidArea）
     this.setupImmersiveWindow();
@@ -554,12 +574,15 @@ export default class EntryAbility extends UIAbility {
    * 这里绝不能把 loadContent 堵死：读偏好失败也要照常起首页。
    */
   private async loadContentWithScale(windowStage: window.WindowStage): Promise<void> {
+    const generation = ++this.windowLoadGeneration;
     try {
       await AppScaleService.applyFromPrefsAtStartup(this.context, windowStage);
     } catch (error) {
       hilog.error(DOMAIN, TAG, 'apply scale before loadContent failed: %{public}s', errMsg(error));
     }
+    if (generation !== this.windowLoadGeneration) return;
     windowStage.loadContent('pages/Index', (err, data) => {
+      if (generation !== this.windowLoadGeneration) return;
       if (err.code) {
         hilog.error(DOMAIN, TAG, 'Failed to load the content. Cause: %{public}s', redactPrivateLog(errMsg(err) ?? ''));
         return;
@@ -571,9 +594,14 @@ export default class EntryAbility extends UIAbility {
       const snapshot = this.pendingContinuation;
       this.pendingContinuation = null;
       if (snapshot && snapshot.destination.page !== 'pages/Index') {
+        hilog.info(DOMAIN, TAG, 'Continuation route requested: %{public}s', snapshot.destination.page);
         AppNavigation.pushUrl({ url: snapshot.destination.page, params: snapshot.destination.params }).catch((error: BusinessError) => {
           hilog.error(DOMAIN, TAG, 'Continuation navigation failed: %{public}s', errMsg(error));
         });
+      }
+      if (this.continuationRejected) {
+        this.continuationRejected = false;
+        this.continuationToast('接续数据缺失或版本不兼容，请重试');
       }
 
       this.linkWindowReady = true;

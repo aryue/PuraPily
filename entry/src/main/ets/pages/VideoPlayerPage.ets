@@ -5131,7 +5131,7 @@ export struct VideoPlayerPage {
       const params: Record<string, string | number | boolean> = {
         'bvid': this.vi.bvid, 'aid': this.aidFromParams_, 'cid': this.vi.cid || 0,
         'epId': this.epId_, 'seasonId': this.seasonId_, 'title': this.vi.title,
-        'initialProgress': this.playbackResources_.video ? Math.max(0, this.playbackResources_.video.currentTime / 1000) : Math.max(this.ct, this.initialProgress_),
+        'initialProgress': AppContinuation.playbackProgress(this.playbackResources_.video?.currentTime, this.initialProgress_, this.ct),
         'continuationPaused': this.userPaused_ || !this.play, 'continuationRate': this.rt
       };
       const destination: ContinuationPage = { page: 'pages/VideoPlayerPage', params: params };

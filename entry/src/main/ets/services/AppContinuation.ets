@@ -61,6 +61,13 @@ export class AppContinuation {
     } as ContinuationSnapshot));
   }
 
+  /** An allocated decoder can still report zero while its initial seek is pending. */
+  static playbackProgress(clockMs: number | undefined, pending: number, displayed: number): number {
+    if (Number.isFinite(pending) && pending > 0) return pending;
+    if (typeof clockMs === 'number' && Number.isFinite(clockMs) && clockMs >= 0) return clockMs / 1000;
+    return Number.isFinite(displayed) ? Math.max(0, displayed) : 0;
+  }
+
   /** Treat transferred data as untrusted; copy only known primitive fields. */
   static decode(raw: Object | undefined): ContinuationSnapshot | null {
     if (typeof raw !== 'string' || raw.length > 16384) return null;
@@ -81,15 +88,24 @@ export class AppContinuation {
       const params: Record<string, Object> = {};
       for (const key of keys) {
         const value = source[key];
-        if (typeof value === 'string' && value.length <= 512) params[key] = value;
-        if (typeof value === 'number' && Number.isFinite(value) && value >= 0) params[key] = value;
-        if (typeof value === 'boolean') params[key] = value;
+        if (value === undefined) continue;
+        if (key === 'bvid' || key === 'title') {
+          if (typeof value !== 'string' || value.length > 512) return null;
+          if (key === 'bvid' && value !== '' && !/^(BV[0-9A-Za-z]+|[0-9]+)$/.test(value)) return null;
+        } else if (key === 'continuationPaused') {
+          if (typeof value !== 'boolean') return null;
+        } else {
+          if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) return null;
+          if (key !== 'initialProgress' && key !== 'continuationRate' && !Number.isSafeInteger(value)) return null;
+        }
+        params[key] = value;
       }
       if (page === 'pages/VideoPlayerPage') {
         const bvid = params['bvid'];
         if (!(typeof bvid === 'string' && /^(BV[0-9A-Za-z]+|[0-9]+)$/.test(bvid)) &&
           !AppContinuation.positiveId(params['aid']) && !AppContinuation.positiveId(params['epId'])) return null;
         if (typeof params['initialProgress'] !== 'number') params['initialProgress'] = 0;
+        if (typeof params['continuationPaused'] !== 'boolean') params['continuationPaused'] = false;
         const rate = params['continuationRate'];
         if (typeof rate !== 'number' || ![0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 3].includes(rate)) {
           params['continuationRate'] = 1;

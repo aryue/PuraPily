@@ -9,7 +9,7 @@ const storage = new Map([['continuationMainTab', 2], ['homeChannelIndex', 0]]);
 function compile(code, requireFn = () => ({})) {
   const context = { exports: {}, require: requireFn, AppStorage: {
     get: key => storage.get(key), setOrCreate: (key, value) => storage.set(key, value)
-  }, PersistentStorage: { persistProp() {} }, LocalStorage: class {}, setTimeout, clearTimeout };
+  }, PersistentStorage: { persistProp() {} }, LocalStorage: class {}, setTimeout, clearTimeout, logInfo() {} };
   vm.runInNewContext(ts.transpileModule(code, { compilerOptions: {
     target: ts.ScriptTarget.ES2020, module: ts.ModuleKind.CommonJS
   } }).outputText, context);
@@ -46,6 +46,21 @@ for (const raw of [undefined, {}, 'null', '{bad', 'x'.repeat(16385), JSON.string
   JSON.stringify({ ...snapshot, destination: { page: video.page, params: {} } })]) {
   assert.equal(continuation.decode(raw), null);
 }
+for (const params of [
+  { bvid: true }, { title: true }, { cid: 1.5 }, { aid: '33' }, { epId: false },
+  { seasonId: -1 }, { initialProgress: '91.25' }, { continuationPaused: 'false' },
+  { continuationRate: true }
+]) {
+  assert.equal(continuation.fromPage({ ...video, params: { ...video.params, ...params } }), null,
+    `reject malformed continuation fields: ${JSON.stringify(params)}`);
+}
+assert.equal(continuation.fromPage({ page: video.page, params: { bvid: '170001' } })
+  .destination.params.continuationPaused, false, 'missing pause state still marks a continuation restore');
+assert.equal(continuation.playbackProgress(0, 91.25, 0), 91.25);
+assert.equal(continuation.playbackProgress(65432, 0, 60), 65.432);
+assert.equal(continuation.playbackProgress(0, 0, 60), 0, 'an actual zero clock remains zero');
+assert.equal(continuation.playbackProgress(undefined, 0, 60), 60);
+assert.equal(continuation.playbackProgress(NaN, 0, NaN), 0);
 const old = {}, current = {};
 continuation.register(old, video.page, () => video);
 continuation.register(current, video.page, () => ({ ...video, params: { ...video.params, initialProgress: 155 } }));
@@ -67,6 +82,7 @@ const AppNavigationMock = {
   currentPath: () => route.path.endsWith('/') ? route.path + route.name : route.path,
   getParams: () => routeParams,
   pushUrl: async options => calls.push(['push', options]),
+  prepareForWindowReload() {},
   subscribeTopChanged(listener) { navListeners.push(listener); },
   unsubscribeTopChanged(listener) {
     const index = navListeners.indexOf(listener);
@@ -79,12 +95,13 @@ const hosted = { hasActivePlayer: false, playerState: null, release: () => calls
 const constants = { OnContinueResult: { AGREE: 0, REJECT: 1, MISMATCH: 2 }, LaunchReason: { CONTINUATION: 3 },
   ContinueState: { ACTIVE: 0, INACTIVE: 1 } };
 const observer = { RouterPageState: { ON_PAGE_SHOW: 2, ON_PAGE_HIDE: 3 }, on() {}, off() {} };
-const ability = compile(read('entry/src/main/ets/entryability/EntryAbility.ets'), name => {
+function compileAbility(navigation = AppNavigationMock) {
+return compile(read('entry/src/main/ets/entryability/EntryAbility.ets'), name => {
   if (name === '@kit.AbilityKit') return { UIAbility: class {}, AbilityConstant: constants,
     wantConstant: { Params: { SUPPORT_CONTINUE_PAGE_STACK_KEY: 'stack', SUPPORT_CONTINUE_SOURCE_EXIT_KEY: 'exit' } } };
   if (name === '@kit.PerformanceAnalysisKit') return { hilog: { info() {}, warn() {}, error() {} } };
   if (name === '@kit.ArkUI') return { uiObserver: observer };
-  if (name.endsWith('/AppNavigation')) return { AppNavigation: AppNavigationMock,
+  if (name.endsWith('/AppNavigation')) return { AppNavigation: navigation,
     EMPTY_ROUTE_PARAMS: {}, AppRoutes: { INDEX: 'Index', VIDEO_PLAYER: 'VideoPlayerPage', LIVE_PLAYER: 'LivePlayerPage' } };
   if (name.endsWith('/ReferenceAppearance')) return { syncThemeConfiguration() {} };
   if (name.endsWith('/BackgroundPlaybackPreference')) return { restoreBackgroundPlayback() {} };
@@ -107,6 +124,8 @@ const ability = compile(read('entry/src/main/ets/entryability/EntryAbility.ets')
   if (name.endsWith('/Logger')) return { errMsg: String, setVerboseLog() {} };
   return {};
 }).default;
+}
+const ability = compileAbility();
 const a = new ability();
 a.context = { config: {}, windowStage: stage, setMissionContinueState: async state => calls.push(['mission', state]),
   restoreWindowStage: () => calls.push(['restore']) };
@@ -174,8 +193,79 @@ async function main() {
   await a.restoreContinuationWindow(stage);
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(calls.filter(c => c[0] === 'push').length, pushes);
+  await testWindowNavigation();
   if (process.argv.includes('--compiled')) await testCompiledPages();
   console.log('PASS: continuation payload, privacy filtering, current-content capture, version guard and lifecycle restore');
+}
+
+async function testWindowNavigation() {
+  // Use the production Navigation service: a push-only mock cannot detect a push
+  // into the target's old Index which is then discarded by loadContent.
+  const { AppNavigation: nav } = compile(read('entry/src/main/ets/services/AppNavigation.ets'), name => {
+    if (name.endsWith('/HomeCardMorph')) return { HomeCardMorph: { peekArmed: () => false } };
+    if (name.endsWith('/FloatingVideoTransition')) return { FloatingVideoTransition: { active: () => false } };
+    return { logWarn() {} };
+  });
+  const RestoreAbility = compileAbility(nav);
+  function stack() {
+    return { rows: [], size() { return this.rows.length; },
+      getAllPathName() { return this.rows.map(row => row.name); },
+      pushPathByName(name, params) { this.rows.push({ name, params }); } };
+  }
+  const tick = () => new Promise(resolve => setImmediate(resolve));
+  for (const hot of [false, true]) {
+    for (const callbackFirst of [false, true]) {
+      for (const destination of [video, { page: 'pages/LivePlayerPage', params: { roomId: 876, areaId: 1 } }]) {
+        const old = stack(), next = stack(), target = new RestoreAbility();
+        nav.bind(old);
+        nav.markIndexVisible(hot);
+        const callbacks = [];
+        const stage = { getMainWindowSync: () => win, loadContent: (_url, callback) => callbacks.push(callback) };
+        target.context = { ...a.context, windowStage: stage };
+        target.setupImmersiveWindow = async () => {};
+        target.applyOrientationLockFromPrefs = async () => {};
+        target.loadCardSettings = async () => {};
+        target.registerCalleeHandlers = () => {};
+        const want = { parameters: { [key]: JSON.stringify(continuation.fromPage(destination)) } };
+        if (hot) target.onNewWant(want, { launchReason: constants.LaunchReason.CONTINUATION });
+        else target.onCreate(want, { launchReason: constants.LaunchReason.CONTINUATION });
+        target.onWindowStageRestore(stage);
+        await tick();
+        assert.equal(callbacks.length, 1);
+        if (callbackFirst) callbacks[0]({ code: 0 }, {});
+        nav.bind(next);
+        nav.markIndexVisible(true);
+        if (!callbackFirst) callbacks[0]({ code: 0 }, {});
+        await tick();
+        assert.equal(old.rows.length, 0, 'restoration must never push into the old window');
+        assert.equal(next.rows.length, 1, `restore ${destination.page}: hot=${hot} callbackFirst=${callbackFirst}`);
+        assert.equal(next.rows[0].name, destination.page.replace('pages/', ''));
+        assert.equal(JSON.stringify(next.rows[0].params), JSON.stringify(continuation.fromPage(destination).destination.params));
+      }
+    }
+  }
+  const target = new RestoreAbility(), callbacks = [], next = stack();
+  const stage = { getMainWindowSync: () => win, loadContent: (_url, cb) => callbacks.push(cb) };
+  target.context = { ...a.context, windowStage: stage };
+  target.setupImmersiveWindow = async () => {};
+  target.applyOrientationLockFromPrefs = async () => {};
+  target.receiveContinuation({ parameters: { [key]: JSON.stringify(snapshot) } });
+  target.onWindowStageRestore(stage);
+  await tick();
+  const live = continuation.fromPage({ page: 'pages/LivePlayerPage', params: { roomId: 999 } });
+  target.receiveContinuation({ parameters: { [key]: JSON.stringify(live) } });
+  target.onWindowStageRestore(stage);
+  await tick();
+  nav.bind(next);
+  nav.markIndexVisible(true);
+  callbacks[0]({ code: 0 }, {});
+  assert.equal(next.rows.length, 0, 'a stale window callback cannot consume the latest continuation');
+  assert.equal(target.pendingContinuation.destination.params.roomId, 999);
+  callbacks[1]({ code: 0 }, {});
+  await tick();
+  assert.equal(next.rows.length, 1);
+  assert.equal(next.rows[0].params.roomId, 999);
+  console.log('PASS: production Navigation cold/hot continuation, both root/load callback orders, video and live destinations');
 }
 
 async function testCompiledPages() {
@@ -203,6 +293,11 @@ async function testCompiledPages() {
     if (name === 'VideoPlayerPage') {
       assert.equal(state.destination.params.initialProgress, 65.432);
       assert.equal(state.destination.params.continuationPaused, true);
+      page.initialProgress_ = 91.25;
+      page.playbackResources_.video.currentTime = 0;
+      assert.equal(continuation.snapshot('pages/' + name, {}).destination.params.initialProgress, 91.25,
+        'an allocated player with no clock must preserve the pending restore point');
+      page.initialProgress_ = 0;
       page.vi.cid = 99;
       page.playbackResources_.video.currentTime = 3000;
       assert.equal(continuation.snapshot('pages/' + name, {}).destination.params.cid, 99);
@@ -216,8 +311,9 @@ async function testCompiledPages() {
   }
   const compiled = read(base + 'VideoPlayerPage.ts').replace(/\r\n/g, '\n');
   const start = compiled.indexOf('const preparedProgress = PlaybackProgress.resume(this.initialProgress_, this.dur);');
-  const end = compiled.indexOf('else if (preparedProgress > 0', start);
+  const end = compiled.indexOf('else if (preparedProgress > 0 && this.dur > 0', start);
   assert.ok(start > 0 && end > start);
+  assert.ok(compiled.slice(start, end).includes('if (continuePaused)'), 'must execute the actual pause branch');
   const code = `import { media, PlaybackProgress } from 'mock'; export class Probe { async prepared() { const player = this.playbackResources_.video; ${compiled.slice(start, end)} } }`;
   const { Probe } = compile(code, () => ({ media: { SeekMode: { SEEK_CLOSEST: 2 } },
     PlaybackProgress: { resume: progress => progress } }));
@@ -236,9 +332,11 @@ async function testCompiledPages() {
   const guardStart = compiled.indexOf('    private applyServerResumePoint(');
   const guardEnd = compiled.indexOf('\n    private ', guardStart + 10);
   const guard = compile("export class Guard {" + compiled.slice(guardStart, guardEnd) + '}').Guard;
-  const instance = Object.assign(new guard(), { continuationRestore_: true, initialProgress_: 91.25 });
-  instance.applyServerResumePoint({ lastPlayTimeMs: 200000 });
-  assert.equal(instance.initialProgress_, 91.25);
+  for (const position of [0, 91.25]) {
+    const instance = Object.assign(new guard(), { continuationRestore_: true, initialProgress_: position });
+    instance.applyServerResumePoint({ lastPlayTimeMs: 200000 });
+    assert.equal(instance.initialProgress_, position);
+  }
   console.log('PASS: actual CompileArkTS page captures, switched video/live content, paused A/V seek and resume priority');
 }
 main().catch(error => { console.error(error); process.exitCode = 1; });

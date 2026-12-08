@@ -133,6 +133,22 @@ class AppNavigationService {
   private instantPopArmed: boolean = false;
   private beforeVideoPush_: BeforeVideoPush | null = null;
 
+  /** loadContent replaces Index asynchronously; never enqueue restoration on its old stack. */
+  prepareForWindowReload(): void {
+    this.finishPreviousPlayer();
+    this.finishPopHold();
+    this.finishPushHold();
+    this.stack = null;
+    this.indexVisible = false;
+    this.visibleHosts = [];
+    this.pendingRoutes = [];
+    this.beforeVideoPush_ = null;
+    this.instantPushArmed = false;
+    this.instantPopArmed = false;
+    this.livePushArmed = false;
+    this.syncDepth();
+  }
+
   bind(stack: NavPathStack): void {
     this.finishPreviousPlayer();
     this.stack = stack;
