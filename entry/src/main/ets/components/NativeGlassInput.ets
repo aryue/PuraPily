@@ -7,6 +7,7 @@ export struct NativeGlassInput {
   @Prop cornerRadius: number = -1;
   @Prop refractive: boolean = true;
   @Prop colorInvert: boolean = true;
+  @Prop applyShadow: boolean = true;
   @BuilderParam content: () => void;
   @State private inputWidth: number = 0;
 
@@ -20,7 +21,7 @@ export struct NativeGlassInput {
           .hitTestBehavior(HitTestMode.BLOCK_HIERARCHY)
       } else if (this.inputWidth > 0) {
         NativeGlassCapsule({ capsuleWidth: this.inputWidth, capsuleHeight: this.inputHeight,
-          cornerRadius: this.cornerRadius, colorInvert: this.colorInvert }) {
+          cornerRadius: this.cornerRadius, colorInvert: this.colorInvert, applyShadow: this.applyShadow }) {
           this.content()
         }
       }

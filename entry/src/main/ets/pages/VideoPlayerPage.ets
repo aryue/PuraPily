@@ -15966,8 +15966,8 @@ export struct VideoPlayerPage {
         }.width('100%').height(66).clip(true)
         Row() {
           Row() {
-            // 连刷浮层弹幕输入入口：与评论页输入胶囊同款 capsule 材质、全圆角。
-            NativeGlassInput({ inputHeight: 34 }) {
+            // 连刷浮层弹幕输入入口：全圆角 capsule 材质，关闭反色与阴影。
+            NativeGlassInput({ inputHeight: 34, colorInvert: false, applyShadow: false }) {
               Row({ space: 10 }) {
                 Image(this.isDanmakuEnabled ? $r('app.media.ref_danmaku_checked') : $r('app.media.ref_apk_danmaku_off'))
                   .width(23).height(23).id('feed-danmaku-toggle')

@@ -7,6 +7,7 @@ export struct NativeGlassCapsule {
   @Prop capsuleHeight: number = 46;
   @Prop cornerRadius: number = -1;
   @Prop colorInvert: boolean = true;
+  @Prop applyShadow: boolean = true;
   @Prop overlayContent: boolean = false;
   // Scrollable menus must keep their ancestor Scroll in the gesture chain.
   @Prop allowAncestorGestures: boolean = false;
@@ -36,7 +37,7 @@ export struct NativeGlassCapsule {
         .padding(0).backgroundColor(Color.Transparent)
         .position({ x: titleInset ? 16 : 0, y: titleInset ? 16 : 0 })
         .borderRadius(this.cornerRadius >= 0 ? this.cornerRadius : this.capsuleHeight / 2)
-        .systemMaterial(GlassMaterial.create('capsule', true, { inverted: this.colorInvert }))
+        .systemMaterial(GlassMaterial.create('capsule', true, { inverted: this.colorInvert, shadow: this.applyShadow }))
         .hitTestBehavior(this.allowAncestorGestures ? HitTestMode.Default : HitTestMode.BLOCK_HIERARCHY)
         .onTouch((_event: TouchEvent) => {})
         .onClick(() => this.onActivate?.())

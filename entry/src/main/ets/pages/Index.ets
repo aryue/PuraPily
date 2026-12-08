@@ -523,8 +523,9 @@ struct Index {
           .id('warm-host-surface')
           .width(2).height(2).opacity(0.01)
           .hitTestBehavior(HitTestMode.None)
-          // Leaving both prefetch feeds disposes their players, but the surface retains its last buffer.
-          .position({ x: this.activeTab === 0 && this.navStackDepth === 0 && this.channel !== 2 && this.channel !== 3 ? -4 : 0, y: 0 })
+          // 预热播放器释放后 Surface 仍保留末帧，低透明度也会参与 Surface 重叠判定。
+          // 2vp 宿主始终整体离屏，避免连刷满屏视频因与它重叠而回落到 GPU 合成。
+          .position({ x: -4, y: 0 })
       }
       // 全局常驻 Surface 宿主：播放页 pop 后（PiP 小窗 / 卡片返回）仍持有同一个
       // XComponent Surface，避免改绑造成的黑帧/快照遮罩。离屏摆放，不参与命中。

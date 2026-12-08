@@ -61,10 +61,12 @@ for (const [scrolling, held, expected] of [[false, false, false], [true, false, 
 const hostPosition = ast.text.match(/XComponent\.position\(\{ x: ([^,]+), y: 0 \}\)/)[1];
 const hostX = new Function(`return ${hostPosition}`);
 for (const channel of [0, 1, 2, 3, 4, 5]) {
-  const x = hostX.call({ channel, activeTab: 0, navStackDepth: 0 });
-  if (channel === 2 || channel === 3) assert.equal(x, 0);
-  else assert.ok(x + 2 <= 0, 'inactive 2vp prefetch surface lies outside the viewport');
-  assert.equal(hostX.call({ channel, activeTab: 1, navStackDepth: 0 }), 0);
-  assert.equal(hostX.call({ channel, activeTab: 0, navStackDepth: 1 }), 0);
+  for (const activeTab of [0, 1, 4]) {
+    for (const navStackDepth of [0, 1, 3]) {
+      const x = hostX.call({ channel, activeTab, navStackDepth });
+      assert.ok(x + 2 <= 0,
+        `2vp prefetch surface must not overlap visible video: channel=${channel}, tab=${activeTab}, depth=${navStackDepth}`);
+    }
+  }
 }
 console.log('PASS: header animation, shared backdrop during scroll, native glass on press, and prefetch surface placement.');

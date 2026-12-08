@@ -68,8 +68,8 @@ export struct FeedPreviewChrome {
           }.width('100%').height(20)
           Row() {
             Row() {
-              // 连刷预览浮层的弹幕输入入口：与评论页输入胶囊同款 capsule 材质、全圆角。
-              NativeGlassInput({ inputHeight: 34 }) {
+              // 连刷预览浮层的弹幕输入入口：全圆角 capsule 材质，关闭反色与阴影。
+              NativeGlassInput({ inputHeight: 34, colorInvert: false, applyShadow: false }) {
                 Row({ space: 10 }) {
                   Image($r('app.media.ref_danmaku_checked')).width(23).height(23)
                   Rect().width(0.5).height(13).fill('#888888')
