@@ -26,7 +26,7 @@ export struct DanmakuView {
       const x = windowX - this.getUIContext().px2vp(rect.windowOffset.x)
       const y = windowY - this.getUIContext().px2vp(rect.windowOffset.y)
       const basis = this.trackAreaHeight > 0 ? Math.min(this.canvasHeight, this.trackAreaHeight) : this.canvasHeight
-      const height = Math.min(this.surfaceH(), basis * this.surfaceArea)
+      const height = Math.min(this.surfaceH(), Math.max(this.surfaceMinHeight, basis * this.surfaceArea))
       if (x < 0 || x >= this.canvasWidth || y < 0 || y >= height) return -1
       return this.controller.hitTestTimestamp(x, y, this.duration / 1000)
     } catch (_) { return -1 }
@@ -104,10 +104,20 @@ export struct DanmakuView {
   // 显示区域同时限制真实 Canvas；逻辑视口仍保留 100% 基准，轨道只乘一次比例。
   // 仅设置变更时更新，面板拖动仍只调整轨道，避免逐帧重建 surface。
   @State private surfaceArea: number = 1
+  @State private surfaceMinHeight: number = 1
 
   private syncSurfaceArea(): void {
     const area = this.config.displayArea
     this.surfaceArea = Number.isFinite(area) ? Math.min(1, Math.max(0.1, area)) : 1
+    // TrackManager 至少分配一行：Canvas 必须容纳基线以下的文字，不能只取区域比例。
+    // 全屏取字号上界（不跟随面板拖动的可用高度），避免拖动跨宽高比时重建 surface。
+    const scale = this.config.fullScreenFontScale > 0 ? this.config.fullScreenFontScale : 1.2
+    const font = Math.max(8, Math.round(this.config.stdFontSize * (this.isFullscreen ? Math.max(1, scale) : 1)))
+    const lineHeight = this.config.lineHeight > 0 ? this.config.lineHeight : 1.2
+    const trackHeight = Math.max(1, Math.round(font * lineHeight))
+    const maxFont = this.config.varyFontSize ? Math.round(font * 1.1) : font
+    // 与 TrackManager 首行基线、Renderer 的 0.25em 下伸边界一致，另含描边/自发框。
+    this.surfaceMinHeight = Math.ceil(4 + trackHeight * 0.8 + maxFont * 0.25 + Math.max(4, this.config.borderWidth / 2))
   }
 
   /**
@@ -149,7 +159,7 @@ export struct DanmakuView {
   }
   private surfaceH(): number {
     const maximum = this.surfaceHeight > 0 ? this.surfaceHeight : this.canvasHeight
-    return Math.max(1, maximum * this.surfaceArea)
+    return Math.max(1, maximum * this.surfaceArea, this.surfaceMinHeight)
   }
   /** 组件盒子尺寸：有独立 surface 尺寸时按它，否则铺满父容器（旧行为） */
   private boxWidth(): Length {
@@ -319,6 +329,7 @@ export struct DanmakuView {
    * 复用 `onSettingVersionChange`（本来就是"按当前尺寸重算几何 + 重排屏上弹幕"）。
    */
   private onFullscreenChange(): void {
+    this.syncSurfaceArea()
     if (!this.controller || !this.canvasReady) {
       return
     }
@@ -328,6 +339,7 @@ export struct DanmakuView {
     if (w <= 0 || h <= 0) {
       return
     }
+    this.controller.setSurfaceSize(this.surfaceW(), this.surfaceH())
     this.controller.applyDisplaySettings(w, h, this.isFullscreen)
   }
 
