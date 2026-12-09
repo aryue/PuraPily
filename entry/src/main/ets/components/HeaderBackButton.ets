@@ -8,6 +8,8 @@ export struct HeaderBackButton {
   @Prop hdrUiRatio: number = 1;
   @Prop iconColor: ResourceColor | undefined = undefined;
   @Prop untinted: boolean = false;
+  /** false = 不画玻璃底板（连刷顶部控件关材质时），只保留箭头与点击热区。 */
+  @Prop material: boolean = true;
   onBack: () => void = () => {};
   @StorageLink('isDarkMode') dark: boolean = true;
   @State private supported: boolean = false;
@@ -41,9 +43,18 @@ export struct HeaderBackButton {
     }.width(72).height(72)
   }
 
+  @Builder
+  private plainButton() {
+    Stack({ alignContent: Alignment.Center }) {
+      this.arrow()
+    }.width(40).height(40).borderRadius(20).onClick(() => this.onBack())
+  }
+
   build() {
     Stack({ alignContent: Alignment.TopStart }) {
-      if (this.supported) {
+      if (!this.material) {
+        this.plainButton()
+      } else if (this.supported) {
         Navigation() { Column().height(0) }
           .width(72).height(72).position({ x: -16, y: -16 }).mode(NavigationMode.Stack)
           .title({ builder: this.nativeButton, height: 72 }, {

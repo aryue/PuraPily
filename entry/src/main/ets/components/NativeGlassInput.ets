@@ -8,12 +8,19 @@ export struct NativeGlassInput {
   @Prop refractive: boolean = true;
   @Prop colorInvert: boolean = true;
   @Prop applyShadow: boolean = true;
+  /** 关闭态：无模糊的极淡半透明底（连刷关材质时的弹幕输入胶囊用），不挂任何玻璃/模糊。 */
+  @Prop clearGlass: boolean = false;
   @BuilderParam content: () => void;
   @State private inputWidth: number = 0;
 
   build() {
     Row() {
-      if (!this.refractive) {
+      if (this.clearGlass) {
+        Row() { this.content() }
+          .width('100%').height(this.inputHeight)
+          .borderRadius(this.cornerRadius >= 0 ? this.cornerRadius : this.inputHeight / 2)
+          .backgroundColor('#1F000000')
+      } else if (!this.refractive) {
         Row() { this.content() }
           .width('100%').height(this.inputHeight)
           .borderRadius(this.cornerRadius >= 0 ? this.cornerRadius : this.inputHeight / 2)

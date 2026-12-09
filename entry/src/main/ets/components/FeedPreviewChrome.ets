@@ -1,5 +1,4 @@
 import { FeedAvatarImage } from './FeedAvatarImage';
-import { FollowGlassButton } from './FollowGlassButton';
 import { NativeGlassInput } from './NativeGlassInput';
 import { ReferencePlayerAction } from './PlayerEngagementControls';
 
@@ -26,6 +25,8 @@ export struct FeedPreviewChrome {
   @Prop fullscreenHintTop: number = 0;
   @Prop bottomInset: number = 0;
   @Prop top: number = 0;
+  /** 与连刷顶部控件共用材质开关：关闭时弹幕输入胶囊用透明玻璃。 */
+  @Prop clearDanmakuGlass: boolean = false;
   formatCount: (count: number) => string = (count: number): string => count.toString();
   formatDuration: (seconds: number) => string = (seconds: number): string => seconds.toString();
 
@@ -44,16 +45,23 @@ export struct FeedPreviewChrome {
       if (this.chrome) {
         Column({ space: 6 }) {
           Row({ space: 10 }) {
-            FeedAvatarImage({ videoId: this.chrome!.id, face: this.chrome!.face })
+            // 与连刷当前页同一口径：关注角标压在头像底部中央，不再单独占一行按钮。
+            Stack({ alignContent: Alignment.Bottom }) {
+              FeedAvatarImage({ videoId: this.chrome!.id, face: this.chrome!.face })
+              Stack({ alignContent: Alignment.Center }) {
+                Rect().width(7).height(1.6).borderRadius(1).fill('#FFFFFF')
+                Rect().width(1.6).height(7).borderRadius(1).fill('#FFFFFF')
+              }
+              .width(15).height(15).borderRadius(7.5).backgroundColor('#D34E7E')
+              .translate({ y: 7 })
+            }.width(34).height(34)
             Text(this.chrome!.name).fontSize(14).fontColor('#FFFFFF')
               .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
-            FollowGlassButton({ buttonWidth: 72, buttonHeight: 26, fontSize: 12,
-              accent: '#D34E7E', fill: '#D34E7E' })
           }.width('100%').padding({ top: 10, bottom: 10 })
           Row() {
             Text(this.chrome!.title).fontSize(14).fontColor('#FFFFFF').maxLines(2).layoutWeight(1)
             Stack() { Image($r('app.media.ref_chevron_up')).width(16).height(16).fillColor('#FFFFFF') }
-              .width(30).height(30).borderRadius(15).backgroundColor('#CC252525')
+              .width(30).height(30).borderRadius(15).backgroundColor('#1F252525')
           }.width('100%')
           Row() {
             Stack({ alignContent: Alignment.Center }) {
@@ -68,8 +76,9 @@ export struct FeedPreviewChrome {
           }.width('100%').height(20)
           Row() {
             Row() {
-              // 连刷预览浮层的弹幕输入入口：全圆角 capsule 材质，关闭反色与阴影。
-              NativeGlassInput({ inputHeight: 34, colorInvert: false, applyShadow: false }) {
+              // 连刷预览浮层的弹幕输入入口：跟随顶部控件材质开关，关闭时用透明玻璃。
+              NativeGlassInput({ inputHeight: 34, colorInvert: false, applyShadow: false,
+                clearGlass: this.clearDanmakuGlass }) {
                 Row({ space: 10 }) {
                   Image($r('app.media.ref_danmaku_checked')).width(23).height(23)
                   Rect().width(0.5).height(13).fill('#888888')
@@ -83,7 +92,7 @@ export struct FeedPreviewChrome {
               ReferencePlayerAction({ icon: $r('app.media.ref_coin'), label: this.formatCount(this.chrome!.coin), light: true })
               ReferencePlayerAction({ icon: $r('app.media.ref_favorite'), label: this.formatCount(this.chrome!.favorite), light: true })
               ReferencePlayerAction({ icon: $r('app.media.ref_comment_fill'), label: this.formatCount(this.chrome!.reply), light: true })
-            }.width(FEED_ACTION_ITEM_W * 4)
+            }.width(FEED_ACTION_ITEM_W * 4).opacity(0.8)
           }.width('100%').justifyContent(FlexAlign.SpaceBetween)
         }.width('100%').height(244 + this.bottomInset).justifyContent(FlexAlign.End)
           .padding({ left: 8, right: 8, bottom: this.bottomInset })

@@ -83,9 +83,9 @@ assert.equal((controlsSrc.match(/NativeGlassInput\(\{ inputHeight: (32|34) \}\)/
   'legacy control-layer danmaku entry removed; reference entry remains');
 assert.equal((playerSrc.match(/NativeGlassInput\(\{ inputHeight: 28, colorInvert: false \}\)/g) || []).length, 1,
   'portrait tab entry keeps native glass and disables unnecessary adaptive inversion');
-assert.equal((playerSrc.match(/NativeGlassInput\(\{ inputHeight: 34, colorInvert: false, applyShadow: false \}\)/g) || []).length, 1,
+assert.equal((playerSrc.match(/NativeGlassInput\(\{ inputHeight: 34, colorInvert: false, applyShadow: false[^}]*\}\)/g) || []).length, 1,
   'feed entry disables adaptive inversion and material shadow');
-assert.equal((source('components/FeedPreviewChrome').match(/NativeGlassInput\(\{ inputHeight: 34, colorInvert: false, applyShadow: false \}\)/g) || []).length, 1,
+assert.equal((source('components/FeedPreviewChrome').match(/NativeGlassInput\(\{ inputHeight: 34, colorInvert: false, applyShadow: false[^}]*\}\)/g) || []).length, 1,
   'the feed preview shares the inversion and shadow settings');
 assert.ok(playerSrc.includes(".fontColor($r('app.color.color_player_text_secondary'))"),
   'portrait tab entry uses the same secondary foreground');

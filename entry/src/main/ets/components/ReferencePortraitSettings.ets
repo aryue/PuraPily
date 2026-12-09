@@ -18,6 +18,7 @@ export struct ReferencePortraitSettings {
   @Link scaleMode: string
   @Link feedPortraitScaleMode: string
   @Link feedPortraitScaleScope: string
+  @Link feedTopControlMaterial: boolean
   @Link backgroundEnabled: boolean
   @Link mirror: boolean
   @Link subtitle: boolean
@@ -254,6 +255,9 @@ export struct ReferencePortraitSettings {
             this.Line($r('app.media.ref_ps_danmaku'), '弹幕设置', 'danmaku')
           }
           this.SwitchLine($r('app.media.ref_ps_mirror'), '镜像翻转', 'mirror', this.mirror)
+          if (this.feedMode) {
+            this.SwitchLine($r('app.media.ref_apk_ps_settings'), '控件光感材质', 'feedTopMaterial', this.feedTopControlMaterial)
+          }
           this.Line($r('app.media.ref_ps_dislike'), '我不想看', 'dislike')
           this.Line($r('app.media.ref_apk_ps_report'), '举报', 'report')
           this.Line($r('app.media.ref_ps_feedback'), '播放反馈', 'feedback')

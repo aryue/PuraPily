@@ -13,6 +13,8 @@ export struct HeaderGlassControl {
   @Prop onGlassHeader: boolean = false;
   @Prop scrolling: boolean = false;
   @Prop untinted: boolean = false;
+  /** false = 不画玻璃底板（连刷顶部控件关材质时），只保留图标与点击热区。 */
+  @Prop material: boolean = true;
   @State private held: boolean = false;
   @BuilderParam content: () => void;
   onActivate: () => void = () => {};
@@ -81,9 +83,19 @@ export struct HeaderGlassControl {
     }.width(this.controlWidth + 32).height(this.controlHeight + 32)
   }
 
+  @Builder
+  private plainButton() {
+    Stack({ alignContent: Alignment.Center }) {
+      this.content()
+    }.width(this.controlWidth).height(this.controlHeight).borderRadius(this.controlHeight / 2)
+      .onClick(() => { if (this.actionEnabled) this.onActivate(); })
+  }
+
   build() {
     Stack({ alignContent: Alignment.TopStart }) {
-      if (this.supported) {
+      if (!this.material) {
+        this.plainButton()
+      } else if (this.supported) {
         Navigation() { Column().height(0) }
           .width(this.controlWidth + 32).height(this.controlHeight + 32).position({ x: -16, y: -16 }).mode(NavigationMode.Stack)
           .title({ builder: this.nativeButton, height: this.controlHeight + 32 }, {

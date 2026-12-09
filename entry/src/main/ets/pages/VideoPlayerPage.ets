@@ -3666,6 +3666,8 @@ export struct VideoPlayerPage {
   @StorageProp('minimalMode') minimalMode: boolean = false
   @State referenceFeedPortraitScaleMode: string = 'fill'
   @State referenceFeedPortraitScaleScope: string = 'standard'
+  /** 连刷模式顶部控件材质：默认关闭（去掉玻璃底板，只留图标）；开启时保持原玻璃胶囊外观。 */
+  @State referenceFeedTopControlMaterial: boolean = false
   private referenceSleepTimer_: PlaybackSleepTimer = new PlaybackSleepTimer();
 
   // ⭐ 竖屏评论区上滑视频缩小状态
@@ -6779,6 +6781,8 @@ export struct VideoPlayerPage {
       this.referenceFeedPortraitScaleMode = feedScale === 'auto' ? 'auto' : 'fill';
       const feedScope = await pf.get('feedPortraitScaleScope', 'standard') as string;
       this.referenceFeedPortraitScaleScope = feedScope === 'all' ? 'all' : 'standard';
+      const feedTopMaterial = await pf.get('feedTopControlMaterial', false) as boolean;
+      this.referenceFeedTopControlMaterial = feedTopMaterial === true;
     } catch (e) { }
   }
 
@@ -6795,6 +6799,14 @@ export struct VideoPlayerPage {
       const pf = await preferences.getPreferences(this.getUIContext().getHostContext() as common.Context, 'VPS');
       await pf.put('feedPortraitScaleMode', this.referenceFeedPortraitScaleMode);
       await pf.put('feedPortraitScaleScope', this.referenceFeedPortraitScaleScope);
+      await pf.flush();
+    } catch (e) { }
+  }
+
+  private async saveFeedTopControlMaterial(): Promise<void> {
+    try {
+      const pf = await preferences.getPreferences(this.getUIContext().getHostContext() as common.Context, 'VPS');
+      await pf.put('feedTopControlMaterial', this.referenceFeedTopControlMaterial);
       await pf.flush();
     } catch (e) { }
   }
@@ -14958,6 +14970,7 @@ export struct VideoPlayerPage {
           chrome: this.feedNextChrome(), showFullscreenHint: this.referencePreviewAspectRatio >= 1,
           fullscreenHintTop: this.referenceFullscreenButtonTop(this.referencePreviewAspectRatio),
           bottomInset: this.referenceChromeInset(), top: this.feedChromeTop(true),
+          clearDanmakuGlass: !this.referenceFeedTopControlMaterial,
           formatCount: this.fmtN, formatDuration: (seconds: number): string => this.formatDuration(seconds)
         })
       }
@@ -15867,6 +15880,7 @@ export struct VideoPlayerPage {
         hdrUiRatio: this.hdrUiRatio(),
         feedPortraitScaleMode: $referenceFeedPortraitScaleMode,
         feedPortraitScaleScope: $referenceFeedPortraitScaleScope,
+        feedTopControlMaterial: $referenceFeedTopControlMaterial,
         mirror: $referenceMirrorVideo, subtitle: $referenceSubtitleEnabled,
         subtitleTracks: this.referenceSubtitleOptions, subtitleIndex: this.referenceSelectedSubtitleIndex,
         subtitleLarge: this.referenceSubtitleLarge, subtitleLoading: this.referenceSubtitleMenuLoading,
@@ -15887,6 +15901,7 @@ export struct VideoPlayerPage {
           if (key === 'background' && this.bgp !== enabled) this.toggleBackgroundPlayback();
           else if (key === 'mirror') this.referenceMirrorVideo = enabled;
           else if (key === 'stopAtEnd') this.referenceStopAtEnd = enabled;
+          else if (key === 'feedTopMaterial') { this.referenceFeedTopControlMaterial = enabled; this.saveFeedTopControlMaterial(); }
         }
       }).width(this.isLs || this.fs ? this.cw * 0.43 : this.cw).height(this.portraitSettingsHeight())
         .position({ x: this.isLs || this.fs ? this.cw * 0.57 : 0, y: this.ch - this.portraitSettingsHeight() })
@@ -15901,6 +15916,7 @@ export struct VideoPlayerPage {
   ReferenceTopBar() {
     PlayerTopBar({
       hdrUiRatio: this.hdrUiRatio(), landscape: this.isLs, feed: this.referenceFeed,
+      topMaterial: this.referenceFeedTopControlMaterial,
       barWidth: this.isLs ? this.ovRectW() : this.cw, x: this.isLs ? this.ovRectX() : 0,
       top: this.referenceSafeTop(),
       shown: (!this.isLs && this.referenceFeed ? !this.referenceInfoHidden : this.cv) && !this.mp,
@@ -15948,7 +15964,7 @@ export struct VideoPlayerPage {
         Row() {
           Text(this.vi.title).fontSize(14).fontColor('#FFFFFF').maxLines(2).layoutWeight(1)
           Stack() { Image($r('app.media.ref_chevron_up')).width(16).height(16).fillColor('#FFFFFF') }
-            .width(30).height(30).borderRadius(15).backgroundColor('#CC252525')
+            .width(30).height(30).borderRadius(15).backgroundColor('#1F252525')
         }.width('100%').onClick(() => this.referenceSetFeed(false))
         }
         // 原生 Slider 的扩展脏区会碰到下方胶囊的模糊取景区，进度更新因此反复使其缓存失效。
@@ -15975,8 +15991,10 @@ export struct VideoPlayerPage {
         }.width('100%').height(66).clip(true)
         Row() {
           Row() {
-            // 连刷浮层弹幕输入入口：全圆角 capsule 材质，关闭反色与阴影。
-            NativeGlassInput({ inputHeight: 34, colorInvert: false, applyShadow: false }) {
+            // 连刷浮层弹幕输入入口：与顶部控件共用同一个材质开关。开启时保持原 capsule 玻璃，
+            // 关闭时用 ULTRA_THIN 全透明玻璃（不至于让「发弹幕」悬空、又尽量透明）。
+            NativeGlassInput({ inputHeight: 34, colorInvert: false, applyShadow: false,
+              clearGlass: !this.referenceFeedTopControlMaterial }) {
               Row({ space: 10 }) {
                 Image(this.isDanmakuEnabled ? $r('app.media.ref_danmaku_checked') : $r('app.media.ref_apk_danmaku_off'))
                   .width(23).height(23).id('feed-danmaku-toggle')
@@ -15999,7 +16017,7 @@ export struct VideoPlayerPage {
             ReferencePlayerAction({ icon: $r('app.media.ref_comment_fill'), label: this.fmtN(this.vd?.stat.reply || 0), selected: false, light: this.referenceFeed, onAction: () => {
               this.referenceSetFeedComments(true);
             } })
-          }.width(FEED_ACTION_ITEM_W * 4)
+          }.width(FEED_ACTION_ITEM_W * 4).opacity(0.8)
         }.width('100%').justifyContent(FlexAlign.SpaceBetween)
       }.width('100%').height(244 + this.referenceChromeInset()).justifyContent(FlexAlign.End)
         .padding({ left: 8, right: 8, bottom: this.referenceChromeInset() })
