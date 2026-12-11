@@ -4,6 +4,7 @@ export class RecommendItem {
   id: string = '';           // bvid
   title: string = '';
   coverUrl: string = '';
+  ffCoverUrl: string = '';    // 竖屏原图；仅瀑布流展示使用，保留原封面供其它入口使用
   playCount: number = 0;
   danmakuCount: number = 0;
   likeCount: number = 0;     // 新增：点赞数
@@ -46,6 +47,8 @@ export class RecommendItem {
     item.title = (obj['title'] as string) || '';
     const pic = obj['pic'] as string;
     item.coverUrl = pic ? (pic.startsWith('http') ? pic : `https:${pic}`) : '';
+    const ffCover = (obj['ff_cover'] as string) || '';
+    item.ffCoverUrl = ffCover ? (ffCover.startsWith('http') ? ffCover : `https:${ffCover}`) : '';
     
     const stat = obj['stat'] as Record<string, number>;
     if (stat) {
@@ -77,12 +80,7 @@ export class RecommendItem {
     if (typeof obj['can_play'] === 'number') {
       item.canPlay = obj['can_play'] as number;
     }
-    const dimension = obj['dimension'] as Record<string, number>;
-    if (dimension) {
-      const rotated = Math.abs(dimension['rotate'] || 0) % 180 === 90;
-      item.videoWidth = (rotated ? dimension['height'] : dimension['width']) || 0;
-      item.videoHeight = (rotated ? dimension['width'] : dimension['height']) || 0;
-    }
+    RecommendItem.readVideoDimension(item, obj);
     
     // 获取 CID
     const pages = obj['pages'] as Array<Record<string, Object>>;
@@ -119,13 +117,8 @@ export class RecommendItem {
       item.cid = (playerArgs['cid'] as number) || 0;
       item.duration = (playerArgs['duration'] as number) || 0;
       item.durationKnown = typeof playerArgs['duration'] === 'number';
-      const dimension = playerArgs['dimension'] as Record<string, number>;
-      if (dimension) {
-        const rotated = Math.abs(dimension['rotate'] || 0) % 180 === 90;
-        item.videoWidth = (rotated ? dimension['height'] : dimension['width']) || 0;
-        item.videoHeight = (rotated ? dimension['width'] : dimension['height']) || 0;
-      }
     }
+    RecommendItem.readVideoDimension(item, obj);
     // ⭐ 番剧卡片（card_goto=bangumi）：param 是分集 ep_id（实测柯南分集 5751661：
     //   season_id/media_id 接口均 -404，ep_id 接口命中）。此前把 ep_id 当 aid 传入
     //   播放页，被 initFromAid 解析成撞号的 UGC 视频
@@ -160,6 +153,8 @@ export class RecommendItem {
     // 封面（App API 用 cover 而不是 pic）
     const cover = (obj['cover'] as string) || '';
     item.coverUrl = cover ? (cover.startsWith('http') ? cover : `https:${cover}`) : '';
+    const ffCover = (obj['ff_cover'] as string) || '';
+    item.ffCoverUrl = ffCover ? (ffCover.startsWith('http') ? ffCover : `https:${ffCover}`) : '';
     
     // args 中的 UP 主信息
     const args = obj['args'] as Record<string, Object>;
@@ -198,6 +193,27 @@ export class RecommendItem {
     item.pubdate = (obj['pubdate'] as number) || 0;
     
     return item;
+  }
+
+  private static readVideoDimension(item: RecommendItem, obj: Record<string, Object>): void {
+    const playerArgs = obj['player_args'] as Record<string, Object>;
+    const dimension = (obj['dimension'] || playerArgs?.['dimension']) as Record<string, number>;
+    if (dimension && dimension['width'] > 0 && dimension['height'] > 0) {
+      const rotated = Math.abs(dimension['rotate'] || 0) % 180 === 90;
+      item.videoWidth = rotated ? dimension['height'] : dimension['width'];
+      item.videoHeight = rotated ? dimension['width'] : dimension['height'];
+      return;
+    }
+    // 首页 App feed 也会只在跳转 URI 上携带播放器尺寸。
+    const uri = (obj['uri'] as string) || '';
+    const width = Number(uri.match(/[?&]player_width=(\d+)/)?.[1] || 0);
+    const height = Number(uri.match(/[?&]player_height=(\d+)/)?.[1] || 0);
+    const rotate = Number(uri.match(/[?&]player_rotate=(-?\d+)/)?.[1] || 0);
+    if (width > 0 && height > 0) {
+      const rotated = Math.abs(rotate) % 180 === 90;
+      item.videoWidth = rotated ? height : width;
+      item.videoHeight = rotated ? width : height;
+    }
   }
 
   /**

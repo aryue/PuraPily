@@ -344,6 +344,8 @@ export struct VideoPlayerPage {
   private referencePortraitMotionToken: number = 0
   /** 上一次实际下发给窗口的系统栏状态（status|navigation），相同则不再调用窗口 API。 */
   @State @Watch('onPlaybackViewportChanged') referenceFeed: boolean = false
+  // 直接以连刷打开的页面没有上一层详情布局，返回应退出当前路由。
+  private referenceFeedDirectEntry: boolean = false
   @State referenceFeedProgress: number = 0
   @State private referenceTabProgress: number = 0
   @State private referencePanelHeaderRevision: number = 0
@@ -3153,8 +3155,8 @@ export struct VideoPlayerPage {
     //    第二个播放页继承：它没有卡片起点，却会朝上一个播放页记下的卡片位置收缩。
     if (!this.coverMorphOwned) return false;
     if (!(this.coverMorphFrom.width > 8) || !(this.coverMorphFrom.height > 8)) return false;
-    // 全屏/连刷不接管；横屏同方向可以复用首页卡片矩形完成收缩。
-    if (this.fs || this.referenceFeed) return false;
+    // 直进连刷与普通详情共用首页卡片落点；详情手势进入的连刷仍先退回详情。
+    if (this.fs || (this.referenceFeed && !this.referenceFeedDirectEntry)) return false;
     if (this.coverMorphReturning) return true;
     const rotatedReturn = this.morphWindowRotated || !this.coverMorphOrientationStable();
     if (this.morphAspectWaitTimer >= 0) {
@@ -5385,7 +5387,8 @@ export struct VideoPlayerPage {
       this.play = !this.continuationPaused_;
       this.userPaused_ = this.continuationPaused_;
     }
-    this.referenceFeed = p?.['feedMode'] === true || AppStorage.get<boolean>('forceFeedMode') === true;
+    this.referenceFeedDirectEntry = p?.['feedMode'] === true;
+    this.referenceFeed = this.referenceFeedDirectEntry || AppStorage.get<boolean>('forceFeedMode') === true;
     this.referenceFeedProgress = this.referenceFeed ? 1 : 0;
     // 直接显示播放器，取流和首帧准备期间不叠加封面。
     if (this.referenceLayout) {
@@ -5535,6 +5538,8 @@ export struct VideoPlayerPage {
         logInfo(`[VideoPlayer] 从历史记录恢复播放进度: ${this.initialProgress_}秒`);
       }
     }
+
+    if (this.referenceFeed) this.prepareReferenceFeedEntry();
 
     // Opening a full player replaces the existing native PiP session before taking its decoder.
     if (!this.floatingRestoring && AppStorage.get<boolean>('floatingPiPActive')) {
@@ -6737,7 +6742,10 @@ export struct VideoPlayerPage {
     if (this.commentThread) { this.closeCommentThread(); return true; }
     if (this.pgcDetailsOpen && !this.fs) { this.pgcDetailsOpen = false; return true; }
     if (this.referenceFeedComments) { this.referenceSetFeedComments(false); return true; }
-    if (this.referenceFeed && !this.fs) { this.referenceSetFeed(false); return true; }
+    if (this.referenceFeed && !this.fs && !this.referenceFeedDirectEntry) {
+      this.referenceSetFeed(false);
+      return true;
+    }
     // ⭐ 关灯模式下，返回（含侧滑返回）改为开灯，不退出页面
     if (this.isLightsOff) {
       this.turnLightsOn();
@@ -13887,43 +13895,7 @@ export struct VideoPlayerPage {
     this.referenceModeAnimating = true;
     // 两种状态共用常驻视频和详情面板，以同一进度连续移动，不在切换瞬间卸载。
     this.referenceFeed = true;
-      if (value) {
-        this.referenceFeedTouchDirection = 1;
-        this.referencePreviewVisible = false;
-        // ⭐ 备用 XComponent（reference_feed_video_xc）的挂载条件是
-        //   `referenceSpareSurfaceMounted || referenceSecondSurfaceActive || !referenceLayout`。
-        //   这个标记只在「第一帧渲染」回调里置位，而进连刷时它经常还是 false →
-        //   备用 surface 不挂载 → onReferencePreviewXc 从不触发 → referencePreviewSurfaceId 永远为空 →
-        //   邻片静帧从头到尾预热不了（实测 retry 日志：surface=EMPTY），切过去只能拿封面。
-        //   进连刷就意味着接下来要切页，必须提前把备胎 surface 挂上。
-        this.referenceSpareSurfaceMounted = true;
-        this.referenceFeedPreview = this.referenceFeedNeighbor(1);
-        // ⭐ 进连刷就把邻片详情拉起来：不能等预览 Surface 就绪（它可能一直不创建）。
-        //   否则第一次上滑时信息层还没「下一条是谁」，只能等松手提交后才刷新。
-        if (this.referenceFeedPreview) this.requestReferenceFeedPreview(this.referenceFeedPreview);
-        // ⭐ 预览 Surface 在进连刷那一刻经常还没就绪，requestReferenceFeedPreview 会直接返回，
-        //   而首帧回调早已发生在详情页阶段 —— 之后没有任何东西再触发，静帧就一直不预热，
-        //   切过去只能拿封面（实测日志：preview target 打了，11 秒内 still 一条都没有）。
-        //   重试三次，每次都把被挡的原因打出来，方便定位到底卡在 surface 还是别的分支。
-        const retryDelays: number[] = [700, 1600, 3200];
-        retryDelays.forEach((delayMs: number, index: number) => {
-          setTimeout(() => {
-            if (!this.referenceAlive || !this.referenceFeed) return;
-            const target = this.referenceFeedPreview;
-            if (!target) return;
-            if (this.referenceStillFrames.has(target.id) || this.referenceWarmSession?.id === target.id) return;
-            logInfo(`[ReferenceFeed] preview warm retry#${index + 1} ${target.id} surface=${this.referencePreviewSurfaceId ? 'ok' : 'EMPTY'} slotPending=${this.referenceFeedSlotPending} waitingFrame=${this.waitingForFirstFrame} preparing=${this.referencePreviewPreparing}`);
-            this.requestReferenceFeedPreview(target);
-          }, delayMs);
-        });
-        if (!this.referenceFeedPreview) {
-          this.ensureReferenceRecommendQueue().then(() => {
-            if (!this.referenceAlive || !this.referenceFeed) return;
-            this.referenceFeedPreview = this.referenceFeedNeighbor(1);
-            if (this.referenceFeedPreview) this.requestReferenceFeedPreview(this.referenceFeedPreview);
-          });
-        }
-      }
+    if (value) this.prepareReferenceFeedEntry();
     // ⭐ 用渲染侧 animateTo 而不是 Animator 逐帧回调（与 animateVidShrink 同一结论）：
     //    播放区几何、面板位置都挂在 referenceFeedProgress 上，@State 在 animateTo 中
     //    逐帧插值，节奏由 vsync 决定，不再有 JS 定时器抖出的 judder。
@@ -13961,6 +13933,45 @@ export struct VideoPlayerPage {
     }
     this.manageSB(true);
     logInfo(`[ReferenceFeed] active=${value} canvas=${this.cw}x${this.ch} video=${this.referenceMediaWidth()}x${this.referenceMediaHeight()} top=${this.referenceMediaTop()}`);
+  }
+
+  /** 两种连刷入口共用备用 Surface、邻片详情与首帧预热。 */
+  private prepareReferenceFeedEntry(): void {
+    this.referenceFeedTouchDirection = 1;
+    this.referencePreviewVisible = false;
+    // ⭐ 备用 XComponent（reference_feed_video_xc）的挂载条件是
+    //   `referenceSpareSurfaceMounted || referenceSecondSurfaceActive || !referenceLayout`。
+    //   这个标记只在「第一帧渲染」回调里置位，而进连刷时它经常还是 false →
+    //   备用 surface 不挂载 → onReferencePreviewXc 从不触发 → referencePreviewSurfaceId 永远为空 →
+    //   邻片静帧从头到尾预热不了（实测 retry 日志：surface=EMPTY），切过去只能拿封面。
+    //   进连刷就意味着接下来要切页，必须提前把备胎 surface 挂上。
+    this.referenceSpareSurfaceMounted = true;
+    this.referenceFeedPreview = this.referenceFeedNeighbor(1);
+    // ⭐ 进连刷就把邻片详情拉起来：不能等预览 Surface 就绪（它可能一直不创建）。
+    //   否则第一次上滑时信息层还没「下一条是谁」，只能等松手提交后才刷新。
+    if (this.referenceFeedPreview) this.requestReferenceFeedPreview(this.referenceFeedPreview);
+    // ⭐ 预览 Surface 在进连刷那一刻经常还没就绪，requestReferenceFeedPreview 会直接返回，
+    //   而首帧回调早已发生在详情页阶段 —— 之后没有任何东西再触发，静帧就一直不预热，
+    //   切过去只能拿封面（实测日志：preview target 打了，11 秒内 still 一条都没有）。
+    //   重试三次，每次都把被挡的原因打出来，方便定位到底卡在 surface 还是别的分支。
+    const retryDelays: number[] = [700, 1600, 3200];
+    retryDelays.forEach((delayMs: number, index: number) => {
+      setTimeout(() => {
+        if (!this.referenceAlive || !this.referenceFeed) return;
+        const target = this.referenceFeedPreview;
+        if (!target) return;
+        if (this.referenceStillFrames.has(target.id) || this.referenceWarmSession?.id === target.id) return;
+        logInfo(`[ReferenceFeed] preview warm retry#${index + 1} ${target.id} surface=${this.referencePreviewSurfaceId ? 'ok' : 'EMPTY'} slotPending=${this.referenceFeedSlotPending} waitingFrame=${this.waitingForFirstFrame} preparing=${this.referencePreviewPreparing}`);
+        this.requestReferenceFeedPreview(target);
+      }, delayMs);
+    });
+    if (!this.referenceFeedPreview) {
+      this.ensureReferenceRecommendQueue().then(() => {
+        if (!this.referenceAlive || !this.referenceFeed) return;
+        this.referenceFeedPreview = this.referenceFeedNeighbor(1);
+        if (this.referenceFeedPreview) this.requestReferenceFeedPreview(this.referenceFeedPreview);
+      });
+    }
   }
 
   private referenceStopFeedMotion(): void {
@@ -15923,7 +15934,7 @@ export struct VideoPlayerPage {
       onBack: () => {
         if (this.commentThread) this.closeCommentThread();
         else if (!this.isLs && this.referenceFeedComments) this.referenceSetFeedComments(false);
-        else if (!this.isLs && this.referenceFeed) this.referenceSetFeed(false);
+        else if (!this.isLs && this.referenceFeed && !this.referenceFeedDirectEntry) this.referenceSetFeed(false);
         else this.goBack();
       },
       onHome: () => { this.goHome(); },

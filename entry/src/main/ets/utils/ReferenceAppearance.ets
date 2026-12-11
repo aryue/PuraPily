@@ -9,6 +9,8 @@ import { logWarn } from './Logger';
 export async function initializeReferenceAppearance(context: common.UIAbilityContext): Promise<void> {
   const pref = await preferences.getPreferences(context, 'my_app_settings');
   AppStorage.setOrCreate('minimalMode', await pref.get('minimalMode', false) as boolean);
+  AppStorage.setOrCreate('recommendLayout', await pref.get('recommendLayout', 'grid') === 'waterfall' ? 'waterfall' : 'grid');
+  AppStorage.setOrCreate('waterfallPortraitFeed', await pref.get('waterfallPortraitFeed', false) === true);
   AppStorage.setOrCreate('videoCardEdgeLight', await pref.get('videoCardEdgeLight', false) as boolean);
   AppStorage.setOrCreate('videoCardGlassTint', await pref.get('videoCardGlassTint', true) as boolean);
   AppStorage.setOrCreate('videoCardGlassInvert', await pref.get('videoCardGlassInvert', false) as boolean);

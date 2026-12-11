@@ -479,6 +479,8 @@ export default class EntryAbility extends UIAbility {
       // 首屏和窗口显隐都使用启动时恢复的值。前后台切换只应用当前值。
       AppStorage.setOrCreate('hideNavigationIndicator', pref.getSync('hideNavigationIndicator', false) === true);
       AppStorage.setOrCreate('recommendApiSource', pref.getSync('recommendApiSource', 'App') === 'Web' ? 'Web' : 'App');
+      AppStorage.setOrCreate('recommendLayout', pref.getSync('recommendLayout', 'grid') === 'waterfall' ? 'waterfall' : 'grid');
+      AppStorage.setOrCreate('waterfallPortraitFeed', pref.getSync('waterfallPortraitFeed', false) === true);
       AppStorage.setOrCreate('danmakuApiSource', pref.getSync('danmakuApiSource', 'grpc') === 'xml' ? 'xml' : 'grpc');
       // 画质两档偏好的读取与「当前链路 → 生效档」解析已由 QualityPreferenceService 在 onCreate 里
       // 同步完成（必须早于首屏列表预取）；这里不再碰 defaultVideoQn，避免按旧档覆盖。

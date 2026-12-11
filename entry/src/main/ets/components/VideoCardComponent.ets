@@ -7,12 +7,15 @@ import { VideoCardMoreButton } from './VideoCardMoreButton';
 import { resizeImageUrl } from '../utils/ImageUrl';
 import { homeArtworkRetained } from '../utils/HomeArtwork';
 import { HomeCardMorph } from '../services/HomeCardMorph';
+import { recommendCoverRatio, recommendCoverUrl } from '../utils/RecommendLayout';
 
 @Reusable
 @Component
 export struct VideoCardComponent {
   @Prop item: RecommendItem = new RecommendItem();
   @Prop coverWidth: number = 640;
+  @Prop waterfall: boolean = false;
+  @State private artworkWidth: number = 640;
   onActivate?: (resolveFlight: () => CoverFlight | undefined) => void;
   onLongPress?: (item: RecommendItem) => void;
   @StorageProp('homeArtworkMask') @Watch('syncCoverArtwork') artworkMask: number = 63;
@@ -23,9 +26,10 @@ export struct VideoCardComponent {
   @StorageProp('homeMorphFlyingCard') flyingCard: string = '';
   @StorageProp('homeCardMorph') liveMorph: boolean = false;
   private liveHost?: CoverHomeHost;
+  private artworkIdentity: string = '';
 
   private coverArtwork(): CoverArtwork {
-    return { id: this.item.id, url: resizeImageUrl(this.item.coverUrl, this.coverWidth),
+    return { id: this.item.id, url: resizeImageUrl(recommendCoverUrl(this.item, this.waterfall), this.artworkWidth),
       count: this.item.playCount, duration: this.durationLabel() };
   }
 
@@ -39,9 +43,23 @@ export struct VideoCardComponent {
     this.liveHost?.setArtworkRetained(homeArtworkRetained(this.artworkMask, 2));
   }
 
+  aboutToAppear(): void {
+    this.bindCoverArtwork();
+  }
+
+  private bindCoverArtwork(): void {
+    const identity = `${this.item.id}:${recommendCoverUrl(this.item, this.waterfall)}`;
+    if (identity === this.artworkIdentity) return;
+    // 同一张卡片换列/重新挂载时保留缩略图；绑定另一条视频或封面时才更新。
+    this.artworkIdentity = identity;
+    this.artworkWidth = this.coverWidth;
+  }
+
   aboutToReuse(params: Record<string, Object>): void {
     this.item = params.item as RecommendItem;
     this.coverWidth = Number(params.coverWidth);
+    this.waterfall = params.waterfall === true;
+    this.bindCoverArtwork();
     this.onActivate = params.onActivate as (resolveFlight: () => CoverFlight | undefined) => void;
     this.onLongPress = params.onLongPress as (item: RecommendItem) => void;
   }
@@ -76,7 +94,7 @@ export struct VideoCardComponent {
     Stack({ alignContent: Alignment.TopStart }) {
       if (this.videoCardEdgeLight && this.materialWidth > 0 && this.materialHeight > 0) {
         NativeCardGlass({ surfaceWidth: this.materialWidth, surfaceHeight: this.materialHeight,
-          opaqueCoverHeight: this.flyingCard === this.coverMorphId() ? 0 : this.materialWidth * 9 / 16,
+          opaqueCoverHeight: this.flyingCard === this.coverMorphId() ? 0 : this.materialWidth / recommendCoverRatio(this.item, this.waterfall),
           radius: HomeCardMorph.CARD_RADIUS })
           .position({ x: 0, y: 0 })
       }
@@ -88,7 +106,7 @@ export struct VideoCardComponent {
           }, (art: CoverArtwork) => JSON.stringify(art))
         } else {
           if (homeArtworkRetained(this.artworkMask, 2)) {
-            Image(resizeImageUrl(this.item.coverUrl, this.coverWidth)).width('100%').height('100%').objectFit(ImageFit.Cover)
+            Image(resizeImageUrl(recommendCoverUrl(this.item, this.waterfall), this.artworkWidth)).width('100%').height('100%').objectFit(ImageFit.Cover)
               .autoResize(true)
               .draggable(false)
               .id(this.coverMorphImageId())
@@ -102,7 +120,7 @@ export struct VideoCardComponent {
           }.width('100%').padding({ left: 6, right: 6, bottom: 6 })
         }
       }
-      .width('100%').aspectRatio(16 / 9)
+      .width('100%').aspectRatio(recommendCoverRatio(this.item, this.waterfall))
       .clip(true)
       // 封面是转场动画的起点：点击时按这个 id 取窗口矩形，播放页再按实际视频区插值过来。
       // ⚠️ 不用 sharedTransition —— 播放页的目标矩形依赖布局/画幅，页面创建时还是 1x1。
@@ -110,7 +128,7 @@ export struct VideoCardComponent {
       .visibility(this.flyingCard === this.coverMorphId() ? Visibility.Hidden : Visibility.Visible)
       .backgroundColor(this.isDarkMode ? '#242628' : '#E3E5E7')
       Column({ space: 8 }) {
-        Text(this.item.title).fontSize(14).lineHeight(20).maxLines(2).height(40)
+        Text(this.item.title).fontSize(14).lineHeight(20).maxLines(2).height(this.waterfall ? undefined : 40)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
           .fontColor(this.isDarkMode ? '#F2F4F8' : '#18191C').width('100%')
         Row({ space: 4 }) {

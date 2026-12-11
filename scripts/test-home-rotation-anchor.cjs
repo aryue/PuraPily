@@ -23,6 +23,12 @@ const ctx = { exports: {}, FrameCallback: class {}, logInfo() {}, logError() {},
   AppStorage: { get: () => false, set() {} },
   AppNavigation: { setChannelScrolling(channel, scrolling) { assert.equal(channel, 2); return scrolling; } },
   preferences: { getPreferences: () => loadPreferences() } };
+const layoutFile = file.replace('pages/HomePage.ts', 'utils/RecommendLayout.ts');
+const layoutContext = { exports: {}, require: () => ({}) };
+vm.runInNewContext(ts.transpileModule(fs.readFileSync(layoutFile, 'utf8'), {
+  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 }
+}).outputText, layoutContext);
+Object.assign(ctx, layoutContext.exports);
 vm.runInNewContext(ts.transpileModule(`${frame.getText(ast)}\nexport class Subject {${members.join('\n')}}`, {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 }
 }).outputText, ctx);
@@ -52,6 +58,7 @@ function subject() {
     playbackVisibleIndexes: new Set([12, 9, 10]), headerContentHeight: () => 48,
     recalcCarouselHeight() {}, recalcLandscapeCarouselWidth() {}, updatePaddings() {},
     getUIContext: () => ({
+      animateToImmediately: (param, body) => { assert.equal(param.duration, 0); body(); },
       // Node position is vp, measured height is px: deliberately use density 2.
       px2vp: n => n / 2, getHostContext: () => ({}),
       getFrameNodeById: id => id === 'home-recommend-flow' ? { getPositionToParent: () => ({ y: 0 }) } :
@@ -203,6 +210,34 @@ function subject() {
     'a lazy row measured again after the scroll must return to its original screen position');
   assert.equal(settling.p.homeLayoutPending, false);
 
+  const waterfall = subject();
+  const waterfallItems = [
+    { id: 'portrait', videoWidth: 1080, videoHeight: 1920 },
+    { id: 'a' }, { id: 'b' }, { id: 'c' }
+  ];
+  Object.assign(waterfall.p, {
+    recommendLayout: 'waterfall', homeAnchorLayout: 'grid',
+    viewportWidth: 384, sidePadding: 6, cardListMargin: 12, columnCount: 2,
+    homeAnchorIndex: 3, homeAnchorTop: 0, homeCardDetailHeight: 88,
+    homeAnchorViewportWidth: 384, homeAnchorColumns: 2, homeAnchorScrollOffset: 720,
+    dataSource: { getRawItems: () => waterfallItems, getData: i => waterfallItems[i] }
+  });
+  waterfall.p.finishHomeRelayout(waterfall.p.beginHomeRelayout());
+  waterfall.frames.shift().onIdle(1);
+  assert.equal(waterfall.p.externalScroller.currentOffset().yOffset, 314.5,
+    'an unrealized waterfall card uses the shortest column, and never the old grid scroll offset');
+  waterfall.p.cancelHomeSettle();
+  waterfall.p.isPageActive = false;
+
+  const portraitAnchor = subject();
+  portraitAnchor.p.recommendLayout = 'waterfall';
+  portraitAnchor.p.playbackVisibleIndexes = new Set([9]);
+  portraitAnchor.p.dataSource = { getData: () => waterfallItems[0] };
+  const portraitNode = portraitAnchor.p.getUIContext().getFrameNodeById('home-recommend-card-9');
+  portraitNode.getMeasuredSize = () => ({ width: 360, height: 816 });
+  portraitAnchor.p.rememberHomeAnchor();
+  assert.equal(portraitAnchor.p.homeCardDetailHeight, 88, 'a portrait cover must not inflate the metadata height');
+
   const events = subject(), handlers = ctx.exports.handlers.call(events.p);
   const appStorage = ctx.AppStorage;
   const publishedOffsets = [];
@@ -272,8 +307,20 @@ function subject() {
   await Promise.resolve();
   assert.equal(reads.length, count, 'duplicate size notifications do not start another layout');
   racing.p.columnPreferences = { getSync: () => 3 };
+  const rotationUi = racing.p.getUIContext();
+  const commits = [];
+  rotationUi.animateToImmediately = (param, body) => {
+    assert.equal(param.duration, 0);
+    const previousWidth = racing.p.viewportWidth;
+    body();
+    commits.push({ previousWidth, width: racing.p.viewportWidth, columns: racing.p.columnCount,
+      landscape: racing.p.isLandscape });
+  };
+  racing.p.getUIContext = () => rotationUi;
   racing.p.updateHomeViewport(1000, 673);
   assert.equal(racing.p.columnCount, 3, 'apply cached column preference in the same update as the new width');
+  assert.deepEqual(commits, [{ previousWidth: 1200, width: 1000, columns: 3, landscape: true }],
+    'one immediate transaction submits width, direction and columns before returning to the window rotation');
   assert.equal(reads.length, count);
 
   // Portrait -> landscape -> portrait while the landscape preference is still pending.

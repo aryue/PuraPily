@@ -116,6 +116,8 @@ export struct ProfilePage {
   @StorageLink('networkClass') networkClass: string = 'unknown';
   @StorageLink('networkMetered') networkMetered: boolean = true;
   @StorageLink('recommendApiSource') recommendApiSource: string = 'App';
+  @StorageLink('recommendLayout') recommendLayout: string = 'grid';
+  @StorageLink('waterfallPortraitFeed') waterfallPortraitFeed: boolean = false;
   @StorageLink('danmakuApiSource') danmakuApiSource: string = 'grpc';
   @StorageLink('sponsorBlockEnabled') sponsorBlockEnabled: boolean = false;
   @StorageLink('sponsorBlockPgcMode') sponsorBlockPgcMode: string = 'skipOnce';
@@ -778,6 +780,7 @@ export struct ProfilePage {
       return QUALITY_OPTIONS.map((item: QualityOption) => item.label);
     }
     if (kind === 'recommend') return ['App', 'Web'];
+    if (kind === 'recommendLayout') return ['等高网格', '瀑布流'];
     if (kind === 'danmaku') return ['gRPC Protobuf', 'XML'];
     return ['超薄', '薄', '常规', '厚', '超厚'];
   }
@@ -795,6 +798,7 @@ export struct ProfilePage {
     if (kind === 'qualityWifi') return QUALITY_OPTIONS.findIndex((item: QualityOption) => item.qn === this.videoQnWifi);
     if (kind === 'qualityCellular') return QUALITY_OPTIONS.findIndex((item: QualityOption) => item.qn === this.videoQnCellular);
     if (kind === 'recommend') return this.recommendApiSource === 'Web' ? 1 : 0;
+    if (kind === 'recommendLayout') return this.recommendLayout === 'waterfall' ? 1 : 0;
     if (kind === 'danmaku') return this.danmakuApiSource === 'xml' ? 1 : 0;
     return ['ultra-thin', 'thin', 'regular', 'thick', 'ultra-thick'].indexOf(
       kind === 'otherGlass' ? this.otherCardGlassThickness : this.videoCardGlassThickness);
@@ -825,6 +829,18 @@ export struct ProfilePage {
       }
     }
     else if (kind === 'recommend') await this.saveApiSource('recommendApiSource', index === 0 ? 'App' : 'Web');
+    else if (kind === 'recommendLayout') {
+      try {
+        const pref = await preferences.getPreferences(this.getUIContext().getHostContext() as common.UIAbilityContext, 'my_app_settings');
+        const value = index === 1 ? 'waterfall' : 'grid';
+        await pref.put('recommendLayout', value);
+        await pref.flush();
+        this.recommendLayout = value;
+      } catch (error) {
+        logError('保存推荐页样式失败', error);
+        this.getUIContext().getPromptAction().showToast({ message: '保存失败，请重试' });
+      }
+    }
     else if (kind === 'danmaku') await this.saveApiSource('danmakuApiSource', index === 0 ? 'grpc' : 'xml');
     else if (kind === 'fontSize') await this.selectFontSizeMode(index === 1);
     else if (kind === 'refresh') {
@@ -1060,6 +1076,23 @@ export struct ProfilePage {
         this.SectionTitle('视频卡片')
         PageSurface() {
           Column() {
+            Row() {
+              Text('推荐页样式').fontSize(15).fontColor(this.isDarkMode ? '#E7E9EB' : '#18191C').layoutWeight(1)
+              Text((this.recommendLayout === 'waterfall' ? '瀑布流' : '等高网格') + ' ›')
+                .fontSize(13).fontColor(this.pageWallpaperEnabled ? (this.isDarkMode ? '#C9CDD3' : '#50545A') : '#757A81')
+            }.width('100%').height(56).padding({ left: 16, right: 16 })
+              .id('setting-recommend-layout').bindMenu(this.SettingsOptions('recommendLayout'), this.settingsMenuOptions())
+            if (this.recommendLayout === 'waterfall') {
+              Row({ space: 12 }) {
+                Column({ space: 4 }) {
+                  Text('竖片直接进入连刷').fontSize(15).fontColor(this.isDarkMode ? '#E7E9EB' : '#18191C')
+                  Text('点击推荐页竖屏视频时进入连刷模式').fontSize(12).fontColor(secondaryTextColor(this.isDarkMode))
+                }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+                Toggle({ type: ToggleType.Switch, isOn: this.waterfallPortraitFeed }).selectedColor('#D34E7E')
+                  .id('setting-waterfall-portrait-feed').accessibilityText('竖片直接进入连刷')
+                  .onChange((value: boolean) => this.referenceSaveBoolean('waterfallPortraitFeed', value))
+              }.width('100%').constraintSize({ minHeight: 64 }).padding({ left: 16, right: 16, top: 12, bottom: 12 })
+            }
             Row({ space: 12 }) {
               Column({ space: 4 }) {
                 Text('沉浸光感').fontSize(15).fontColor(this.isDarkMode ? '#E7E9EB' : '#18191C')

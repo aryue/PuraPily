@@ -36,7 +36,12 @@ assert.doesNotMatch(source, /this\.waitingForFirstFrame = false;\s*\n\s*this\.re
 
 // ② 连刷入口仍然要挂（否则邻片预热拿不到 Surface）
 const feedEntry = section('private referenceSetFeed(value: boolean): void {', '\n  private ');
-assert.match(feedEntry, /if \(value\) \{[\s\S]*?this\.referenceSpareSurfaceMounted = true;/, '进连刷时必须挂备用 Surface');
+assert.match(feedEntry, /if \(value\) this\.prepareReferenceFeedEntry\(\);/, '下拉进入必须准备连刷资源');
+const feedPreparation = section('private prepareReferenceFeedEntry(): void {', '\n  private ');
+assert.match(feedPreparation, /this\.referenceSpareSurfaceMounted = true;/, '连刷准备必须挂备用 Surface');
+const appear = section('async aboutToAppear() {', '\n  /** 尝试初始化 GL');
+assert.match(appear, /if \(this\.referenceFeed\) this\.prepareReferenceFeedEntry\(\);/,
+  '直进连刷必须与下拉入口共用准备流程，普通详情不挂备用 Surface');
 
 // ③ 切画质仍然要挂（候选播放器的落点 Surface）
 const switchQ = section('async switchQ(n: number) {', '\n  private ');

@@ -247,8 +247,8 @@ assert.match(page, /if \(this\.coverMorphActive\) \{ this\.HomeCoverMorphLayer\(
 assert.match(card, /\.visibility\(this\.flyingCard === this\.coverMorphId\(\) \? Visibility.Hidden : Visibility.Visible\)/,
   '按卡片身份隐藏原封面，包括刚重建的卡片');
 // ── 5) 返回：先 back 让首页 live 激活，再由非零 Exit 撑住收缩 ─────────────────
-assert.match(page, /if \(this\.fs \|\| this\.referenceFeed\) return false;/,
-  '全屏/连刷不能接管返回；横屏同方向必须允许接管');
+assert.match(page, /if \(this\.fs \|\| \(this\.referenceFeed && !this\.referenceFeedDirectEntry\)\) return false;/,
+  '直进连刷必须允许收回首页卡片；全屏和详情手势进入的连刷不接管返回');
 assert.ok(!/if \(this\.fs \|\| this\.isLs \|\| this\.referenceFeed\) return false;/.test(page),
   '横屏不得被静态排除');
 assert.match(page, /const rotatedReturn = this\.morphWindowRotated \|\| !this\.coverMorphOrientationStable\(\);/,

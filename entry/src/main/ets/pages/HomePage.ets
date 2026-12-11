@@ -1,4 +1,6 @@
 import { alignHomeFeedStart } from '../utils/HomeFeedStart';
+import { recommendCoverRatio, recommendCoverUrl, recommendWaterfallTop } from '../utils/RecommendLayout';
+import { prepareRecommendWaterfall } from '../services/RecommendWaterfall';
 import { scrollHomeFeedToTop } from '../utils/HomeScrollOffset';
 import { readHomeCoverRect } from '../services/HomeCardMorphSource';
 import { HomeEntranceRows } from '../utils/HomeEntranceRows';
@@ -17,7 +19,7 @@ import { HomeRefreshIndicator } from '../components/HomeRefreshIndicator';
 import { common } from '@kit.AbilityKit';
 import { logInfo, logWarn, logError, errMsg } from '../utils/Logger';
 import { window, curves, mediaquery, display, LazyColumnLayout, LazyColumnLayoutAttribute,
-  LengthMetrics, UIUtils, IReusableInfo } from '@kit.ArkUI';
+  LazyVWaterFlowLayout, LazyVWaterFlowLayoutAttribute, LengthMetrics, UIUtils, IReusableInfo } from '@kit.ArkUI';
 import { hdsMaterial } from '@kit.UIDesignKit';
 import { getRecommendVideos, blacklistUploader, prefetchVideoPlayback } from '../api/BilibiliApi';
 import { getRecommendVideosOptimized } from '../api/RecommendApiOptimized';
@@ -213,6 +215,7 @@ export struct HomePage {
   @State pageNum: number = 1;
   @State refreshIdx: number = 1;  // 刷新索引，每次刷新递增
   @State columnCount: number = 2;
+  @StorageProp('recommendLayout') @Watch('onRecommendLayoutChange') recommendLayout: string = 'grid';
   @StorageLink('cardFeedbackRevision') @Watch('onCardFeedbackChange') feedbackRevision: number = 0;
 
   private onCardFeedbackChange(): void {
@@ -245,6 +248,7 @@ export struct HomePage {
   private homeCardDetailHeight: number = 0;
   private homeAnchorViewportWidth: number = 0;
   private homeAnchorColumns: number = 0;
+  private homeAnchorLayout: string = 'grid';
   private homeAnchorScrollOffset: number = 0;
   private homeSettleTimer: number = -1;
   @State waterFlowKey: number = 0;  // 记录列布局更新
@@ -464,8 +468,8 @@ export struct HomePage {
     await this.loadWatchHistoryForDedup();
     // ⭐ 从持久化存储加载屏蔽UP主列表
     await UserBehaviorService.loadBlockedUploaders();
-    await this.refreshData();
     await this.watchWindowSizeChange();
+    await this.refreshData();
     this.updatePaddings();
     this.recalcCarouselHeight();
     this.recalcLandscapeCarouselWidth();
@@ -653,7 +657,7 @@ export struct HomePage {
     const mainWindow = AppStorage.get<window.Window>('mainWindow');
     if (mainWindow && !this.windowSizeChangeListener) {
       this.mainWindowRef = mainWindow;
-      this.windowSizeChangeListener = async (size: window.Size) => {
+      this.windowSizeChangeListener = (size: window.Size) => {
         this.updateHomeViewport(this.getUIContext().px2vp(size.width), this.getUIContext().px2vp(size.height));
       };
       mainWindow.on('windowSizeChange', this.windowSizeChangeListener);
@@ -690,9 +694,11 @@ export struct HomePage {
       this.homeAnchorTop = top - header;
       this.homeAnchorViewportWidth = this.viewportWidth;
       this.homeAnchorColumns = this.columnCount;
+      this.homeAnchorLayout = this.recommendLayout;
       this.homeAnchorScrollOffset = offset;
       if (measured.width > 0 && this.dataSource.getData(index)?.id !== this.REFRESH_SEPARATOR_ID) {
-        this.homeCardDetailHeight = height - ui.px2vp(measured.width) * 9 / 16;
+        this.homeCardDetailHeight = height - ui.px2vp(measured.width) /
+          recommendCoverRatio(this.dataSource.getData(index), this.recommendLayout === 'waterfall');
       }
     }
   }
@@ -746,7 +752,10 @@ export struct HomePage {
           const row = Math.floor(this.homeAnchorIndex / this.columnCount);
           const paddingTop = this.showHomeCarouselPortrait && !this.isLandscape ? 0 : header;
           const rowPitch = width * 9 / 16 + this.homeCardDetailHeight + this.cardListMargin;
-          const expectedTop = paddingTop + row * rowPitch;
+          const expectedTop = paddingTop + (this.recommendLayout === 'waterfall'
+            ? recommendWaterfallTop(this.dataSource.getRawItems(), this.homeAnchorIndex, this.columnCount,
+              width, this.cardListMargin, this.homeCardDetailHeight, this.REFRESH_SEPARATOR_ID)
+            : row * rowPitch);
           if (!node || Math.abs(ui.px2vp(node.getMeasuredSize().width) - width) > 1 ||
             Math.abs(cardTop - expectedTop) > rowPitch / 2) {
             cardTop = expectedTop;
@@ -760,7 +769,7 @@ export struct HomePage {
         const contentTop = flow.getPositionToParent().y + cardTop;
         // 回到上次主动浏览时的列布局，直接恢复该布局的滚动量。
         const originalLayout = this.homeCardDetailHeight > 0 && this.viewportWidth === this.homeAnchorViewportWidth &&
-          this.columnCount === this.homeAnchorColumns;
+          this.columnCount === this.homeAnchorColumns && this.recommendLayout === this.homeAnchorLayout;
         const target = originalLayout ? this.homeAnchorScrollOffset :
           Math.max(0, contentTop + viewport.getPositionToWindow().y - header - this.homeAnchorTop);
         this.externalScroller.scrollTo({ xOffset: 0, yOffset: target, animation: false });
@@ -805,21 +814,39 @@ export struct HomePage {
   private updateHomeViewport(width: number, height: number): void {
     if (width <= 0 || height <= 0 ||
       (Math.abs(width - this.viewportWidth) < 1 && Math.abs(height - this.viewportHeight) < 1)) return;
-    this.beginHomeRelayout();
-    this.viewportWidth = width;
-    this.viewportHeight = height;
-    const newIsLandscape = width > height;
-    if (newIsLandscape !== this.isLandscape) {
-      this.currentSwiperIndex = newIsLandscape && this.banners.length > 1 ? 1 : 0;
-      this.animatedSwiperIndex = this.currentSwiperIndex;
+    // 将方向、宽度和同步读取的列数一起提交，目标布局随本次窗口旋转生效。
+    // 这里只同步应用布局；系统窗口的旋转动画仍由框架驱动。
+    this.getUIContext().animateToImmediately({ duration: 0 }, () => {
+      this.beginHomeRelayout();
+      this.viewportWidth = width;
+      this.viewportHeight = height;
+      const newIsLandscape = width > height;
+      if (newIsLandscape !== this.isLandscape) {
+        this.currentSwiperIndex = newIsLandscape && this.banners.length > 1 ? 1 : 0;
+        this.animatedSwiperIndex = this.currentSwiperIndex;
+      }
+      this.isLandscape = newIsLandscape;
+      this.carouselVisible = !newIsLandscape && this.showHomeCarouselPortrait;
+      this.landscapeCarouselVisible = newIsLandscape && this.showHomeCarouselLandscape;
+      this.updatePaddings();
+      this.recalcCarouselHeight();
+      this.recalcLandscapeCarouselWidth();
+      void this.loadColumnCountForOrientation();
+    });
+  }
+
+  private async onRecommendLayoutChange(): Promise<void> {
+    // 数据及已出场记录保留；只替换布局容器，再按原卡片校准阅读位置。
+    if (this.recommendLayout === 'waterfall') {
+      const generation = this.recommendationGeneration;
+      const prepared = await prepareRecommendWaterfall(this.dataSource.getRawItems(),
+        () => this.isPageActive && this.recommendLayout === 'waterfall' && generation === this.recommendationGeneration);
+      if (!this.isPageActive || this.recommendLayout !== 'waterfall' || generation !== this.recommendationGeneration) return;
+      const byId = new Map<string, RecommendItem>();
+      prepared.forEach((item: RecommendItem) => byId.set(item.id, item));
+      this.dataSource.reloadItems(this.dataSource.getRawItems().map((item: RecommendItem) => byId.get(item.id) || item));
     }
-    this.isLandscape = newIsLandscape;
-    this.carouselVisible = !newIsLandscape && this.showHomeCarouselPortrait;
-    this.landscapeCarouselVisible = newIsLandscape && this.showHomeCarouselLandscape;
-    this.updatePaddings();
-    this.recalcCarouselHeight();
-    this.recalcLandscapeCarouselWidth();
-    void this.loadColumnCountForOrientation();
+    this.finishHomeRelayout(this.beginHomeRelayout());
   }
 
   private headerContentHeight(): number {
@@ -847,6 +874,8 @@ export struct HomePage {
 
   private cardEntranceCenterX(index: number): number {
     const width = this.cardWidthVp();
+    // 瀑布流由最短列决定落位，不再按 index % columns 推断同排中心。
+    if (this.recommendLayout === 'waterfall') return width / 2;
     const column = index % this.columnCount;
     return width / 2 + ((this.columnCount - 1) / 2 - column) * (width + this.cardListMargin);
   }
@@ -1152,6 +1181,12 @@ export struct HomePage {
       // 去重（防止重复）
       let uniqueItems = this.mergeUnique([], filteredItems);
 
+      if (this.recommendLayout === 'waterfall') {
+        uniqueItems = await prepareRecommendWaterfall(uniqueItems,
+          () => this.recommendLayout === 'waterfall' && generation === this.recommendationGeneration);
+        if (generation !== this.recommendationGeneration) return;
+      }
+
       // ⭐ 组合：新视频 + (可选分隔卡片 + 旧视频)
       const combinedItems: RecommendItem[] = [...uniqueItems];
       if (this.showRefreshSeparator && oldItems.length > 0) {
@@ -1330,12 +1365,17 @@ export struct HomePage {
         if (items.length === 0) break;
         const filtered = this.filterWatched(UserBehaviorService.filterRecommendList(items));
         const knownIds = new Set(this.dataSource.getRawItems().map((item: RecommendItem) => item.id));
-        const newItems = filtered.filter((item: RecommendItem) => {
+        let newItems = filtered.filter((item: RecommendItem) => {
           if (knownIds.has(item.id)) return false;
           knownIds.add(item.id);
           return true;
         });
         if (newItems.length > 0) {
+          if (this.recommendLayout === 'waterfall') {
+            newItems = await prepareRecommendWaterfall(newItems,
+              () => this.recommendLayout === 'waterfall' && generation === this.recommendationGeneration);
+            if (generation !== this.recommendationGeneration) return;
+          }
           this.showPaginationFooter = false;
           this.dataSource.addItems(newItems);
           return;
@@ -1403,7 +1443,7 @@ export struct HomePage {
     if (!HomeCardMorph.enabled() || rect === undefined) return false;
     try {
       const armed = HomeCardMorph.arm(HomeCardMorph.sharedId(item.id),
-        resizeImageUrl(item.coverUrl, this.cardCoverWidth()), rect,
+        resizeImageUrl(recommendCoverUrl(item, this.recommendLayout === 'waterfall'), this.cardCoverWidth()), rect,
         item.playCount, item.duration, coverPixel, 2, flight);
       if (armed) {
         HomeCardMorph.cardElementId = HomeCardMorph.cardCoverId(item.id);
@@ -1426,7 +1466,9 @@ export struct HomePage {
     const ui = this.getUIContext();
     let index = this.dataSource.getRawItems().findIndex(item => item.id === itemId);
     const size = ui.getFrameNodeById(`home-recommend-card-${index}`)?.getMeasuredSize();
-    const detailHeight = size ? ui.px2vp(size.height - size.width * 9 / 16) : this.homeCardDetailHeight;
+    const sourceItem = this.dataSource.getData(index);
+    const ratio = sourceItem ? recommendCoverRatio(sourceItem, this.recommendLayout === 'waterfall') : 16 / 9;
+    const detailHeight = size ? ui.px2vp(size.height - size.width / ratio) : this.homeCardDetailHeight;
     let positionedRevision = -1;
     return (width: number, height: number, card: HomeCardMorphRect | undefined): boolean => {
       if (!this.isPageActive || this.homeLayoutPending ||
@@ -1517,6 +1559,9 @@ export struct HomePage {
       params: {
         homeCoverGeneration,
         bvid: item.id,
+        feedMode: this.recommendLayout === 'waterfall' &&
+          AppStorage.get<boolean>('waterfallPortraitFeed') === true &&
+          item.videoWidth > 0 && item.videoHeight > item.videoWidth,
         aid: item.aid,  // ⭐ App API 的项只有 aid，没有 bvid
         cid: item.cid,
         title: item.title,
@@ -1812,6 +1857,37 @@ export struct HomePage {
     this.schedulePlaybackListPrefetch();
   }
 
+  @Builder
+  RecommendationItems() {
+    LazyForEach(this.dataSource, (item: RecommendItem, index: number) => {
+      Stack() {
+        if (item.id === this.REFRESH_SEPARATOR_ID) {
+          this.RefreshSeparatorCard(index)
+        } else {
+          RecommendCardEntrance({
+            item: item,
+            coverWidth: this.cardCoverWidth(),
+            waterfall: this.recommendLayout === 'waterfall',
+            entranceCenterX: this.cardEntranceCenterX(index),
+            entranceRows: this.entranceRows, cellIndex: index, rowColumns: this.columnCount,
+            revealedCardIds: this.revealedCardIds,
+            onHalfVisible: (visible: boolean): void => this.onHomeCardVisibility(index, visible),
+            onCardClick: (clicked: RecommendItem, flight?: CoverFlight): void => this.onCardClick(clicked, flight),
+            onLongPress: (pressed: RecommendItem): void => this.showVideoMenu(pressed)
+          })
+        }
+      }
+      .width('100%')
+      .id(`home-recommend-card-${index}`)
+      .onAppear(() => {
+        this.autoRecordWatched(item);
+        acquireDecodeSlot();
+      })
+      .onDisAppear(() => { this.playbackVisibleIndexes.delete(index); })
+    // 元数据补齐需要更新对应项；旋转/列数变化不改变 key，保持已加载的封面。
+    }, (item: RecommendItem, index: number) => `${item.id}_${index}_${item.videoWidth}x${item.videoHeight}_${item.ffCoverUrl}`)
+  }
+
   build() {
     Stack() {
       // ★ 全页模糊封面渐变背景（由方向对应的轮播背景开关控制）
@@ -1999,33 +2075,21 @@ export struct HomePage {
             } else {
               // 外层 Scroll 提供视口，网格按可见范围创建和回收卡片。
               if (this.waterFlowKey >= 0) {
+              if (this.recommendLayout === 'waterfall') {
+                LazyVWaterFlowLayout() {
+                  this.RecommendationItems()
+                }
+                .width(this.viewportWidth)
+                .columnsTemplate('1fr '.repeat(this.columnCount).trim())
+                .id('home-recommend-flow')
+                .columnsGap(LengthMetrics.vp(this.cardListMargin)).rowsGap(LengthMetrics.vp(this.cardListMargin))
+                .padding({ left: this.isLandscape && this.showHomeCarouselLandscape ? this.landscapeCarouselWidth : this.sidePadding, right: this.sidePadding, top: this.showHomeCarouselPortrait && !this.isLandscape ? 0 : this.headerContentHeight() + (this.hideStatusBar ? 0 : this.statusBarHeight), bottom: this.bottomPadding + (this.floatingBottomBar ? 84 + this.navIndicatorHeight : 0) })
+                .backgroundColor('transparent')
+                .clip(false)
+                .gesture(PinchGesture().onActionEnd((event: GestureEvent) => this.handlePinch(event.scale)))
+              } else {
                 LazyVGridLayout() {
-                  LazyForEach(this.dataSource, (item: RecommendItem, index: number) => {
-                    Stack() {
-                      if (item.id === this.REFRESH_SEPARATOR_ID) {
-                        this.RefreshSeparatorCard(index)
-                      } else {
-                        RecommendCardEntrance({
-                          item: item,
-                          coverWidth: this.cardCoverWidth(),
-                          entranceCenterX: this.cardEntranceCenterX(index),
-                          entranceRows: this.entranceRows, cellIndex: index, rowColumns: this.columnCount,
-                          revealedCardIds: this.revealedCardIds,
-                          onHalfVisible: (visible: boolean): void => this.onHomeCardVisibility(index, visible),
-                          onCardClick: (clicked: RecommendItem, flight?: CoverFlight): void => this.onCardClick(clicked, flight),
-                          onLongPress: (pressed: RecommendItem): void => this.showVideoMenu(pressed)
-                        })
-                      }
-                    }
-                    .width('100%')
-                    .id(`home-recommend-card-${index}`)
-                    .onAppear(() => {
-                      // 自动记录浏览过的视频（用于去重）
-                      this.autoRecordWatched(item);
-                      acquireDecodeSlot(); // ⭐ 标记封面开始加载（统计并发数）
-                    })
-                    .onDisAppear(() => { this.playbackVisibleIndexes.delete(index); })
-                }, (item: RecommendItem, index: number) => `${item.id}_${index}`)
+                  this.RecommendationItems()
               }
               .width(this.viewportWidth)
               .columnsTemplate('1fr '.repeat(this.columnCount).trim())
@@ -2035,6 +2099,7 @@ export struct HomePage {
               .backgroundColor('transparent')
               .clip(false)
               .gesture(PinchGesture().onActionEnd((event: GestureEvent) => this.handlePinch(event.scale)))
+              }
               }
             }
             if (this.showPaginationFooter && this.isLoadingMore) {
