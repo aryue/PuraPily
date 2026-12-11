@@ -90,6 +90,8 @@ class VideoDataSource extends FirstScreenDataSource<RecommendItem> {
 @Component({ freezeWhenInactive: true, reusePool: 'perInstance', poolAccepts: [VideoCardComponent] })
 export struct HomePage {
   onCardReusePool?: (info?: IReusableInfo) => void;
+  onCardRefreshState?: (refreshing: boolean) => void;
+  onCardScrolling?: (scrolling: boolean) => void;
   @StorageLink('pageWallpaperEnabled') pageWallpaperEnabled: boolean = false;
   // ★ 由父组件传入，供 Scroll 组件和 HdsNavigation.bindToScrollable 使用
   externalScroller?: Scroller = undefined;
@@ -255,8 +257,8 @@ export struct HomePage {
 
   // ⭐ 已看视频 ID 集合（用于去重）- 使用Map存储时间戳，支持7天有效期
   private watchedVideoIds: Map<string, number> = new Map();  // id -> timestamp
-  // 最大保留的已看视频数量（防止内存过大）
-  private readonly MAX_WATCHED_CACHE: number = 500;
+  // 最多持久化 5 万条轻量去重记录；有效期仍为 7 天
+  private readonly MAX_WATCHED_CACHE: number = 50000;
   // 7天有效期（毫秒）
   private readonly WATCHED_EXPIRE_TIME: number = 7 * 24 * 60 * 60 * 1000;
   // 防抖保存时间（5秒，比原3秒更长以减少写入频次）
@@ -354,7 +356,7 @@ export struct HomePage {
         cacheData.push({ id, timestamp });
       });
 
-      // 只保存最近的500条
+      // 只保存最近的 5 万条
       const toSave = cacheData.slice(-this.MAX_WATCHED_CACHE);
       await pref.put(this.SEEN_VIDEOS_KEY, JSON.stringify(toSave));
       await pref.flush();
@@ -1108,196 +1110,201 @@ export struct HomePage {
     this.cancelHomeSettle();
     // 保持当前卡片可见，数据返回后直接替换列表。
     const generation = ++this.recommendationGeneration;
-    const oldItems = this.dataSource.getRawItems();
-    this.isLoadingMore = false;
-    this.showPaginationFooter = false;
-    this.paginationNeedsRetry = false;
-    this.isLoading = true;
-    this.pageNum = 1;
-    this.hasMore = true;
+    this.onCardRefreshState?.(true);
+    try {
+      const oldItems = this.dataSource.getRawItems();
+      this.isLoadingMore = false;
+      this.showPaginationFooter = false;
+      this.paginationNeedsRetry = false;
+      this.isLoading = true;
+      this.pageNum = 1;
+      this.hasMore = true;
 
-    // ⭐ 循环请求，直到获取足够的未观看视频
-    let filteredItems: RecommendItem[] = [];
-    let attempts = 0;
-    const maxAttempts = 5;  // 最多尝试5次
-    const minRequired = Math.floor(this.pageSize * 0.5);  // 至少需要一半的数量
+      // ⭐ 循环请求，直到获取足够的未观看视频
+      let filteredItems: RecommendItem[] = [];
+      let attempts = 0;
+      const maxAttempts = 5;  // 最多尝试5次
+      const minRequired = Math.floor(this.pageSize * 0.5);  // 至少需要一半的数量
 
-    while (filteredItems.length < minRequired && attempts < maxAttempts) {
-      let newItems = await this.fetchRecommendVideos(++this.refreshIdx, this.pageSize);
-      if (generation !== this.recommendationGeneration) return;
+      while (filteredItems.length < minRequired && attempts < maxAttempts) {
+        let newItems = await this.fetchRecommendVideos(++this.refreshIdx, this.pageSize);
+        if (generation !== this.recommendationGeneration) return;
 
-      // ⭐ 调用服务层过滤（屏蔽UP主、已看视频）
-      logInfo(`[调试] refreshData: 调用 filterRecommendList 前，原始数量: ${newItems.length}`);
-      newItems = UserBehaviorService.filterRecommendList(newItems);
-      logInfo(`[调试] refreshData: 调用 filterRecommendList 后，过滤数量: ${newItems.length}`);
+        // ⭐ 调用服务层过滤（屏蔽UP主、已看视频）
+        logInfo(`[调试] refreshData: 调用 filterRecommendList 前，原始数量: ${newItems.length}`);
+        newItems = UserBehaviorService.filterRecommendList(newItems);
+        logInfo(`[调试] refreshData: 调用 filterRecommendList 后，过滤数量: ${newItems.length}`);
       
-      // 过滤已看过的视频
-      const newFiltered = this.filterWatched(newItems);
-      filteredItems = filteredItems.concat(newFiltered);
+        // 过滤已看过的视频
+        const newFiltered = this.filterWatched(newItems);
+        filteredItems = filteredItems.concat(newFiltered);
 
-      logInfo(`[去重] 第${attempts + 1}次请求: 原始${newItems.length}条 → 过滤后${newFiltered.length}条 → 累计${filteredItems.length}条`);
+        logInfo(`[去重] 第${attempts + 1}次请求: 原始${newItems.length}条 → 过滤后${newFiltered.length}条 → 累计${filteredItems.length}条`);
 
-      attempts++;
+        attempts++;
 
-      // 如果已经获取足够的视频，退出循环
-      if (filteredItems.length >= this.pageSize) {
-        break;
-      }
-    }
-
-    // 去重（防止重复）
-    let uniqueItems = this.mergeUnique([], filteredItems);
-
-    // ⭐ 组合：新视频 + (可选分隔卡片 + 旧视频)
-    const combinedItems: RecommendItem[] = [...uniqueItems];
-    if (this.showRefreshSeparator && oldItems.length > 0) {
-      // 创建分隔卡片
-      const separatorItem = new RecommendItem();
-      separatorItem.id = this.REFRESH_SEPARATOR_ID;
-      combinedItems.push(separatorItem);
-      // 追加旧视频（去重，只保留最新 20 条）
-      const newIds = new Set(uniqueItems.map(item => item.id));
-      let appendedCount = 0;
-      for (const old of oldItems) {
-        if (appendedCount >= 20) break;
-        if (!newIds.has(old.id)) {
-          combinedItems.push(old);
-          appendedCount++;
+        // 如果已经获取足够的视频，退出循环
+        if (filteredItems.length >= this.pageSize) {
+          break;
         }
       }
-    }
 
-    if (combinedItems.length > 0) {
-      // ⭐ 记录已看过的视频
-      // ⭐ 不再自动标记所有视频为已看，改为滑动/点击时自动记录
-      // this.recordWatched(uniqueItems);
+      // 去重（防止重复）
+      let uniqueItems = this.mergeUnique([], filteredItems);
 
-      const retainedIds = new Set(combinedItems.map((item: RecommendItem) => item.id));
-      this.revealedCardIds.forEach((id: string) => {
-        if (!retainedIds.has(id)) this.revealedCardIds.delete(id);
-      });
-      this.dataSource.replaceForViewport(combinedItems, this.columnCount, this.getUIContext());
-      this.playbackListStart = 0;
-      this.playbackVisibleIndexes.clear();
-      this.syncPlaybackListPrefetch();
-      // ⭐ 发布真实推荐流供「应用比例调节」预览直接使用
-      // ⭐ 延迟更新轮播图：先淡出旧内容，再更新并淡入新内容
-      if (this.showHomeCarouselPortrait && !this.isLandscape && this.banners.length > 0) {
-        // 有旧轮播图 → 渐变网点先渐隐（200ms），再淡出旧内容（400ms），然后更新数据 + 淡入
-        try {
-          this.getUIContext().animateTo({ expectedFrameRateRange: { min: 60, max: 120, expected: 120 }, duration: 200, curve: Curve.FastOutSlowIn }, () => {
-            this.dotsOpacity = 0;
-          });
-        } catch (_) {
-          this.dotsOpacity = 0;
-        }
-        try {
-          this.getUIContext().animateTo({ expectedFrameRateRange: { min: 60, max: 120, expected: 120 }, duration: 400, curve: Curve.FastOutSlowIn }, () => {
-            this.carouselVisible = false;
-          });
-        } catch (_) {
-          this.carouselVisible = false;
-        }
-        setTimeout(() => {
-          this.updateBanners(uniqueItems);
-          if (!this.bgCoverUrl && this.banners.length > 0) {
-            this.bgCoverUrl = this.banners[0].coverUrl;
-          }
-          // ⭐ 淡入用带过冲的弹簧曲线（而不是 FastOutSlowIn 的匀速收敛）：缩放从 CAROUSEL_HIDDEN_SCALE
-          //    弹回 1.0 时会略微冲过 1 再回落，这才是"弹回"的手感；线性缓动只会看到"慢慢变大"。
-          //    曲线沿用本文件列表加载已经在用的 springCurve(0.15, 1, 80, 8)（8 比 12 更欠阻尼 = 更有弹性）。
-          try {
-            this.getUIContext().animateTo({ expectedFrameRateRange: { min: 60, max: 120, expected: 120 }, duration: 800, curve: curves.springCurve(0.15, 1, 80, 8) }, () => {
-              this.carouselVisible = true;
-            });
-          } catch (_) {
-            this.carouselVisible = true;
-          }
-          // 轮播图淡入完成后，渐显渐变网点
-          setTimeout(() => {
-            this.getUIContext().animateTo({ expectedFrameRateRange: { min: 60, max: 120, expected: 120 }, duration: 800, curve: Curve.FastOutSlowIn }, () => {
-              this.dotsOpacity = 1;
-            });
-          }, 800);
-        }, 500);
-      } else if (this.isLandscape && this.showHomeCarouselLandscape && this.banners.length > 0) {
-        // 横屏：左固定轮播图淡出→更新→淡入
-        try {
-          this.getUIContext().animateTo({ expectedFrameRateRange: { min: 60, max: 120, expected: 120 }, duration: 400, curve: Curve.FastOutSlowIn }, () => {
-            this.landscapeCarouselVisible = false;
-          });
-        } catch (_) {
-          this.landscapeCarouselVisible = false;
-        }
-        setTimeout(() => {
-          this.updateBanners(uniqueItems);
-          if (!this.bgCoverUrl && this.banners.length > 0) {
-            this.bgCoverUrl = this.banners[0].coverUrl;
-          }
-          try {
-            this.getUIContext().animateTo({ expectedFrameRateRange: { min: 60, max: 120, expected: 120 }, duration: 800, curve: Curve.FastOutSlowIn }, () => {
-              this.landscapeCarouselVisible = true;
-            });
-          } catch (_) {
-            this.landscapeCarouselVisible = true;
-          }
-        }, 500);
-      } else {
-        // 首次加载或轮播图被禁用
-        this.updateBanners(uniqueItems);
-        if (!this.bgCoverUrl && this.banners.length > 0) {
-          this.bgCoverUrl = this.banners[0].coverUrl;
-          // ⭐ bgCoverUrl 首次设置，从透明度 0 平滑淡入
-          try {
-            this.getUIContext().animateTo({ expectedFrameRateRange: { min: 60, max: 120, expected: 120 }, duration: 1500, curve: Curve.FastOutSlowIn }, () => {
-              this.bgFade = 1;
-            });
-          } catch (_) {
-            this.bgFade = 1;
+      // ⭐ 组合：新视频 + (可选分隔卡片 + 旧视频)
+      const combinedItems: RecommendItem[] = [...uniqueItems];
+      if (this.showRefreshSeparator && oldItems.length > 0) {
+        // 创建分隔卡片
+        const separatorItem = new RecommendItem();
+        separatorItem.id = this.REFRESH_SEPARATOR_ID;
+        combinedItems.push(separatorItem);
+        // 追加旧视频（去重，只保留最新 20 条）
+        const newIds = new Set(uniqueItems.map(item => item.id));
+        let appendedCount = 0;
+        for (const old of oldItems) {
+          if (appendedCount >= 20) break;
+          if (!newIds.has(old.id)) {
+            combinedItems.push(old);
+            appendedCount++;
           }
         }
+      }
+
+      if (combinedItems.length > 0) {
+        // ⭐ 记录已看过的视频
+        // ⭐ 不再自动标记所有视频为已看，改为滑动/点击时自动记录
+        // this.recordWatched(uniqueItems);
+
+        const retainedIds = new Set(combinedItems.map((item: RecommendItem) => item.id));
+        this.revealedCardIds.forEach((id: string) => {
+          if (!retainedIds.has(id)) this.revealedCardIds.delete(id);
+        });
+        this.dataSource.replaceForViewport(combinedItems, this.columnCount, this.getUIContext());
+        this.playbackListStart = 0;
+        this.playbackVisibleIndexes.clear();
+        this.syncPlaybackListPrefetch();
+        // ⭐ 发布真实推荐流供「应用比例调节」预览直接使用
+        // ⭐ 延迟更新轮播图：先淡出旧内容，再更新并淡入新内容
         if (this.showHomeCarouselPortrait && !this.isLandscape && this.banners.length > 0) {
-          // 重置网点透明度（onPageShow 首次调用时可能已设为 1，此处确保从 0 开始渐显）
-          this.dotsOpacity = 0;
-          // 等待封面开始加载后再一起渐显，避免先显示边框和黑色背景
+          // 有旧轮播图 → 渐变网点先渐隐（200ms），再淡出旧内容（400ms），然后更新数据 + 淡入
+          try {
+            this.getUIContext().animateTo({ expectedFrameRateRange: { min: 60, max: 120, expected: 120 }, duration: 200, curve: Curve.FastOutSlowIn }, () => {
+              this.dotsOpacity = 0;
+            });
+          } catch (_) {
+            this.dotsOpacity = 0;
+          }
+          try {
+            this.getUIContext().animateTo({ expectedFrameRateRange: { min: 60, max: 120, expected: 120 }, duration: 400, curve: Curve.FastOutSlowIn }, () => {
+              this.carouselVisible = false;
+            });
+          } catch (_) {
+            this.carouselVisible = false;
+          }
           setTimeout(() => {
+            this.updateBanners(uniqueItems);
+            if (!this.bgCoverUrl && this.banners.length > 0) {
+              this.bgCoverUrl = this.banners[0].coverUrl;
+            }
+            // ⭐ 淡入用带过冲的弹簧曲线（而不是 FastOutSlowIn 的匀速收敛）：缩放从 CAROUSEL_HIDDEN_SCALE
+            //    弹回 1.0 时会略微冲过 1 再回落，这才是"弹回"的手感；线性缓动只会看到"慢慢变大"。
+            //    曲线沿用本文件列表加载已经在用的 springCurve(0.15, 1, 80, 8)（8 比 12 更欠阻尼 = 更有弹性）。
             try {
-              this.getUIContext().animateTo({ expectedFrameRateRange: { min: 60, max: 120, expected: 120 }, duration: 600, curve: Curve.FastOutSlowIn }, () => {
+              this.getUIContext().animateTo({ expectedFrameRateRange: { min: 60, max: 120, expected: 120 }, duration: 800, curve: curves.springCurve(0.15, 1, 80, 8) }, () => {
                 this.carouselVisible = true;
               });
             } catch (_) {
               this.carouselVisible = true;
             }
-          }, 400);
-          // 首次加载：轮播淡入完成后渐显渐变网点
-          setTimeout(() => {
-            this.getUIContext().animateTo({ expectedFrameRateRange: { min: 60, max: 120, expected: 120 }, duration: 800, curve: Curve.FastOutSlowIn }, () => {
-              this.dotsOpacity = 1;
-            });
-          }, 1500);
+            // 轮播图淡入完成后，渐显渐变网点
+            setTimeout(() => {
+              this.getUIContext().animateTo({ expectedFrameRateRange: { min: 60, max: 120, expected: 120 }, duration: 800, curve: Curve.FastOutSlowIn }, () => {
+                this.dotsOpacity = 1;
+              });
+            }, 800);
+          }, 500);
         } else if (this.isLandscape && this.showHomeCarouselLandscape && this.banners.length > 0) {
-          // 横屏首次加载：淡入左侧固定轮播图
+          // 横屏：左固定轮播图淡出→更新→淡入
           try {
-            this.getUIContext().animateTo({ expectedFrameRateRange: { min: 60, max: 120, expected: 120 }, duration: 1500, curve: Curve.FastOutSlowIn }, () => {
-              this.landscapeCarouselVisible = true;
+            this.getUIContext().animateTo({ expectedFrameRateRange: { min: 60, max: 120, expected: 120 }, duration: 400, curve: Curve.FastOutSlowIn }, () => {
+              this.landscapeCarouselVisible = false;
             });
           } catch (_) {
-            this.landscapeCarouselVisible = true;
+            this.landscapeCarouselVisible = false;
           }
+          setTimeout(() => {
+            this.updateBanners(uniqueItems);
+            if (!this.bgCoverUrl && this.banners.length > 0) {
+              this.bgCoverUrl = this.banners[0].coverUrl;
+            }
+            try {
+              this.getUIContext().animateTo({ expectedFrameRateRange: { min: 60, max: 120, expected: 120 }, duration: 800, curve: Curve.FastOutSlowIn }, () => {
+                this.landscapeCarouselVisible = true;
+              });
+            } catch (_) {
+              this.landscapeCarouselVisible = true;
+            }
+          }, 500);
         } else {
-          this.carouselVisible = false;
-          this.landscapeCarouselVisible = false;
+          // 首次加载或轮播图被禁用
+          this.updateBanners(uniqueItems);
+          if (!this.bgCoverUrl && this.banners.length > 0) {
+            this.bgCoverUrl = this.banners[0].coverUrl;
+            // ⭐ bgCoverUrl 首次设置，从透明度 0 平滑淡入
+            try {
+              this.getUIContext().animateTo({ expectedFrameRateRange: { min: 60, max: 120, expected: 120 }, duration: 1500, curve: Curve.FastOutSlowIn }, () => {
+                this.bgFade = 1;
+              });
+            } catch (_) {
+              this.bgFade = 1;
+            }
+          }
+          if (this.showHomeCarouselPortrait && !this.isLandscape && this.banners.length > 0) {
+            // 重置网点透明度（onPageShow 首次调用时可能已设为 1，此处确保从 0 开始渐显）
+            this.dotsOpacity = 0;
+            // 等待封面开始加载后再一起渐显，避免先显示边框和黑色背景
+            setTimeout(() => {
+              try {
+                this.getUIContext().animateTo({ expectedFrameRateRange: { min: 60, max: 120, expected: 120 }, duration: 600, curve: Curve.FastOutSlowIn }, () => {
+                  this.carouselVisible = true;
+                });
+              } catch (_) {
+                this.carouselVisible = true;
+              }
+            }, 400);
+            // 首次加载：轮播淡入完成后渐显渐变网点
+            setTimeout(() => {
+              this.getUIContext().animateTo({ expectedFrameRateRange: { min: 60, max: 120, expected: 120 }, duration: 800, curve: Curve.FastOutSlowIn }, () => {
+                this.dotsOpacity = 1;
+              });
+            }, 1500);
+          } else if (this.isLandscape && this.showHomeCarouselLandscape && this.banners.length > 0) {
+            // 横屏首次加载：淡入左侧固定轮播图
+            try {
+              this.getUIContext().animateTo({ expectedFrameRateRange: { min: 60, max: 120, expected: 120 }, duration: 1500, curve: Curve.FastOutSlowIn }, () => {
+                this.landscapeCarouselVisible = true;
+              });
+            } catch (_) {
+              this.landscapeCarouselVisible = true;
+            }
+          } else {
+            this.carouselVisible = false;
+            this.landscapeCarouselVisible = false;
+          }
         }
-      }
-      this.pageNum = 2;
-      logInfo(`刷新成功，获取到 ${uniqueItems.length} 条新视频，合并后共 ${combinedItems.length} 条`);
+        this.pageNum = 2;
+        logInfo(`刷新成功，获取到 ${uniqueItems.length} 条新视频，合并后共 ${combinedItems.length} 条`);
 
-      // ⭐ 刷新时不设置 hasMore = false，让加载更多时再判断
-      // 只有返回 0 条数据才说明没有更多了
-    } else {
-      this.hasMore = false;
+        // ⭐ 刷新时不设置 hasMore = false，让加载更多时再判断
+        // 只有返回 0 条数据才说明没有更多了
+      } else {
+        this.hasMore = false;
+      }
+      this.isLoading = false;
+    } finally {
+      if (generation === this.recommendationGeneration) this.onCardRefreshState?.(false);
     }
-    this.isLoading = false;
   }
 
 
@@ -2094,8 +2101,12 @@ export struct HomePage {
           if (hidden !== undefined) AppStorage.set('homeBarsHidden', hidden);
           AppNavigation.onChannelTouch(2, event);
         })
-        .onScrollStart(() => { AppNavigation.setChannelScrolling(2, true); })
+        .onScrollStart(() => {
+          this.onCardScrolling?.(true);
+          AppNavigation.setChannelScrolling(2, true);
+        })
         .onScrollStop(() => {
+          this.onCardScrolling?.(false);
           AppNavigation.setChannelScrolling(2, false);
           if (!this.homeUserScrollActive) return;
           this.homeUserScrollActive = false;

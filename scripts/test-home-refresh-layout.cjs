@@ -109,7 +109,7 @@ async function checkInitialRequests() {
     for (const count of [0, 10]) {
       Object.assign(page, { isLoadingData: false, loadGeneration: 0, pageSize: 20,
         isRefreshing: false, isLoading: count === 0,
-        readingPosition: { reset() {} },
+        readingPosition: { reset() {} }, revealedCardIds: new Set(),
         syncPlaybackListPrefetch: () => {},
         dataSource: { totalCount: () => count } });
       const pending = page.loadData(true);

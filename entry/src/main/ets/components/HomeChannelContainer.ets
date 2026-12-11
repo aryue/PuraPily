@@ -19,6 +19,7 @@ import { RegionChannelPage } from '../pages/RegionChannelPage';
 import { HOME_CHANNEL_CURVE, HOME_CHANNEL_DURATION } from '../utils/HomeChannelMotion';
 import { FrameCallback } from '@ohos.arkui.UIContext';
 import { IReusableInfo } from '@kit.ArkUI';
+import { HomeRefreshReusePools } from '../utils/HomeRefreshReusePools';
 
 const HIDDEN_RECOMMEND_CARD_LIMIT: number = 8;
 const RECOMMEND_POOL_QUIET_MS: number = 1500;
@@ -120,15 +121,73 @@ export struct HomeChannelContainer {
   private recommendTrimTimer: number = -1;
   private recommendTrimRevision: number = 0;
   private channelTouching: boolean = false;
+  private scrollingChannels: number = 0;
+  private refreshingChannels: number = 0;
+  private refreshReusePools: HomeRefreshReusePools = new HomeRefreshReusePools(
+    () => this.getUIContext(), () => this.canTrimRefreshPools());
+  @StorageProp('homeFeedActive') @Watch('onPoolActivityChange') poolHomeActive: boolean = false;
+  @StorageProp('homeNavCovered') @Watch('onPoolActivityChange') poolNavCovered: boolean = false;
+
+  private canTrimRefreshPools(): boolean {
+    if (AppStorage.get<boolean>('appInBackground') || AppStorage.get<boolean>('homeNavigationTransitioning') ||
+      this.refreshingChannels !== 0) return false;
+    // Covered home cards are safe to retire once the foreground navigation has settled.
+    if (AppStorage.get<boolean>('homeNavCovered') || AppStorage.get<boolean>('homeFeedActive') !== true) return true;
+    return this.activeChannel === this.channelIndex && !this.artworkTransition && !this.channelTouching &&
+      this.scrollingChannels === 0;
+  }
+
+  private onPoolActivityChange(): void {
+    this.cancelRecommendPoolTrim();
+    if (!this.poolHomeActive || this.poolNavCovered) this.scrollingChannels = 0;
+    this.scheduleRecommendPoolTrim();
+  }
+
+  private setChannelReusePool(channel: number, pool?: IReusableInfo): void {
+    this.cancelRecommendPoolTrim();
+    this.refreshReusePools.register(channel, pool);
+    if (!pool) {
+      this.scrollingChannels &= ~(1 << channel);
+      this.refreshingChannels &= ~(1 << channel);
+    }
+    this.scheduleRecommendPoolTrim();
+  }
+
+  private onCardRefreshState(channel: number, refreshing: boolean): void {
+    if (refreshing) {
+      this.refreshingChannels |= 1 << channel;
+      this.cancelRecommendPoolTrim();
+    } else {
+      this.refreshingChannels &= ~(1 << channel);
+      this.refreshReusePools.request(channel);
+      this.scheduleRecommendPoolTrim();
+    }
+  }
+
+  private onCardScrolling(channel: number, scrolling: boolean): void {
+    if (scrolling) {
+      this.scrollingChannels |= 1 << channel;
+      this.cancelRecommendPoolTrim();
+    } else {
+      this.scrollingChannels &= ~(1 << channel);
+      this.scheduleRecommendPoolTrim();
+    }
+  }
 
   private setRecommendReusePool(pool?: IReusableInfo): void {
     this.cancelRecommendPoolTrim();
     this.recommendReusePool = pool;
     this.recommendReuseCapacity = pool?.maxCount ?? 0;
+    this.refreshReusePools.register(2, pool);
+    if (!pool) {
+      this.scrollingChannels &= ~(1 << 2);
+      this.refreshingChannels &= ~(1 << 2);
+    }
     this.scheduleRecommendPoolTrim();
   }
 
   private cancelRecommendPoolTrim(): void {
+    this.refreshReusePools.interrupt();
     this.recommendTrimRevision++;
     if (this.recommendTrimTimer !== -1) {
       clearTimeout(this.recommendTrimTimer);
@@ -138,11 +197,15 @@ export struct HomeChannelContainer {
 
   private canTrimRecommendPool(): boolean {
     return this.activeChannel !== 2 && this.activeChannel === this.channelIndex &&
+      this.scrollingChannels === 0 && this.refreshingChannels === 0 && !this.refreshReusePools.hasPending(2) &&
       !this.artworkTransition && !this.channelTouching && AppStorage.get<boolean>('homeFeedActive') === true &&
+      !AppStorage.get<boolean>('homeNavCovered') &&
+      !AppStorage.get<boolean>('homeNavigationTransitioning') && !AppStorage.get<boolean>('appInBackground') &&
       (this.recommendReusePool?.maxCount ?? 0) > HIDDEN_RECOMMEND_CARD_LIMIT;
   }
 
   private scheduleRecommendPoolTrim(): void {
+    this.refreshReusePools.schedule();
     if (this.recommendTrimTimer !== -1 || !this.canTrimRecommendPool()) return;
     this.queueRecommendPoolTrim(++this.recommendTrimRevision, RECOMMEND_POOL_QUIET_MS);
   }
@@ -187,6 +250,7 @@ export struct HomeChannelContainer {
     AppStorage.setOrCreate('homeChannelTitleAnimating', false);
     this.cancelArtworkRelease();
     this.cancelRecommendPoolTrim();
+    this.refreshReusePools.dispose();
   }
 
   private showArtwork(from: number, to: number = from): void {
@@ -273,6 +337,7 @@ export struct HomeChannelContainer {
   private onTabsChange(index: number): void {
     const changed = this.activeChannel !== index;
     this.activeChannel = index;
+    this.scrollingChannels &= 1 << index;
     this.markChannelSettled(index);
     if (!this.artworkTransition) this.showArtwork(index);
     this.channelPosition = channelPagerIndex(index) + 1;
@@ -321,33 +386,47 @@ export struct HomeChannelContainer {
       Swiper(this.pagerController) {
         Stack() {
           if (this.channelRequested(1)) {
-            LivePage({ feedSearchHeight: this.feedSearchHeight(1) })
+            LivePage({ feedSearchHeight: this.feedSearchHeight(1),
+              onCardRefreshState: (refreshing: boolean) => this.onCardRefreshState(1, refreshing),
+              onCardScrolling: (scrolling: boolean) => this.onCardScrolling(1, scrolling) })
           }
         }.width('100%').height('100%').visibility(this.slotVisibility(0))
         Stack() {
           if (this.channelRequested(2)) {
             HomePage({ feedSearchHeight: this.feedSearchHeight(2), externalScroller: this.externalScroller,
-              onCardReusePool: (pool?: IReusableInfo) => this.setRecommendReusePool(pool) })
+              onCardReusePool: (pool?: IReusableInfo) => this.setRecommendReusePool(pool),
+              onCardRefreshState: (refreshing: boolean) => this.onCardRefreshState(2, refreshing),
+              onCardScrolling: (scrolling: boolean) => this.onCardScrolling(2, scrolling) })
           }
         }.width('100%').height('100%').visibility(this.slotVisibility(1))
         Stack() {
           if (this.channelRequested(3)) {
-            DiscoverPage({ feedSearchHeight: this.feedSearchHeight(3), externalScroller: this.discoverScroller, prepareOffscreenRows: this.channelHasSettled(3) })
+            DiscoverPage({ feedSearchHeight: this.feedSearchHeight(3), externalScroller: this.discoverScroller, prepareOffscreenRows: this.channelHasSettled(3),
+              onCardRefreshState: (refreshing: boolean) => this.onCardRefreshState(3, refreshing),
+              onCardScrolling: (scrolling: boolean) => this.onCardScrolling(3, scrolling) })
           }
         }.width('100%').height('100%').visibility(this.slotVisibility(2))
         Stack() {
           if (this.channelRequested(0)) {
-            RegionChannelPage({ feedSearchHeight: this.feedSearchHeight(0), prepareOffscreenRows: this.channelHasSettled(0) })
+            RegionChannelPage({ feedSearchHeight: this.feedSearchHeight(0), prepareOffscreenRows: this.channelHasSettled(0),
+              onCardRefreshState: (refreshing: boolean) => this.onCardRefreshState(0, refreshing),
+              onCardScrolling: (scrolling: boolean) => this.onCardScrolling(0, scrolling) })
           }
         }.width('100%').height('100%').visibility(this.slotVisibility(3))
         Stack() {
           if (this.channelRequested(4)) {
-            PgcChannelPage({ feedSearchHeight: this.feedSearchHeight(4), seasonType: 1, channelIndex: 4, prepareOffscreenRows: this.channelHasSettled(4) })
+            PgcChannelPage({ feedSearchHeight: this.feedSearchHeight(4), seasonType: 1, channelIndex: 4, prepareOffscreenRows: this.channelHasSettled(4),
+              onCardRefreshState: (refreshing: boolean) => this.onCardRefreshState(4, refreshing),
+              onCardScrolling: (scrolling: boolean) => this.onCardScrolling(4, scrolling),
+              onCardReusePool: (pool?: IReusableInfo) => this.setChannelReusePool(4, pool) })
           }
         }.width('100%').height('100%').visibility(this.slotVisibility(4))
         Stack() {
           if (this.channelRequested(5)) {
-            PgcChannelPage({ feedSearchHeight: this.feedSearchHeight(5), seasonType: 2, channelIndex: 5, prepareOffscreenRows: this.channelHasSettled(5) })
+            PgcChannelPage({ feedSearchHeight: this.feedSearchHeight(5), seasonType: 2, channelIndex: 5, prepareOffscreenRows: this.channelHasSettled(5),
+              onCardRefreshState: (refreshing: boolean) => this.onCardRefreshState(5, refreshing),
+              onCardScrolling: (scrolling: boolean) => this.onCardScrolling(5, scrolling),
+              onCardReusePool: (pool?: IReusableInfo) => this.setChannelReusePool(5, pool) })
           }
         }.width('100%').height('100%').visibility(this.slotVisibility(5))
       }

@@ -54,7 +54,11 @@ async function main() {
     replaceForViewport(a, batch) { assert.equal(batch, 2); this.staged++; this.reloadItems(a); },
     totalCount() { return this.items.length; } });
   const scroller = () => ({ currentOffset: () => ({ yOffset: 120 }), scrollTo(args) { p.lastOffset = args.yOffset; } });
-  Object.assign(p, { generation: 0, selectedRid: 0, ids: new Set(), regionStates: new Map(), page: 1, itemCount: 0,
+  const refreshStates = [];
+  Object.assign(p, { generation: 0, pendingRefreshes: 0,
+    revealedCardIds: new Set(['0:removed', '211:removed', '211:new', '5:retained']),
+    onCardRefreshState: value => refreshStates.push(value),
+    selectedRid: 0, ids: new Set(), regionStates: new Map(), page: 1, itemCount: 0,
     activePane: 0, paneRids: [0,0], paneCounts: [0,0], paneLoaded: [false,false],
     readingPositions: [{ reset() {} }, { reset() {} }],
     paneDataSources: [source(), source()], paneScrollers: [scroller(), scroller()],
@@ -75,7 +79,11 @@ async function main() {
   p.selectedRid = 211;
   const newRequest = p.loadRanking(true);
   newResolve([{ id: 'new' }]); await newRequest;
+  assert.deepEqual(refreshStates, [true], 'do not allow cleanup while an earlier category refresh is still in flight');
   oldResolve([{ id: 'old' }]); await oldRequest;
+  assert.deepEqual(refreshStates, [true, false], 'the last completed request releases the refresh gate');
+  assert.deepEqual(Array.from(p.revealedCardIds), ['211:new', '5:retained'],
+    'refresh removes obsolete entrance IDs while preserving retained videos and other categories');
   assert.deepEqual(p.currentDataSource().items.map(r => r.id), ['new'], 'late old category cannot overwrite selected category');
   assert.equal(p.regionState(0).items[0].id, 'old', 'offscreen first load is retained for later visits');
   let requests = 0;

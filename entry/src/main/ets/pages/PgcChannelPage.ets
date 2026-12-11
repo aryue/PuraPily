@@ -20,7 +20,7 @@ import { publishHomeScrollOffset, scrollHomeFeedToTop } from '../utils/HomeScrol
  * - 双列瀑布流卡片 + 下拉刷新 + 上拉加载更多
  * - 点击卡片 → VideoPlayerPage（传 mediaId，复用搜索页 PGC 跳转方式）
  */
-import { curves, display, mediaquery, UIUtils } from '@kit.ArkUI';
+import { curves, display, mediaquery, UIUtils, IReusableInfo } from '@kit.ArkUI';
 import { common } from '@kit.AbilityKit';
 import { preferences } from '@kit.ArkData';
 import { logError } from '../utils/Logger';
@@ -40,6 +40,9 @@ const PGC_IDLE_CACHE_ROWS: number = PGC_PREFETCH_ROWS + 1;
 
 @Component({ freezeWhenInactive: true, reusePool: 'perInstance', poolAccepts: [PgcSeasonCard] })
 export struct PgcChannelPage {
+  onCardReusePool?: (info?: IReusableInfo) => void;
+  onCardRefreshState?: (refreshing: boolean) => void;
+  onCardScrolling?: (scrolling: boolean) => void;
   private entranceRows: HomeEntranceRows = new HomeEntranceRows();
   private readingPosition: HomeChannelReadingPosition = new HomeChannelReadingPosition();
   private revealedCardIds: Set<string> = new Set<string>();
@@ -152,7 +155,10 @@ export struct PgcChannelPage {
 
   aboutToAppear() {
     const pool = UIUtils.getCustomComponentContext(this).getReusePool()?.getReusableInfo(PgcSeasonCard);
-    if (pool && !Array.isArray(pool)) pool.maxCount = this.gridColumns() * 2;
+    if (pool && !Array.isArray(pool)) {
+      pool.maxCount = this.gridColumns() * 2;
+      this.onCardReusePool?.(pool);
+    }
     this.setupMediaQuery();
     this.loadPanelLocked();
     this.loadData(true);
@@ -180,6 +186,7 @@ export struct PgcChannelPage {
   }
 
   aboutToDisappear() {
+    this.onCardReusePool?.();
     this.loadGeneration++;
     this.readingPosition.reset();
     if (this.landscapeListener) {
@@ -232,6 +239,7 @@ export struct PgcChannelPage {
   private async loadData(isRefresh: boolean, silent: boolean = false): Promise<void> {
     if (isRefresh) {
       if (this.isLoadingData && !silent) return;
+      this.onCardRefreshState?.(true);
       this.loadGeneration++;
       this.isLoadingMore = false;
       this.readingPosition.reset();
@@ -255,6 +263,10 @@ export struct PgcChannelPage {
         return;
       }
       if (isRefresh) {
+        const retainedIds = new Set(list.map((item: PgcSeason) => String(item.seasonId)));
+        this.revealedCardIds.forEach((id: string) => {
+          if (!retainedIds.has(id)) this.revealedCardIds.delete(id);
+        });
         this.dataSource.replaceForViewport(list, this.gridColumns(), this.getUIContext());
       } else {
         this.dataSource.addItems(list);
@@ -266,6 +278,7 @@ export struct PgcChannelPage {
         if (isRefresh) {
           this.isLoadingData = false;
           this.isRefreshing = false;
+          this.onCardRefreshState?.(false);
         }
         else this.isLoadingMore = false;
       }
@@ -974,11 +987,13 @@ export struct PgcChannelPage {
         maxCount: this.prepareOffscreenRows ? PGC_IDLE_CACHE_ROWS : 0 }, false)
       .scrollBar(BarState.Off).edgeEffect(EdgeEffect.Spring).backgroundColor('transparent')
       .onScrollStart(() => {
+        this.onCardScrolling?.(true);
         const returning = AppNavigation.setChannelScrolling(this.channelIndex, true);
         this.cacheMinRows = returning ? 0 : PGC_PREFETCH_ROWS;
       })
       .onScrollStop(() => {
         this.cacheMinRows = PGC_IDLE_CACHE_ROWS;
+        this.onCardScrolling?.(false);
         AppNavigation.setChannelScrolling(this.channelIndex, false);
         this.readingPosition.remember(this.getUIContext(), this.scroller,
           homeHeaderTopInset(this.statusBarHeight, this.hideStatusBar, HOME_SEARCH_ROW_HEIGHT));

@@ -33,6 +33,8 @@ class RegionContentState {
 /** 首页分区：完整左侧列表，右侧展示对应的视频或节目索引。 */
 @Component
 export struct RegionChannelPage {
+  onCardRefreshState?: (refreshing: boolean) => void;
+  onCardScrolling?: (scrolling: boolean) => void;
   @Prop prepareOffscreenRows: boolean = true;
   private entranceRows: HomeEntranceRows[] = [new HomeEntranceRows(), new HomeEntranceRows()];
   private readingPositions: HomeChannelReadingPosition[] = [new HomeChannelReadingPosition(), new HomeChannelReadingPosition()];
@@ -111,6 +113,7 @@ export struct RegionChannelPage {
   @State refreshReady: boolean = false;
   @State private contentWidth: number = 300;
   private generation: number = 0;
+  private pendingRefreshes: number = 0;
   private disposed: boolean = false;
   private page: number = 1;
   private ids: Set<string> = new Set();
@@ -210,6 +213,13 @@ export struct RegionChannelPage {
       items.forEach(item => {
         if (item.id && !ids.has(item.id) && !VideoCardFeedback.isDismissed(item.id, item.ownerMid)) { ids.add(item.id); all.push(item); }
       });
+      if (refresh) {
+        const prefix = `${rid}:`;
+        const retainedIds = new Set(all.map((item: RecommendItem) => prefix + item.id));
+        this.revealedCardIds.forEach((id: string) => {
+          if (id.startsWith(prefix) && !retainedIds.has(id)) this.revealedCardIds.delete(id);
+        });
+      }
       state.items = all;
       state.page = page;
       state.loaded = true;
@@ -230,7 +240,10 @@ export struct RegionChannelPage {
     const generation = refresh ? ++this.generation : this.generation;
     const rid = this.selectedRid;
     const page = refresh ? 1 : state.page + 1;
-    if (refresh) this.isRefreshing = !initial;
+    if (refresh) {
+      if (++this.pendingRefreshes === 1) this.onCardRefreshState?.(true);
+      this.isRefreshing = !initial;
+    }
     else this.loadingMore = true;
     try {
       if (!initial || !state.pending) {
@@ -249,6 +262,7 @@ export struct RegionChannelPage {
       }
     }
     finally {
+      if (refresh && --this.pendingRefreshes === 0) this.onCardRefreshState?.(false);
       if (generation === this.generation && !this.transitionActive) {
         this.isLoading = false;
         this.isRefreshing = false;
@@ -292,6 +306,7 @@ export struct RegionChannelPage {
     if (to < 0) return;
     const direction: number = to > from ? 1 : -1;
     const outgoing = this.regionState(this.selectedRid);
+    this.onCardScrolling?.(false);
     if (outgoing.loaded) outgoing.offset = this.currentScroller().currentOffset().yOffset;
     ++this.generation;
     this.transitionDirection = direction;
@@ -450,9 +465,11 @@ export struct RegionChannelPage {
         publishHomeScrollOffset(offset);
       })
       .onScrollStart(() => {
+        if (pane === this.activePane) this.onCardScrolling?.(true);
         if (pane === this.activePane) this.startReturnScroll(this.paneScrollers[pane]);
       })
       .onScrollStop(() => {
+        if (pane === this.activePane) this.onCardScrolling?.(false);
         this.stopReturnScroll(this.paneScrollers[pane]);
         this.readingPositions[pane].remember(this.getUIContext(), this.paneScrollers[pane],
           homeHeaderTopInset(this.statusBarHeight, this.hideStatusBar, HOME_SEARCH_ROW_HEIGHT));

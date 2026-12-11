@@ -4,6 +4,7 @@ import { PageWallpaper } from '../components/PageWallpaper';
 import { NativeHeaderGlass } from '../components/NativeHeaderGlass';
 import { HomeCardMorph } from '../services/HomeCardMorph';
 import { AppNavigation } from '../services/AppNavigation';
+import { HomeRefreshReusePools } from '../utils/HomeRefreshReusePools';
 import { NavRouteShell } from '../components/NavRouteShell';
 import { HOME_SEARCH_ROW_HEIGHT, HOME_CHANNEL_ROW_HEIGHT } from '../utils/HomeHeaderLayout';
 import { HOME_CHANNEL_CURVE, HOME_CHANNEL_DURATION } from '../utils/HomeChannelMotion';
@@ -91,7 +92,12 @@ struct Index {
     // Keeps the shared-element switch snapshot in the same lifecycle order as the old
     // pageTransition path; card clicks can only happen after this page has appeared.
     HomeCardMorph.primeExitInstant();
+    AppStorage.setOrCreate('homeNavigationTransitioning', false);
     this.pageStack.setInterception({
+      willShow: (): void => {
+        AppStorage.setOrCreate('homeNavigationTransitioning', true);
+        HomeRefreshReusePools.notifyActivityChanged();
+      },
       didShow: (): void => { this.onNavigationChanged(); }
     });
     AppNavigation.bind(this.pageStack);
@@ -179,6 +185,7 @@ struct Index {
     }
     this.homeSurfaceActive = surfaceActive;
     this.homeSurfaceInitialized = true;
+    HomeRefreshReusePools.notifyActivityChanged();
     if (this.minimalMode || this.activeTab !== 0) IjkWarmPool.get().activateHomeScene('');
     this.updateMessagePolling();
     this.updateSearchVisibility();
@@ -291,6 +298,7 @@ struct Index {
 
   private onNavigationChanged(): void {
     this.navStackDepth = this.pageStack.size();
+    AppStorage.setOrCreate('homeNavigationTransitioning', false);
     AppNavigation.emitTopChanged();
     this.updateHomeActivity();
     this.consumeGoHomeRequest();

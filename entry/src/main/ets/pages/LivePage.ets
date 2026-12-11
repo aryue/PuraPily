@@ -53,6 +53,8 @@ interface AreaTab {
 
 @Component({ freezeWhenInactive: true })
 export struct LivePage {
+  onCardRefreshState?: (refreshing: boolean) => void;
+  onCardScrolling?: (scrolling: boolean) => void;
   private entranceRows: HomeEntranceRows = new HomeEntranceRows();
   private readingPosition: HomeChannelReadingPosition = new HomeChannelReadingPosition();
   private revealedCardIds: Set<string> = new Set<string>();
@@ -276,6 +278,7 @@ export struct LivePage {
   }
 
   private async loadLiveRooms(isRefresh: boolean): Promise<void> {
+    if (isRefresh) this.onCardRefreshState?.(true);
     try {
       if (isRefresh) {
         this.readingPosition.reset();
@@ -302,6 +305,10 @@ export struct LivePage {
       }
 
       if (isRefresh) {
+        const retainedIds = new Set(uniqueRooms.map((room: LiveFeedRoom) => String(room.roomId)));
+        this.revealedCardIds.forEach((id: string) => {
+          if (!retainedIds.has(id)) this.revealedCardIds.delete(id);
+        });
         this.dataSource.replaceForViewport(uniqueRooms, this.gridColumns, this.getUIContext());
       } else {
         this.dataSource.addItems(uniqueRooms);
@@ -315,6 +322,7 @@ export struct LivePage {
       this.isLoading = false;
       this.isRefreshing = false;
       this.isLoadingMore = false;
+      if (isRefresh) this.onCardRefreshState?.(false);
     }
   }
 
@@ -736,13 +744,17 @@ export struct LivePage {
             if (hidden !== undefined) AppStorage.set('homeBarsHidden', hidden);
             AppNavigation.onChannelTouch(1, event);
           })
-          .onScrollStart(() => { AppNavigation.setChannelScrolling(1, true); })
+          .onScrollStart(() => {
+            this.onCardScrolling?.(true);
+            AppNavigation.setChannelScrolling(1, true);
+          })
           .onSizeChange(() => {
             if (this.feedLaidOut) return;
             this.feedLaidOut = true;
             if (this.feedSearchHeight === 0) this.alignFeedStart();
           })
           .onScrollStop(() => {
+            this.onCardScrolling?.(false);
             AppNavigation.setChannelScrolling(1, false);
             this.readingPosition.remember(this.getUIContext(), this.scroller,
               homeHeaderTopInset(this.statusBarHeight, this.hideStatusBar, HOME_SEARCH_ROW_HEIGHT));

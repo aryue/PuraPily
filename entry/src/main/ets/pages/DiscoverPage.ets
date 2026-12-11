@@ -29,6 +29,8 @@ import { PlaybackViewportFrameCallback } from '../utils/PlaybackViewportFrameCal
 
 @Component({ freezeWhenInactive: true })
 export struct DiscoverPage {
+  onCardRefreshState?: (refreshing: boolean) => void;
+  onCardScrolling?: (scrolling: boolean) => void;
   @Prop prepareOffscreenRows: boolean = true;
   private entranceRows: HomeEntranceRows = new HomeEntranceRows();
   private readingPosition: HomeChannelReadingPosition = new HomeChannelReadingPosition();
@@ -273,6 +275,7 @@ export struct DiscoverPage {
 
   private async loadData(refresh: boolean = false) {
     if (refresh) {
+      this.onCardRefreshState?.(true);
       this.readingPosition.reset();
       this.pageNum = 1;
       this.hasMore = true;
@@ -282,33 +285,41 @@ export struct DiscoverPage {
       if (this.isLoadingMore || !this.hasMore) return;
       this.isLoadingMore = true;
     }
-    // 规则过滤发生在接口层；整页都被过滤时继续取下一页，避免首屏直接空白。
-    let filteredItems: RecommendItem[] = [];
-    let lastRawCount: number = 0;
-    let attempts: number = 0;
-    while (attempts < 3) {
-      const newItems = await getPopularVideos(this.pageNum, this.pageSize);
-      lastRawCount = newItems.length;
-      filteredItems = UserBehaviorService.filterBlockedUploadersOnly(newItems);
-      this.pageNum++;
-      attempts++;
-      if (filteredItems.length > 0 || newItems.length < this.pageSize) break;
-    }
-    if (filteredItems.length > 0) {
-      if (refresh) {
-        this.playbackVisibleIndexes.clear();
-        this.playbackFirstIndex = 0;
-        this.dataSource.replaceForViewport(filteredItems, this.columnCount, this.getUIContext());
-      } else {
-        this.dataSource.addItems(filteredItems);
+    try {
+      // 规则过滤发生在接口层；整页都被过滤时继续取下一页，避免首屏直接空白。
+      let filteredItems: RecommendItem[] = [];
+      let lastRawCount: number = 0;
+      let attempts: number = 0;
+      while (attempts < 3) {
+        const newItems = await getPopularVideos(this.pageNum, this.pageSize);
+        lastRawCount = newItems.length;
+        filteredItems = UserBehaviorService.filterBlockedUploadersOnly(newItems);
+        this.pageNum++;
+        attempts++;
+        if (filteredItems.length > 0 || newItems.length < this.pageSize) break;
       }
-    } else {
-      this.hasMore = lastRawCount >= this.pageSize;
+      if (filteredItems.length > 0) {
+        if (refresh) {
+          this.playbackVisibleIndexes.clear();
+          this.playbackFirstIndex = 0;
+          const retainedIds = new Set(filteredItems.map((item: RecommendItem) => item.id));
+          this.revealedCardIds.forEach((id: string) => {
+            if (!retainedIds.has(id)) this.revealedCardIds.delete(id);
+          });
+          this.dataSource.replaceForViewport(filteredItems, this.columnCount, this.getUIContext());
+        } else {
+          this.dataSource.addItems(filteredItems);
+        }
+      } else {
+        this.hasMore = lastRawCount >= this.pageSize;
+      }
+      this.isLoading = false;
+      this.isRefreshing = false;
+      this.isLoadingMore = false;
+      this.syncPlaybackListPrefetch();
+    } finally {
+      if (refresh) this.onCardRefreshState?.(false);
     }
-    this.isLoading = false;
-    this.isRefreshing = false;
-    this.isLoadingMore = false;
-    this.syncPlaybackListPrefetch();
   }
 
 
@@ -576,8 +587,12 @@ export struct DiscoverPage {
         if (hidden !== undefined) AppStorage.set('homeBarsHidden', hidden);
         AppNavigation.onChannelTouch(3, event);
       })
-      .onScrollStart(() => { AppNavigation.setChannelScrolling(3, true); })
+      .onScrollStart(() => {
+        this.onCardScrolling?.(true);
+        AppNavigation.setChannelScrolling(3, true);
+      })
       .onScrollStop(() => {
+        this.onCardScrolling?.(false);
         AppNavigation.setChannelScrolling(3, false);
         this.readingPosition.remember(this.getUIContext(), this.externalScroller,
           homeHeaderTopInset(this.statusBarHeight, this.hideStatusBar, HOME_SEARCH_ROW_HEIGHT));

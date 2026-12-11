@@ -59,7 +59,7 @@ const settleMethods = ['channelHasSettled', 'markChannelSettled'].map(name =>
 const timerQueue = new Map();
 const idleQueue = [];
 let timerId = 0;
-const appStorage = { get: () => true, setOrCreate() {} };
+const appStorage = { get: key => key === 'homeFeedActive', setOrCreate() {} };
 const touch = { Down: 0, Move: 1, Up: 2, Cancel: 3 };
 const createChannel = new Function('AppStorage', 'TouchType', 'setTimeout', 'clearTimeout', 'ChannelIdleFrame', `
   const HIDDEN_RECOMMEND_CARD_LIMIT = 8;
@@ -80,6 +80,8 @@ const channel = createChannel(appStorage, touch, (callback, delay) => {
   constructor(run) { this.run = run; }
 });
 Object.assign(channel, {
+  refreshReusePools: { interrupt() {}, register() {}, schedule() {}, hasPending: () => false },
+  scrollingChannels: 0, refreshingChannels: 0,
   activeChannel: 2, channelIndex: 2, requestedChannels: 1 << 2, artworkTransition: false, channelTouching: false,
   recommendTrimTimer: -1, recommendTrimRevision: 0,
   getUIContext: () => ({ postFrameCallback: cb => idleQueue.push(cb) })
@@ -147,7 +149,7 @@ for (const id of [3, 0, 1, 5, 4, 2]) {
 }
 assert.equal(channel.settledChannels, 63, 'warm visits retain the normal cache for every committed channel');
 assert.match(container, /this\.markChannelSettled\(this\.activeChannel\)/);
-assert.match(container, /this\.activeChannel = index;\s*this\.markChannelSettled\(index\)/);
+assert.match(container, /this\.activeChannel = index;\s*this\.scrollingChannels &= 1 << index;\s*this\.markChannelSettled\(index\)/);
 for (const id of [3, 0, 4, 5]) assert.ok(container.includes(`prepareOffscreenRows: this.channelHasSettled(${id})`));
 assert.match(read('pages/DiscoverPage.ets'), /\.cachedCount\(this\.prepareOffscreenRows \? 4 : 0\)/);
 assert.match(read('pages/RegionChannelPage.ets'), /\.cachedCount\(this\.prepareOffscreenRows \? 8 : 0\)/);
