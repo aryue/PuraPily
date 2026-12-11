@@ -486,6 +486,7 @@ export struct DiscoverPage {
   @Builder
   VideoCard(item: RecommendItem) {
     VideoListItem({
+      titleFontSize: 14,
       availableWidth: this.cardWidth(), showDivider: false,
       title: item.title, cover: resizeImageUrl(item.coverUrl, 640), homeChannel: 3, coverElementId: this.coverElementId(item), duration: item.duration,
       videoId: item.pgcSeasonId > 0 ? '' : item.id, ownerMid: item.ownerMid,

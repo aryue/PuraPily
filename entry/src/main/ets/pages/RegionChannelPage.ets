@@ -417,7 +417,7 @@ export struct RegionChannelPage {
               revealedCardIds: this.revealedCardIds
             }) {
               VideoListItem({ title: item.title, cover: resizeImageUrl(item.coverUrl, 640), homeChannel: 0, coverElementId: this.coverElementId(item, pane), duration: item.duration, owner: item.ownerName,
-                availableWidth: this.contentItemWidth(), showDivider: false,
+                availableWidth: this.contentItemWidth(), showDivider: false, titleFontSize: 14,
                 videoId: item.pgcSeasonId > 0 ? '' : item.id, ownerMid: item.ownerMid,
                 playCount: item.pgcSeasonId > 0 ? -1 : item.playCount,
                 dateText: videoListPublished(item.pubdate), detailText: item.rcmdReason,

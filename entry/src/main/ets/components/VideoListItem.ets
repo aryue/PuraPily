@@ -41,6 +41,7 @@ export struct VideoListItem {
   @Prop availableWidth: number = 0;
   @Prop radius: number = 8;
   @Prop title: string = '';
+  @Prop titleFontSize: number = 14;
   @Prop cover: string = '';
   @Prop homeChannel: number = -1;
   @Prop coverElementId: string = '';
@@ -145,7 +146,7 @@ export struct VideoListItem {
               Image(this.cover).width('100%').height('100%').objectFit(ImageFit.Cover).autoResize(true).draggable(false)
             }
             if (this.duration > 0) {
-              Text(videoListDuration(this.duration)).fontSize(10).maxFontScale(1).fontColor('#FFFFFF')
+              Text(videoListDuration(this.duration)).fontSize(10).fontColor('#FFFFFF')
                 .padding({ left: 4, right: 4, top: 2, bottom: 2 })
                 // .backgroundColor('#66000000').borderRadius(2).margin(4)
             }
@@ -154,12 +155,12 @@ export struct VideoListItem {
             .visibility(this.coverElementId && this.flyingCard === this.coverElementId ? Visibility.Hidden : Visibility.Visible)
             .borderRadius(this.radius).clip(true).backgroundColor(this.isDarkMode ? '#242628' : '#E3E5E7')
           Column() {
-            Text(this.title).fontSize(16).maxFontScale(1).lineHeight(21).maxLines(2).flexShrink(0)
+            Text(this.title).fontSize(this.titleFontSize).lineHeight(21).maxLines(2).flexShrink(0)
               .textOverflow({ overflow: TextOverflow.Ellipsis })
               .fontColor(this.isDarkMode ? '#F2F4F8' : '#18191C').width('100%')
             Blank()
             if (this.tag) {
-              Text(this.tag).fontSize(10).maxFontScale(1).fontColor(this.isDarkMode ? '#FFC2A6' : '#923914').maxLines(1)
+              Text(this.tag).fontSize(10).fontColor(this.isDarkMode ? '#FFC2A6' : '#923914').maxLines(1)
                 .textOverflow({ overflow: TextOverflow.Ellipsis })
                 .padding({ left: 4, right: 4, top: 1, bottom: 1 })
                 .border({ width: 0.5, color: '#A65336', radius: 2 }).margin({ bottom: 3 })
@@ -171,7 +172,7 @@ export struct VideoListItem {
             if (this.owner) {
               Row({ space: 4 }) {
                 Image($r('app.media.ref_up')).width(14).height(14).fillColor(this.secondaryColor())
-                Text(this.owner).fontSize(12).maxFontScale(1).fontColor(this.secondaryColor()).maxLines(1)
+                Text(this.owner).fontSize(12).fontColor(this.secondaryColor()).maxLines(1)
                   .textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
               }.width('100%').height(17)
             }
@@ -185,14 +186,14 @@ export struct VideoListItem {
                 if (this.playCount >= 0) {
                   Image($r('app.media.ref_play')).width(14).height(14).fillColor(this.secondaryColor())
                 }
-                Text(this.detailText || this.statsText()).fontSize(12).maxFontScale(1).fontColor(this.secondaryColor())
+                Text(this.detailText || this.statsText()).fontSize(12).fontColor(this.secondaryColor())
                   .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
                 if (this.progress >= 0) {
                   Stack() {
                     Progress({ value: Math.max(0, Math.min(100, this.progress)), total: 100, type: ProgressType.Ring })
                       .width(22).height(22).color('#FB7299').style({ strokeWidth: 2 })
                     Text(Math.round(Math.max(0, Math.min(100, this.progress))).toString())
-                      .fontSize(8).maxFontScale(1).fontColor(this.secondaryColor())
+                      .fontSize(8).fontColor(this.secondaryColor())
                   }.width(22).height(22)
                 }
                 VideoCardMoreButton({ title: this.title, videoId: this.videoId, ownerMid: this.ownerMid, actionText: this.primaryActionText, onActivate: this.onActivate, onMore: this.onMore })

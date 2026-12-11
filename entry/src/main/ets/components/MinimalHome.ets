@@ -221,6 +221,7 @@ export struct MinimalHome {
           this.SearchBar()
           if (this.item) {
             VideoListItem({
+              titleFontSize: 14,
               title: this.item.title || this.item.bvid || (this.item.epId ? 'ep' + this.item.epId : 'av' + this.item.aid),
               cover: resizeImageUrl(this.item.cover, 640), updateText: '继续观看',
               detailText: '上次看到 ' + videoListDuration(this.item.position),
