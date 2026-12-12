@@ -99,6 +99,7 @@ export struct LivePage {
 
   @Prop @Watch('alignFeedStart') feedSearchHeight: number = HOME_SEARCH_ROW_HEIGHT;
   @StorageProp('isLandscape') landscapeHeader: boolean = false;
+  @StorageProp('homeBlurHeader') homeBlurHeader: boolean = true;
   @StorageLink('statusBarHeight') statusBarHeight: number = 0;
   @StorageLink('hideStatusBar') hideStatusBar: boolean = false;
   @StorageProp('reselectHomeChannel1') @Watch('onReselectHome') reselectHomeFlag: number = 0;
@@ -165,7 +166,7 @@ export struct LivePage {
   private readonly TAB_BAR_HEIGHT: number = 56;
   private headerTopInset(): number {
     // Match the visible popular card edge, including VideoListItem's top spacing.
-    return homeHeaderTopInset(this.statusBarHeight, this.hideStatusBar, HOME_SEARCH_ROW_HEIGHT, this.landscapeHeader) + this.cardListMargin / 2;
+    return homeHeaderTopInset(this.statusBarHeight, this.hideStatusBar, HOME_SEARCH_ROW_HEIGHT, this.landscapeHeader, this.homeBlurHeader) + this.cardListMargin / 2;
   }
 
   private visibleFilterHeight(): number {
@@ -734,7 +735,7 @@ export struct LivePage {
             .width('100%')
             // Share the current home header and filter heights when entering this channel.
             .padding({
-              top: this.isLoading && this.dataSource.totalCount() === 0 ? homeHeaderTopInset(this.statusBarHeight, this.hideStatusBar, HOME_SEARCH_ROW_HEIGHT, this.landscapeHeader) : this.headerTopInset() + this.visibleFilterHeight(),
+              top: this.isLoading && this.dataSource.totalCount() === 0 ? homeHeaderTopInset(this.statusBarHeight, this.hideStatusBar, HOME_SEARCH_ROW_HEIGHT, this.landscapeHeader, this.homeBlurHeader) : this.headerTopInset() + this.visibleFilterHeight(),
               bottom: this.floatingBottomBar ? 84 + this.navIndicatorHeight : 0
             })
           }
@@ -759,7 +760,7 @@ export struct LivePage {
             this.onCardScrolling?.(false);
             AppNavigation.setChannelScrolling(1, false);
             this.readingPosition.remember(this.getUIContext(), this.scroller,
-              homeHeaderTopInset(this.statusBarHeight, this.hideStatusBar, HOME_SEARCH_ROW_HEIGHT, this.landscapeHeader));
+              homeHeaderTopInset(this.statusBarHeight, this.hideStatusBar, HOME_SEARCH_ROW_HEIGHT, this.landscapeHeader, this.homeBlurHeader));
           })
           .onWillScroll((_, yOffset: number, _state: ScrollState, source: ScrollSource) => {
             this.readingPosition.onScroll(source);
@@ -795,7 +796,7 @@ export struct LivePage {
     const columns = width >= 840 ? 5 : width >= 600 ? 3 : 2;
     if (AppStorage.get<number>('homeChannelIndex') === 1 && AppStorage.get<boolean>('homeFeedActive')) {
       this.readingPosition.resize(this.getUIContext(), this.scroller,
-        homeHeaderTopInset(this.statusBarHeight, this.hideStatusBar, HOME_SEARCH_ROW_HEIGHT, this.landscapeHeader), columns,
+        homeHeaderTopInset(this.statusBarHeight, this.hideStatusBar, HOME_SEARCH_ROW_HEIGHT, this.landscapeHeader, this.homeBlurHeader), columns,
         (width - 24 - (columns - 1) * this.cardListMargin) / columns, this.cardListMargin);
     }
     this.gridWidth = width;

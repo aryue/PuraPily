@@ -91,6 +91,7 @@ export struct PgcChannelPage {
 
   @Prop @Watch('alignFeedStart') feedSearchHeight: number = HOME_SEARCH_ROW_HEIGHT;
   @StorageProp('isLandscape') landscapeHeader: boolean = false;
+  @StorageProp('homeBlurHeader') @Watch('alignFeedStart') homeBlurHeader: boolean = true;
   @StorageLink('statusBarHeight') statusBarHeight: number = 0;
   @StorageLink('navIndicatorHeight') navIndicatorHeight: number = 0;
   @StorageLink('hideStatusBar') hideStatusBar: boolean = false;
@@ -229,7 +230,7 @@ export struct PgcChannelPage {
   }
 
   private feedStartInset(): number {
-    return homeHeaderTopInset(this.statusBarHeight, this.hideStatusBar, HOME_SEARCH_ROW_HEIGHT, this.landscapeHeader) +
+    return homeHeaderTopInset(this.statusBarHeight, this.hideStatusBar, HOME_SEARCH_ROW_HEIGHT, this.landscapeHeader, this.homeBlurHeader) +
         (this.isLoading && this.dataSource.totalCount() === 0 ? 0 : this.cardListMargin / 2);
   }
 
@@ -944,7 +945,7 @@ export struct PgcChannelPage {
   /** ⭐ 横屏侧栏面板固定高度：屏高 − 顶部标题栏区 − 底部 100vp 边距 */
   private getPanelFixedHeight(): number {
     const screenH: number = display.getDefaultDisplaySync().height / display.getDefaultDisplaySync().densityPixels;
-    const topPad: number = homeHeaderTopInset(this.statusBarHeight, this.hideStatusBar, HOME_SEARCH_ROW_HEIGHT, this.landscapeHeader) + this.cardListMargin / 2;
+    const topPad: number = homeHeaderTopInset(this.statusBarHeight, this.hideStatusBar, HOME_SEARCH_ROW_HEIGHT, this.landscapeHeader, this.homeBlurHeader) + this.cardListMargin / 2;
     return Math.max(100, screenH - topPad - 100);
   }
 
@@ -998,7 +999,7 @@ export struct PgcChannelPage {
         this.onCardScrolling?.(false);
         AppNavigation.setChannelScrolling(this.channelIndex, false);
         this.readingPosition.remember(this.getUIContext(), this.scroller,
-          homeHeaderTopInset(this.statusBarHeight, this.hideStatusBar, HOME_SEARCH_ROW_HEIGHT, this.landscapeHeader));
+          homeHeaderTopInset(this.statusBarHeight, this.hideStatusBar, HOME_SEARCH_ROW_HEIGHT, this.landscapeHeader, this.homeBlurHeader));
       })
       .onWillScroll((yOffset: number, _state: ScrollState, source: ScrollSource) => {
         this.readingPosition.onScroll(source);
@@ -1026,7 +1027,7 @@ export struct PgcChannelPage {
       const columns = this.gridColumns(width);
       if (AppStorage.get<number>('homeChannelIndex') === this.channelIndex && AppStorage.get<boolean>('homeFeedActive')) {
         this.readingPosition.resize(this.getUIContext(), this.scroller,
-          homeHeaderTopInset(this.statusBarHeight, this.hideStatusBar, HOME_SEARCH_ROW_HEIGHT, this.landscapeHeader), columns,
+          homeHeaderTopInset(this.statusBarHeight, this.hideStatusBar, HOME_SEARCH_ROW_HEIGHT, this.landscapeHeader, this.homeBlurHeader), columns,
           (width - 24 - (columns - 1) * this.cardListMargin) / columns, this.cardListMargin);
       }
       this.gridWidth = width;
@@ -1055,7 +1056,7 @@ export struct PgcChannelPage {
           .margin({ left: this.cardListMargin })
           // ⭐ 顶部让位标题栏；底部与屏幕下边框保持至少 100vp 边距
           .padding({
-            top: homeHeaderTopInset(this.statusBarHeight, this.hideStatusBar, HOME_SEARCH_ROW_HEIGHT, this.landscapeHeader) + this.cardListMargin / 2,
+            top: homeHeaderTopInset(this.statusBarHeight, this.hideStatusBar, HOME_SEARCH_ROW_HEIGHT, this.landscapeHeader, this.homeBlurHeader) + this.cardListMargin / 2,
             bottom: 100
           })
         }

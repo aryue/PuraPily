@@ -14,9 +14,15 @@ assert.match(title.getText(ast), /Stack\.clip\(this\.searchAnimationRunning\)/,
   'the portrait slide mask must not cut the upper rim of a pressed control at rest');
 assert.equal(title.getText(ast).match(/Stack\.clip\(true\)/g)?.length, 2,
   'the outer viewport and moving group keep clipping at the visible header edges');
-const methods = ['updateSearchVisibility', 'headerSurfaceHeight', 'headerTopInset', 'headerControlSize', 'showSearchPrompt'].map(name =>
+const methods = ['updateSearchVisibility', 'headerSurfaceHeight', 'headerTopInset', 'headerControlSize', 'showSearchPrompt',
+  'blurTabProgress'].map(name =>
   subject.members.find(n => ts.isMethodDeclaration(n) && n.name.getText(ast) === name).getText(ast));
 const context = { exports: {}, HOME_SEARCH_ROW_HEIGHT: 44, HOME_CHANNEL_ROW_HEIGHT: 36, Curve: { FastOutSlowIn: 1 } };
+const layout = fs.readFileSync(file.replace('pages/Index.ts', 'utils/HomeHeaderLayout.ts'), 'utf8');
+vm.runInNewContext(ts.transpileModule(layout, {
+  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 }
+}).outputText, context);
+Object.assign(context, context.exports);
 vm.runInNewContext(ts.transpileModule(`export class Subject { ${methods.join('\n')} }`, {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 }
 }).outputText, context);
@@ -87,6 +93,76 @@ page.landscapeHeader = false;
 page.updateSearchVisibility();
 assert.equal(finishes.length, 7, 'returning to portrait must not replay an exit');
 assert.equal(page.titleContentHeight, 36, 'returning to portrait restores the collapsed title');
+const blurMethod = subject.members.find(n => ts.isMethodDeclaration(n) && n.name.getText(ast) === 'BlurHomeTitle');
+const blur = blurMethod.getText(ast);
+function createsComponent(node, name) {
+  if (ts.isNewExpression(node) && node.expression.getText() === name) return true;
+  return ts.forEachChild(node, child => createsComponent(child, name));
+}
+assert.ok(createsComponent(blurMethod, 'BlurChannelHeader'));
+const sharedSource = fs.readFileSync(file.replace('pages/Index.ts', 'components/BlurChannelHeader.ts'), 'utf8');
+const shared = ts.createSourceFile('BlurChannelHeader.ts', sharedSource, ts.ScriptTarget.Latest, true);
+assert.ok(createsComponent(shared, 'PageHeader'), 'the compact title must use the shared HDS blur');
+assert.match(sharedSource, /blurOffsetY: HOME_CHANNEL_ROW_HEIGHT - 56/);
+assert.doesNotMatch(sharedSource, /SearchPage|HeaderGlassControl/, 'search belongs to the home page only');
+const dynamicsSource = fs.readFileSync(file.replace('pages/Index.ts', 'pages/DynamicsPage.ts'), 'utf8');
+const dynamics = ts.createSourceFile('DynamicsPage.ts', dynamicsSource, ts.ScriptTarget.Latest, true);
+const dynamicClass = dynamics.statements.find(n => ts.isClassDeclaration(n) && n.name.text === 'DynamicsPage');
+const dynamicMethod = name => dynamicClass.members.find(n => ts.isMethodDeclaration(n) && n.name.getText(dynamics) === name);
+const dynamicHeader = dynamicMethod('BlurFeedHeader');
+assert.ok(createsComponent(dynamicHeader, 'BlurChannelHeader'));
+assert.match(dynamicMethod('initialRender').getText(dynamics),
+  /if \(this\.homeBlurHeader\)[\s\S]*this\.BlurFeedHeader\.bind[\s\S]*else[\s\S]*this\.ReferenceHeader\.bind/);
+assert.match(dynamicHeader.getText(dynamics), /'视频', 0[\s\S]*'综合', 1/);
+const dynamicTab = dynamicMethod('BlurFeedTab').getText(dynamics);
+assert.doesNotMatch(dynamicHeader.getText(dynamics) + dynamicTab, /SearchPage|HeaderGlassControl|ref_search/);
+assert.match(dynamicTab, /this\.selectFeedTab\(index\)/);
+assert.match(dynamicTab, /Text\.fontColor\(blurTabColor\(blurTabProgress\(this\.feedTabPosition, index\)/);
+assert.match(dynamicTab, /Text\.scale\(\{ x: blurTabScale\(blurTabProgress\(this\.feedTabPosition, index\)/);
+assert.match(blur, /Scroll\.height\(HOME_CHANNEL_ROW_HEIGHT\)/);
+assert.match(blur, /controlWidth: 32, controlHeight: 32/);
+assert.match(blur, /Text\.fontSize\(20\)/);
+assert.match(blur, /CHANNEL_TABS/);
+assert.match(blur, /this\.channel = item\.index/);
+assert.match(blur, /this\.navigate\('pages\/SearchPage'\)/);
+// ArkTS emits the same PageHeader content in the initial and updated builder closures.
+assert.deepEqual([...new Set(Array.from(blur.matchAll(/controlId: '([^']+)'/g), m => m[1]))], ['home-header-search']);
+assert.doesNotMatch(blur, /HomeSearchRow|home-header-profile|home-header-message/);
+assert.match(blur, /Text\.scale\(\{ x: blurTabScale/);
+assert.match(blur, /Text\.fontColor\(blurTabColor/);
+assert.doesNotMatch(blur, /(?:Stack|Text)\.(opacity|brightness)\(/);
+assert.match(blur, /this\.channelTitleAnimating \? this\.channelTitleMotion\(\) : undefined/,
+  'do not restart an implicit animation for every gesture event');
+assert.doesNotMatch(blur, /Text\.(fontSize|fontWeight)\([^;]*blurTab/,
+  'keep the glyphs stable throughout the drag and release');
+const order = [1, 2, 3, 0, 4, 5];
+context.channelPagerIndex = channel => order.indexOf(channel);
+for (let i = 0; i < order.length - 1; i++) {
+  for (const p of [0, 0.1, 0.25, 0.5, 0.75, 0.9, 1, 0.25, 0]) {
+    page.channelPosition = i + 1 + p;
+    for (const [j, index] of order.entries()) {
+      const weight = j === i ? 1 - p : j === i + 1 ? p : 0;
+      assert.ok(Math.abs(page.blurTabProgress({ index }) - weight) < 1e-6);
+      const progress = page.blurTabProgress({ index });
+      assert.ok(Math.abs(20 * context.blurTabScale(progress) - (16 + 4 * weight)) < 1e-6);
+      for (const dark of [true, false]) {
+        const color = context.blurTabColor(progress, dark);
+        const gray = color & 255;
+        assert.equal(color >>> 24, 255);
+        assert.equal(color & 0xFFFFFF, gray * 0x010101);
+        assert.ok(Math.abs(gray - (dark ? 168 + 87 * weight : 102 - 78 * weight)) <= 0.501);
+      }
+    }
+  }
+}
+page.homeBlurHeader = true;
+for (const hidden of [true, false, true]) {
+  page.bottomBarHidden = hidden;
+  page.updateSearchVisibility();
+  assert.equal(page.searchRowHeight, 44, 'single row needs no extra scroll compensation');
+  assert.equal(page.searchAnimationRunning, false);
+}
+assert.equal(finishes.length, 7, 'the bottom bar cannot animate an absent search row');
 const controlCode = fs.readFileSync(file.replace('pages/Index.ts', 'components/HeaderGlassControl.ts'), 'utf8');
 const controlAst = ts.createSourceFile('HeaderGlassControl.ts', controlCode, ts.ScriptTarget.Latest, true);
 const control = controlAst.statements.find(n => ts.isClassDeclaration(n) && n.name.text === 'HeaderGlassControl');

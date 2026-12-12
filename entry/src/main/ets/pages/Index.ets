@@ -1,4 +1,5 @@
 import { HeaderGlassControl } from '../components/HeaderGlassControl';
+import { BlurChannelHeader } from '../components/BlurChannelHeader';
 import { pageBackgroundColor } from '../utils/SurfaceColors';
 import { PageWallpaper } from '../components/PageWallpaper';
 import { NativeHeaderGlass } from '../components/NativeHeaderGlass';
@@ -6,7 +7,8 @@ import { HomeCardMorph } from '../services/HomeCardMorph';
 import { AppNavigation } from '../services/AppNavigation';
 import { HomeRefreshReusePools } from '../utils/HomeRefreshReusePools';
 import { NavRouteShell } from '../components/NavRouteShell';
-import { HOME_SEARCH_ROW_HEIGHT, HOME_CHANNEL_ROW_HEIGHT } from '../utils/HomeHeaderLayout';
+import { HOME_SEARCH_ROW_HEIGHT, HOME_CHANNEL_ROW_HEIGHT, homeChannelRevealOffset,
+  blurTabProgress, blurTabScale, blurTabColor } from '../utils/HomeHeaderLayout';
 import { HOME_CHANNEL_CURVE, HOME_CHANNEL_DURATION } from '../utils/HomeChannelMotion';
 import { common } from '@kit.AbilityKit';
 import { window, uiMaterial } from '@kit.ArkUI';
@@ -68,6 +70,7 @@ struct Index {
   @StorageLink('navStackDepth') @Watch('onNavDepthChanged') navStackDepth: number = 0;
   private readonly pageStack: NavPathStack = new NavPathStack();
   @StorageProp('bottomBarAutoHide') bottomBarAutoHide: boolean = true;
+  @StorageProp('homeBlurHeader') @Watch('onHeaderStyleChange') homeBlurHeader: boolean = true;
   @StorageLink('floatingBottomBar') @Watch('updateSearchVisibility') floatingBottomBar: boolean = true;
   @StorageLink('homeBarsHidden') @Watch('updateSearchVisibility') bottomBarHidden: boolean = false;
   @StorageProp('isLandscape') @Watch('updateSearchVisibility') landscapeHeader: boolean = false;
@@ -84,6 +87,9 @@ struct Index {
   @StorageLink('homeChannelPosition') channelPosition: number = 2;
   @StorageProp('homeChannelTitleAnimating') channelTitleAnimating: boolean = false;
   @State homeTabCenters: number[] = [32, 88, 144, 200, 256, 312];
+  private blurChannelScroller: Scroller = new Scroller();
+  private blurChannelViewportWidth: number = 0;
+  private blurChannelContentWidth: number = 0;
   @StorageLink('homeScrollOffset') homeScrollOffset: number = 0;
   async aboutToAppear(): Promise<void> {
     this.dynamicsHasSettled = this.activeTab === 1;
@@ -168,6 +174,7 @@ struct Index {
   }
 
   onChannelChange(): void {
+    this.revealBlurChannel();
     AppStorage.set('homeScrollingChannel', -1);
     this.homeScrollOffset = 0;
     const scene = this.channel === 2 ? 'home:recommend' : this.channel === 3 ? 'home:popular' : '';
@@ -191,6 +198,13 @@ struct Index {
     this.updateSearchVisibility();
   }
 
+  private onHeaderStyleChange(): void {
+    this.blurChannelViewportWidth = 0;
+    this.blurChannelContentWidth = 0;
+    this.updateMessagePolling();
+    this.updateSearchVisibility();
+  }
+
   private onMessageAccountChanged(): void {
     this.stopMessagePolling();
     this.privateUnread = 0;
@@ -200,7 +214,7 @@ struct Index {
   }
 
   private updateMessagePolling(): void {
-    if (!this.ready || this.minimalMode || !this.pageVisible || this.activeTab !== 0 || this.navStackDepth !== 0 || this.appInBackground ||
+    if (!this.ready || this.minimalMode || this.homeBlurHeader || !this.pageVisible || this.activeTab !== 0 || this.navStackDepth !== 0 || this.appInBackground ||
       !this.messageCookie.includes('SESSDATA=')) {
       this.stopMessagePolling();
       return;
@@ -243,10 +257,11 @@ struct Index {
   }
 
   private updateSearchVisibility(): void {
-    const hidden = this.floatingBottomBar && this.activeTab === 0 && this.bottomBarHidden;
+    // 单行顶栏没有可收起的搜索行，保持频道滚动补偿为零。
+    const hidden = !this.homeBlurHeader && this.floatingBottomBar && this.activeTab === 0 && this.bottomBarHidden;
     const height = hidden ? 0 : HOME_SEARCH_ROW_HEIGHT;
     // 横屏固定显示整行，仅记录转回竖屏时需要的搜索栏状态。
-    if (this.landscapeHeader) {
+    if (this.landscapeHeader || this.homeBlurHeader) {
       this.searchAnimationGeneration++;
       this.searchAnimationRunning = false;
       this.searchRowHeight = height;
@@ -490,6 +505,68 @@ struct Index {
     return this.headerTopInset() + HOME_CHANNEL_ROW_HEIGHT + (this.landscapeHeader ? 0 : HOME_SEARCH_ROW_HEIGHT);
   }
 
+  // 拖动时直接跟随 Swiper 的小数页码，松手或点按后沿频道曲线补完剩余行程。
+  private blurTabProgress(item: ChannelTabDef): number {
+    return blurTabProgress(this.channelPosition - 1, channelPagerIndex(item.index));
+  }
+
+  private revealBlurChannel(): void {
+    if (!this.homeBlurHeader || this.minimalMode || this.activeTab !== 0 ||
+      this.blurChannelViewportWidth <= 0 || this.blurChannelContentWidth <= this.blurChannelViewportWidth) return;
+    const current = this.blurChannelScroller.currentOffset();
+    const x = homeChannelRevealOffset(current.xOffset, this.blurChannelViewportWidth,
+      this.blurChannelContentWidth, channelPagerIndex(this.channel), CHANNEL_TABS.length);
+    if (Math.abs(x - current.xOffset) > 0.5) {
+      this.blurChannelScroller.scrollTo({ xOffset: x, yOffset: 0, animation: false });
+    }
+  }
+
+  @Builder
+  BlurHomeTitle() {
+    Stack() {
+      BlurChannelHeader() {
+        Row({ space: 8 }) {
+          Scroll(this.blurChannelScroller) {
+            Row() {
+              ForEach(CHANNEL_TABS, (item: ChannelTabDef) => {
+                Stack() {
+                  // 固定字形，按同一份进度插值字色和缩放。整层 brightness 在真机会给文字加矩形底。
+                  Text(item.name).fontSize(20).maxLines(1).maxFontScale(1.08)
+                    .fontWeight(650, { enableVariableFontWeight: true })
+                    .textShadow({ radius: 5, color: this.isDarkMode ? '#99000000' : '#99FFFFFF' })
+                    .fontColor(blurTabColor(this.blurTabProgress(item), this.isDarkMode))
+                    .scale({ x: blurTabScale(this.blurTabProgress(item)), y: blurTabScale(this.blurTabProgress(item)) })
+                    .animation(this.channelTitleAnimating ? this.channelTitleMotion() : undefined)
+                }.height(HOME_CHANNEL_ROW_HEIGHT).layoutWeight(1)
+                  .accessibilityGroup(true).accessibilityText(item.name)
+                  .accessibilitySelected(this.channel === item.index)
+                  .onClick(() => { this.channel = item.index; })
+              }, (item: ChannelTabDef) => item.index.toString())
+            }.width('100%').constraintSize({ minWidth: CHANNEL_TABS.length * 48 })
+              .onSizeChange((_old: SizeOptions, size: SizeOptions) => {
+                this.blurChannelContentWidth = Number(size.width);
+                this.revealBlurChannel();
+              })
+          }.scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off)
+            .height(HOME_CHANNEL_ROW_HEIGHT).layoutWeight(1)
+            .constraintSize({ maxWidth: 480 }).id('home-blur-channel-strip')
+            .onSizeChange((_old: SizeOptions, size: SizeOptions) => {
+              this.blurChannelViewportWidth = Number(size.width);
+              this.revealBlurChannel();
+            })
+          HeaderGlassControl({ controlWidth: 32, controlHeight: 32, label: '搜索视频、UP主', controlId: 'home-header-search',
+            onActivate: () => this.navigate('pages/SearchPage') }) {
+            Image($r('app.media.ref_search')).width(18).aspectRatio(1)
+              .fillColor(this.isDarkMode ? '#F2F4F8' : '#18191C')
+              .hitTestBehavior(HitTestMode.None)
+          }
+        }.width('100%').justifyContent(FlexAlign.SpaceBetween)
+          .padding({ left: 8, right: 14 })
+      }
+    }.width('100%').id('home-blur-title')
+      .visibility(this.activeTab === 0 ? Visibility.Visible : Visibility.None)
+  }
+
   @Builder
   HomeTitle() {
     Stack({ alignContent: Alignment.TopStart }) {
@@ -615,7 +692,11 @@ struct Index {
               // Keep the controls mounted while the search row slides. Only the clipped
               // viewport changes height; each glass surface retains its native title scope.
               if (!this.minimalMode) {
-                this.HomeTitle()
+                if (this.homeBlurHeader) {
+                  this.BlurHomeTitle()
+                } else {
+                  this.HomeTitle()
+                }
               }
             }.width('100%').layoutWeight(1).clip(true)
             if (!this.floatingBottomBar) {

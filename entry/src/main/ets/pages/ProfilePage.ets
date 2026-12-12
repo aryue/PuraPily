@@ -90,6 +90,7 @@ export struct ProfilePage {
   @StorageProp('bottomBarAutoHide') bottomBarAutoHide: boolean = true;
   @StorageProp('commentEntryAutoHide') commentEntryAutoHide: boolean = true;
   @StorageLink('floatingBottomBar') floatingBottomBar: boolean = true;
+  @StorageProp('homeBlurHeader') homeBlurHeader: boolean = true;
   @StorageProp('minimalMode') minimalMode: boolean = false;
   @StorageLink('bottomBarSmartGrip') bottomBarSmartGrip: boolean = false;
   @StorageLink('navIndicatorHeight') navIndicatorHeight: number = 0;
@@ -1005,6 +1006,14 @@ export struct ProfilePage {
               Text(this.screenOrientationLock + ' ›').fontSize(13).fontColor(this.pageWallpaperEnabled ? (this.isDarkMode ? '#C9CDD3' : '#50545A') : '#757A81')
             }.width('100%').height(56).padding({ left: 16, right: 16 })
             .bindMenu(this.SettingsOptions('rotation'), this.settingsMenuOptions())
+            Row({ space: 12 }) {
+              Column({ space: 4 }) {
+                Text('首页与动态模糊顶栏').fontSize(15).fontColor(this.isDarkMode ? '#E7E9EB' : '#18191C')
+              }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+              Toggle({ type: ToggleType.Switch, isOn: this.homeBlurHeader }).selectedColor('#D34E7E')
+                .id('setting-home-blur-header').accessibilityText('首页与动态模糊顶栏')
+                .onChange((value: boolean) => this.referenceSaveBoolean('homeBlurHeader', value))
+            }.width('100%').constraintSize({ minHeight: 68 }).padding({ left: 16, right: 16, top: 12, bottom: 12 })
           }.width('100%').padding({ top: 4, bottom: 4 })
         }
         }.width('100%').margin({ bottom: 18 })

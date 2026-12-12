@@ -75,7 +75,7 @@ export struct DiscoverPage {
     if (!scroller || !this.feedLaidOut) return;
     this.pendingFeedStart = this.isLoading;
     if (this.pendingFeedStart) return;
-    const settled = alignHomeFeedStart(scroller, this.feedSearchHeight, homeHeaderTopInset(this.statusBarHeight, this.hideStatusBar, HOME_SEARCH_ROW_HEIGHT, this.landscapeHeader));
+    const settled = alignHomeFeedStart(scroller, this.feedSearchHeight, homeHeaderTopInset(this.statusBarHeight, this.hideStatusBar, HOME_SEARCH_ROW_HEIGHT, this.landscapeHeader, this.homeBlurHeader));
     if (!settled && ++this.feedStartAttempts < 24) {
       this.pendingFeedStart = true;
       this.getUIContext().postFrameCallback(new PlaybackViewportFrameCallback(() => {
@@ -86,6 +86,8 @@ export struct DiscoverPage {
 
   @Prop @Watch('alignFeedStart') feedSearchHeight: number = HOME_SEARCH_ROW_HEIGHT;
   @StorageProp('isLandscape') landscapeHeader: boolean = false;
+  // List 调大 contentStartOffset 时会保留第一项的旧位置，沿用首屏校准，深处阅读位置不动。
+  @StorageProp('homeBlurHeader') @Watch('alignFeedStart') homeBlurHeader: boolean = true;
   @StorageLink('statusBarHeight') statusBarHeight: number = 0;
   private dataSource: FirstScreenDataSource<RecommendItem> = new FirstScreenDataSource<RecommendItem>();
   @State @Watch('onFeedLoaded') isLoading: boolean = true;
@@ -207,7 +209,7 @@ export struct DiscoverPage {
     if (!AppStorage.get<boolean>('homeFeedActive') || AppStorage.get<number>('homeChannelIndex') !== 3) return;
     this.readingPosition.reset();
     const scroller = this.externalScroller;
-    if (scroller && !scrollHomeFeedToTop(scroller, this.da, homeHeaderTopInset(this.statusBarHeight, this.hideStatusBar, HOME_SEARCH_ROW_HEIGHT, this.landscapeHeader))) {
+    if (scroller && !scrollHomeFeedToTop(scroller, this.da, homeHeaderTopInset(this.statusBarHeight, this.hideStatusBar, HOME_SEARCH_ROW_HEIGHT, this.landscapeHeader, this.homeBlurHeader))) {
       this.isRefreshing = true;
     }
   }
@@ -577,7 +579,7 @@ export struct DiscoverPage {
         this.feedLaidOut = true;
         if (this.feedSearchHeight === 0) this.alignFeedStart();
       })
-      .contentStartOffset(homeHeaderTopInset(this.statusBarHeight, this.hideStatusBar, HOME_SEARCH_ROW_HEIGHT, this.landscapeHeader))
+      .contentStartOffset(homeHeaderTopInset(this.statusBarHeight, this.hideStatusBar, HOME_SEARCH_ROW_HEIGHT, this.landscapeHeader, this.homeBlurHeader))
       .padding({ left: 12, right: 12 })
       .width(this.contentWidth).height('100%')
       .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.BOTTOM])
@@ -597,7 +599,7 @@ export struct DiscoverPage {
         this.onCardScrolling?.(false);
         AppNavigation.setChannelScrolling(3, false);
         this.readingPosition.remember(this.getUIContext(), this.externalScroller,
-          homeHeaderTopInset(this.statusBarHeight, this.hideStatusBar, HOME_SEARCH_ROW_HEIGHT, this.landscapeHeader));
+          homeHeaderTopInset(this.statusBarHeight, this.hideStatusBar, HOME_SEARCH_ROW_HEIGHT, this.landscapeHeader, this.homeBlurHeader));
       })
       .onWillScroll((yOffset: number, _state: ScrollState, source: ScrollSource) => {
         this.readingPosition.onScroll(source);
@@ -628,7 +630,7 @@ export struct DiscoverPage {
       const columns = width >= 600 ? 2 : 1;
       if (AppStorage.get<number>('homeChannelIndex') === 3 && AppStorage.get<boolean>('homeFeedActive')) {
         this.readingPosition.resize(this.getUIContext(), this.externalScroller,
-          homeHeaderTopInset(this.statusBarHeight, this.hideStatusBar, HOME_SEARCH_ROW_HEIGHT, this.landscapeHeader), columns,
+          homeHeaderTopInset(this.statusBarHeight, this.hideStatusBar, HOME_SEARCH_ROW_HEIGHT, this.landscapeHeader, this.homeBlurHeader), columns,
           (width - 24 - (columns - 1) * this.cardListMargin) / columns, 0);
       }
       this.contentWidth = width;

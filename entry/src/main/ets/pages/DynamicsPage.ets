@@ -3,6 +3,9 @@ import { NativeComposerSurface } from '../components/NativeComposerSurface';
 import { pageBackgroundColor, secondaryTextColor, tertiaryTextColor } from '../utils/SurfaceColors';
 import { PageSurface } from '../components/PageSurface';
 import { NativeHeaderGlass } from '../components/NativeHeaderGlass';
+import { BlurChannelHeader } from '../components/BlurChannelHeader';
+import { HOME_CHANNEL_ROW_HEIGHT, homeHeaderTopInset, blurTabProgress, blurTabColor, blurTabScale } from '../utils/HomeHeaderLayout';
+import { PlaybackViewportFrameCallback } from '../utils/PlaybackViewportFrameCallback';
 // DynamicsPage.ets — 首页关注动态流页
 // 数据源：x/polymer/web-dynamic/v1/feed/all（需登录）
 // 大屏：居中的双栏布局，左侧关注列表独立滚动，右侧单列动态流。
@@ -224,6 +227,8 @@ export struct DynamicsPage {
   @StorageLink('isDarkMode') isDarkMode: boolean = false;
   @StorageLink('customThemeColor') customThemeColor: string = '#007DFF';
   @StorageLink('statusBarHeight') statusBarHeight: number = 0;
+  @StorageProp('hideStatusBar') hideStatusBar: boolean = false;
+  @StorageProp('homeBlurHeader') @Watch('onHeaderStyleChange') homeBlurHeader: boolean = true;
   @State private headerMaterialWidth: number = 0;
   // ⭐ 卡片样式选项（与首页一致）：卡片圆角 + 卡片间距
   @StorageLink('cardListBorderRadius') cardListBorderRadius: number = 12;
@@ -375,8 +380,26 @@ export struct DynamicsPage {
     }
   }
 
-  private feedStartInset(): number {
+  private feedStartInset(blur: boolean = this.homeBlurHeader): number {
+    if (blur) return homeHeaderTopInset(this.statusBarHeight, this.hideStatusBar, 0);
     return 44 + this.statusBarHeight + 12;
+  }
+
+  private onHeaderStyleChange(): void {
+    if (!this.isLoggedIn) return;
+    // List 改变 contentStartOffset 后会保留原首项位置。只校准切换前已在顶部的列表。
+    const oldInset = this.feedStartInset(!this.homeBlurHeader);
+    const atTop = [this.videoScroller, this.allScroller].filter((scroller: Scroller) => {
+      const first = scroller.getItemRect(0);
+      return first.height > 0 && Math.abs(first.y - oldInset) < 1;
+    });
+    if (atTop.length === 0) return;
+    this.getUIContext().postFrameCallback(new PlaybackViewportFrameCallback(() => {
+      atTop.forEach((scroller: Scroller) => {
+        const first = scroller.getItemRect(0);
+        if (first.height > 0 && Math.abs(first.y - oldInset) < 1) scroller.scrollEdge(Edge.Top);
+      });
+    }));
   }
 
   /** ⭐ 分类切换时：左侧圆形按钮图标+文字先缩小淡出、再弹回淡入（横滑/点击均经 filterType 触发） */
@@ -1421,7 +1444,7 @@ export struct DynamicsPage {
   customRefreshComponent(index: number) {
     HomeRefreshIndicator({ refreshing: index === this.lastTabsIndex && this.isRefreshing,
       ready: index === this.lastTabsIndex && this.refreshReady, color: this.customThemeColor,
-      topInset: 44 + this.statusBarHeight + 12 })
+      topInset: this.feedStartInset() })
   }
 
   /** 动态列表（含加载态、错误态、下拉刷新、触底加载） */
@@ -1583,6 +1606,34 @@ export struct DynamicsPage {
   }
 
   @Builder
+  BlurFeedTab(label: string, index: number) {
+    Stack() {
+      Text(label).fontSize(20).maxLines(1).maxFontScale(1.08)
+        .fontWeight(650, { enableVariableFontWeight: true })
+        .textShadow({ radius: 5, color: this.isDarkMode ? '#99000000' : '#99FFFFFF' })
+        .fontColor(blurTabColor(blurTabProgress(this.feedTabPosition, index), this.isDarkMode))
+        .scale({ x: blurTabScale(blurTabProgress(this.feedTabPosition, index)),
+          y: blurTabScale(blurTabProgress(this.feedTabPosition, index)) })
+    }.width(64).height(HOME_CHANNEL_ROW_HEIGHT)
+      .accessibilityGroup(true).accessibilityText(label)
+      .accessibilitySelected(this.lastTabsIndex === index)
+      .onClick(() => this.selectFeedTab(index))
+  }
+
+  @Builder
+  BlurFeedHeader() {
+    Stack() {
+      BlurChannelHeader() {
+        Row() {
+          this.BlurFeedTab('视频', 0)
+          this.BlurFeedTab('综合', 1)
+        }.height(HOME_CHANNEL_ROW_HEIGHT)
+      }
+    }.width('100%').id('dynamic-blur-header')
+      .hitTestBehavior(HitTestMode.BLOCK_HIERARCHY)
+  }
+
+  @Builder
   ReferenceHeader() {
     Stack({ alignContent: Alignment.Center }) {
       NativeHeaderGlass({ surfaceWidth: this.headerMaterialWidth, surfaceHeight: 44 + this.statusBarHeight,
@@ -1734,7 +1785,7 @@ export struct DynamicsPage {
             Column() {
               this.LargeUpRail()
             }.width(this.railWidth()).height('100%')
-              .padding({ top: 44 + this.statusBarHeight + 12 })
+              .padding({ top: this.feedStartInset() })
           }
           Tabs({ index: this.lastTabsIndex, controller: this.dynTabsController }) {
             ForEach([0, 1], (index: number) => {
@@ -1773,7 +1824,11 @@ export struct DynamicsPage {
       }.width('100%').height('100%').backgroundColor(this.pageWallpaperEnabled ? Color.Transparent : pageBackgroundColor(this.isDarkMode))
 
       // The full-height lists scroll behind this fixed material surface.
-      this.ReferenceHeader()
+      if (this.homeBlurHeader) {
+        this.BlurFeedHeader()
+      } else {
+        this.ReferenceHeader()
+      }
 
       // ⭐ 通用全屏图片预览（缩略图点击→原图；Swiper 滑动 + 双指缩放 + 平移 + minimap 导航）
       // ⚠️ @Link 参数用单美元 $ 传引用（$$ 仅用于 bindContentCover 等内置 API，运行时 $$this 未定义）

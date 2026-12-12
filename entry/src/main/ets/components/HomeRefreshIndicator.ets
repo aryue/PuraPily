@@ -4,6 +4,7 @@ import { HOME_SEARCH_ROW_HEIGHT, homeHeaderTopInset } from '../utils/HomeHeaderL
 @Component
 export struct HomeRefreshIndicator {
   @StorageProp('isLandscape') landscapeHeader: boolean = false;
+  @StorageProp('homeBlurHeader') homeBlurHeader: boolean = true;
   @StorageLink('statusBarHeight') statusBarHeight: number = 0;
   @StorageLink('hideStatusBar') hideStatusBar: boolean = false;
   @StorageLink('homeSearchRowHeight') homeSearchRowHeight: number = HOME_SEARCH_ROW_HEIGHT;
@@ -15,7 +16,7 @@ export struct HomeRefreshIndicator {
 
   private headerHeight(): number {
     return this.topInset >= 0 ? this.topInset :
-      homeHeaderTopInset(this.statusBarHeight, this.hideStatusBar, this.homeSearchRowHeight, this.landscapeHeader);
+      homeHeaderTopInset(this.statusBarHeight, this.hideStatusBar, this.homeSearchRowHeight, this.landscapeHeader, this.homeBlurHeader);
   }
 
   build() {

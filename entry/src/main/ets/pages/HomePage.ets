@@ -200,6 +200,7 @@ export struct HomePage {
   }
 
   @Prop @Watch('alignFeedStart') feedSearchHeight: number = HOME_SEARCH_ROW_HEIGHT;
+  @StorageProp('homeBlurHeader') @Watch('onHeaderStyleChange') homeBlurHeader: boolean = true;
   @StorageLink('statusBarHeight') statusBarHeight: number = 0;
   @State carouselHeight: number = 338;
   @State carouselMargin: number = 60;
@@ -845,9 +846,15 @@ export struct HomePage {
     this.finishHomeRelayout(this.beginHomeRelayout());
   }
 
+  private onHeaderStyleChange(): void {
+    this.recalcCarouselHeight();
+    if (this.isLandscape) this.recalcLandscapeCarouselWidth();
+    this.syncFeedSections();
+  }
+
   private headerContentHeight(): number {
     // Match the visible popular card edge, including VideoListItem's top spacing.
-    return homeHeaderContentHeight(HOME_SEARCH_ROW_HEIGHT, this.isLandscape) + this.cardListMargin / 2;
+    return homeHeaderContentHeight(HOME_SEARCH_ROW_HEIGHT, this.isLandscape, this.homeBlurHeader) + this.cardListMargin / 2;
   }
 
   /**
@@ -1973,7 +1980,7 @@ export struct HomePage {
                     .width('65%')
                     .aspectRatio(1)
                     .objectFit(ImageFit.Cover)
-                    .position({ x: '17.5%', y: homeHeaderContentHeight(HOME_SEARCH_ROW_HEIGHT) })
+                    .position({ x: '17.5%', y: homeHeaderContentHeight(HOME_SEARCH_ROW_HEIGHT, false, this.homeBlurHeader) })
                     .scale({ x: 1.55, y: 1.55 })
                     .opacity(this.dotsOpacity * this.carouselDotsFade)
                     .animation({ expectedFrameRateRange: { min: 60, max: 120, expected: 120 }, duration: 800, curve: Curve.FastOutSlowIn })
@@ -2106,7 +2113,7 @@ export struct HomePage {
             if (this.isLoading && this.dataSource.totalCount() === 0) {
               HomeInitialLoading({ color: this.customThemeColor,
                 refreshing: this.isRefreshing || this.refreshReady,
-                topInset: homeHeaderTopInset(this.statusBarHeight, this.hideStatusBar, HOME_SEARCH_ROW_HEIGHT, this.isLandscape) })
+                topInset: homeHeaderTopInset(this.statusBarHeight, this.hideStatusBar, HOME_SEARCH_ROW_HEIGHT, this.isLandscape, this.homeBlurHeader) })
             }
             }
           }.width('100%')

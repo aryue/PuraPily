@@ -34,7 +34,7 @@ evaluate(fs.readFileSync(base + 'utils/HomeHeaderLayout.ts', 'utf8'));
 Object.assign(context, context.exports);
 const refresh = subject('components/HomeRefreshIndicator', ['headerHeight', 'initialRender']);
 const initial = subject('components/HomeInitialLoading', ['initialRender']);
-const dynamic = subject('pages/DynamicsPage', ['customRefreshComponent']);
+const dynamic = subject('pages/DynamicsPage', ['feedStartInset', 'customRefreshComponent']);
 for (const status of [0, 24, 40, 48]) {
   for (const hidden of [false, true]) {
     for (const searchHeight of [0, 11, 22, 33, 44]) {
@@ -54,12 +54,18 @@ for (const status of [0, 24, 40, 48]) {
   }
   for (const tab of [0, 1]) {
     for (const index of [0, 1]) {
-      Object.assign(dynamic, { statusBarHeight: status, lastTabsIndex: tab, isRefreshing: true, refreshReady: true });
-      dynamic.customRefreshComponent(index);
-      assert.equal(props.refreshing, index === tab);
-      assert.equal(props.ready, index === tab);
-      Object.assign(refresh, props);
-      assert.equal(refresh.headerHeight(), status + 56, 'dynamic feed must clear its own header independently of home');
+      for (const homeBlurHeader of [true, false]) {
+        for (const hideStatusBar of [true, false]) {
+          Object.assign(dynamic, { statusBarHeight: status, lastTabsIndex: tab, isRefreshing: true, refreshReady: true,
+            homeBlurHeader, hideStatusBar });
+          dynamic.customRefreshComponent(index);
+          assert.equal(props.refreshing, index === tab);
+          assert.equal(props.ready, index === tab);
+          Object.assign(refresh, props);
+          assert.equal(refresh.headerHeight(), homeBlurHeader ? (hideStatusBar ? 0 : status) + 40 : status + 56,
+            'dynamic refresh follows the selected header style');
+        }
+      }
     }
   }
 }

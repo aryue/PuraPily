@@ -3,7 +3,13 @@ const fs = require('node:fs');
 const path = require('node:path');
 const source = fs.readFileSync(path.join(__dirname, '../entry/src/main/ets/utils/HomeHeaderLayout.ets'), 'utf8')
   .replace(/export /g, '').replace(/: number/g, '').replace(/: boolean/g, '');
-const f = new Function(source + '; return { homeHeaderContentHeight, homeHeaderTopInset };')();
+const f = new Function(source + '; return { homeHeaderContentHeight, homeHeaderTopInset, homeChannelRevealOffset };')();
+const reveal = f.homeChannelRevealOffset;
+assert.equal(reveal(0, 258, 288, 5, 6), 30, 'a 320vp window reveals the last selected tab');
+assert.equal(reveal(30, 258, 288, 0, 6), 0, 'the first tab comes back into view on reverse navigation');
+assert.equal(reveal(11, 258, 288, 2, 6), 11, 'a fully visible tab preserves the manual scroll position');
+assert.equal(reveal(0, 288, 288, 5, 6), 0, 'wide headers do not scroll');
+assert.equal(reveal(0, 0, 288, 5, 6), 0, 'an unmeasured header waits for layout');
 const expanded = 84;
 assert.equal(f.homeHeaderTopInset(39,false,44),39+expanded);
 assert.equal(f.homeHeaderTopInset(39,false,0),39+expanded-44);
@@ -13,6 +19,12 @@ assert.equal(f.homeHeaderTopInset(-1,false,44),expanded);
 assert.equal(f.homeHeaderContentHeight(-10),expanded-44);
 assert.equal(f.homeHeaderContentHeight(70),expanded);
 for (const searchHeight of [0, 22, 44]) {
+  for (const landscape of [false, true]) {
+    for (const hidden of [false, true]) {
+      assert.equal(f.homeHeaderTopInset(39, hidden, searchHeight, landscape, true),
+        f.homeHeaderTopInset(39, hidden, 0), 'the blur row must match the collapsed original in every channel');
+    }
+  }
   assert.equal(f.homeHeaderTopInset(39, false, searchHeight, true), 39 + 36 + 4);
   assert.equal(f.homeHeaderTopInset(39, true, searchHeight, true), 36 + 4);
 }
@@ -38,6 +50,9 @@ state.activeChannel = 2;
 state.landscapeHeader = false;
 prepare.call(state, tabs);
 assert.equal(height.call(state, 2, 44), 0, 'after changing channels in landscape a collapsed portrait header leaves no gap');
+state.homeBlurHeader = true;
+prepare.call(state, tabs);
+for (const channel of tabs) assert.equal(height.call(state, channel, 44), 44, 'switching styles clears cached offsets');
 const alignment = fs.readFileSync(path.join(__dirname, '../entry/src/main/ets/utils/HomeFeedStart.ets'), 'utf8');
 const align = new Function('scroller', 'searchHeight', 'listInset', 'HOME_SEARCH_ROW_HEIGHT', 'firstTop',
   alignment.match(/alignHomeFeedStart[^{}]+\{([\s\S]*?)\n\}/)[1]);
@@ -54,6 +69,9 @@ for (const grouped of [true, false]) {
 }
 for (const page of ['HomePage', 'DiscoverPage', 'LivePage', 'PgcChannelPage', 'RegionChannelPage']) {
   const feed = fs.readFileSync(path.join(__dirname, '../entry/src/main/ets/pages', page + '.ets'), 'utf8');
+  for (const call of feed.match(/homeHeader(?:TopInset|ContentHeight)\([^)]*\)/g)) {
+    assert.match(call, /this\.homeBlurHeader\)$/, page + ' must apply the same header style to all feed offsets');
+  }
   assert.doesNotMatch(feed, /homeSearchRowHeight/, page + ' must keep list geometry independent of the header animation');
   assert.match(feed, /new HomeFeedBarScrollTracker\(HOME_SEARCH_ROW_HEIGHT\)/,
     page + ' must use the search row travel as its scroll threshold');

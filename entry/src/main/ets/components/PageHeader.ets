@@ -9,6 +9,7 @@ export struct PageHeader {
   @Prop hideBottomEdge: boolean = false;
   @Prop scopeId: string = 'page-header-native-scope';
   @Prop materialHeight: number = 0;
+  @Prop blurOffsetY: number = 0;
   // Recreate only the backdrop after a cached pager finishes moving its sampling source.
   @Prop surfaceRevision: number = 0;
   @BuilderParam content: () => void;
@@ -30,7 +31,7 @@ export struct PageHeader {
           }.width(this.surfaceWidth).height(this.surfaceHeight).clip(true).position({ x: 0, y: 0 })
         } else {
           HistoryHeaderBlur({ surfaceWidth: this.surfaceWidth, surfaceHeight: this.surfaceHeight })
-            .position({ x: 0, y: 0 })
+            .position({ x: 0, y: this.blurOffsetY })
         }
       }
       Column() { this.content() }.width('100%')

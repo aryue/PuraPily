@@ -24,6 +24,11 @@ const NOTICE_CONFIGS: NoticeTypeConfig[] = [
   { title: '系统通知', type: 4 }
 ];
 
+// The shared back button occupies 40vp; the measured row wins for larger title text.
+const NOTICE_HEADER_MIN_CONTROL_HEIGHT: number = 40;
+const NOTICE_HEADER_BOTTOM_PADDING: number = 12;
+const NOTICE_HEADER_LIST_GAP: number = 8;
+
 @Component({ freezeWhenInactive: true })
 export struct MsgNoticePage {
   @StorageLink('pageWallpaperEnabled') pageWallpaperEnabled: boolean = false;
@@ -34,6 +39,17 @@ export struct MsgNoticePage {
   @StorageLink('customWallpaper') customWallpaper: string = '';
   @StorageLink('wallpaperBlur') wallpaperBlur: number = 0;
   @StorageLink('wallpaperDarkness') wallpaperDarkness: number = 50;
+  @State private noticeHeaderHeight: number = 0;
+
+  private noticeHeaderTopPadding(): number {
+    return this.hideStatusBar ? 12 : Math.max(0, this.statusBarHeight) + 8;
+  }
+
+  private noticeListStartOffset(): number {
+    const minimumHeader = this.noticeHeaderTopPadding() + NOTICE_HEADER_MIN_CONTROL_HEIGHT + NOTICE_HEADER_BOTTOM_PADDING;
+    return Math.max(this.noticeHeaderHeight, minimumHeader) + NOTICE_HEADER_LIST_GAP;
+  }
+
   /** 当前类型 */
   @State currentType: number = 1;
   /** 标题 */
@@ -309,7 +325,7 @@ export struct MsgNoticePage {
         .width('100%')
         .height('100%')
         .padding({ left: 14, right: 14 })
-        .contentStartOffset(this.hideStatusBar ? 44 : this.statusBarHeight + 44)
+        .contentStartOffset(this.noticeListStartOffset())
         .scrollBar(BarState.Off)
         .onReachEnd(() => {
           if (!this.itemSource.isPublishing()) this.loadMore();
@@ -327,7 +343,11 @@ export struct MsgNoticePage {
           Blank()
         }
         .width('100%')
-        .padding({ left: 8, right: 8, top: this.hideStatusBar ? 12 : (this.statusBarHeight + 8), bottom: 12 })
+        .padding({ left: 8, right: 8, top: this.noticeHeaderTopPadding(), bottom: NOTICE_HEADER_BOTTOM_PADDING })
+        .onSizeChange((_old: SizeOptions, size: SizeOptions) => {
+          const height = Number(size.height);
+          if (height > 0 && Math.abs(height - this.noticeHeaderHeight) > 0.5) this.noticeHeaderHeight = height;
+        })
       }
       }.width('100%').position({ x: 0, y: 0 }).zIndex(3)
     }
