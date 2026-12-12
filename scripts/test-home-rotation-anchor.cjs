@@ -20,6 +20,7 @@ let loadPreferences = async () => ({ getSync: (_key, fallback) => fallback });
 const flush = () => new Promise(resolve => setImmediate(resolve));
 const ctx = { exports: {}, FrameCallback: class {}, logInfo() {}, logError() {}, clearTimeout, setTimeout,
   ScrollSource: { DRAG: 1, FLING: 2, OTHER_USER_INPUT: 3, SCROLL_BAR: 4, SCROLL_BAR_FLING: 5, SCROLLER: 6 },
+  ScrollAlign: { START: 0, CENTER: 1, END: 2, AUTO: 3 },
   AppStorage: { get: () => false, set() {} },
   AppNavigation: { setChannelScrolling(channel, scrolling) { assert.equal(channel, 2); return scrolling; } },
   preferences: { getPreferences: () => loadPreferences() } };
@@ -57,19 +58,33 @@ function subject() {
     showHomeCarouselPortrait: true, showHomeCarouselLandscape: true, banners: [1, 2],
     playbackVisibleIndexes: new Set([12, 9, 10]), headerContentHeight: () => 48,
     recalcCarouselHeight() {}, recalcLandscapeCarouselWidth() {}, updatePaddings() {},
+    syncFeedSections() {},
     getUIContext: () => ({
       animateToImmediately: (param, body) => { assert.equal(param.duration, 0); body(); },
       // Node position is vp, measured height is px: deliberately use density 2.
       px2vp: n => n / 2, getHostContext: () => ({}),
-      getFrameNodeById: id => id === 'home-recommend-flow' ? { getPositionToParent: () => ({ y: 0 }) } :
-        id === 'home-recommend-scroll' ? { getPositionToWindow: () => ({ y: 0 }) } : rects.get(Number(id.split('-').at(-1))),
+      getFrameNodeById: id => id === 'home-recommend-flow' ? {
+        getPositionToParent: () => ({ y: 0 }), getPositionToWindow: () => ({ y: 0 }),
+        getMeasuredSize: () => ({ width: 0, height: 0 })
+      } : rects.get(Number(id.split('-').at(-1))),
       getUIObserver: () => ({ on: (_event, f) => listeners.add(f), off: (_event, f) => listeners.delete(f) }),
       postFrameCallback: () => frames.push({ onIdle: () => [...listeners].forEach(f => { if (listeners.has(f)) f(); }) })
     }),
     externalScroller: {
       currentOffset: () => ({ yOffset: offset }),
       scrollBy: (_x, y) => { movements.push(y); offset += y; },
-      scrollTo: ({ yOffset }) => { movements.push(yOffset - offset); offset = yOffset; }
+      scrollTo: ({ yOffset }) => { movements.push(yOffset - offset); offset = yOffset; },
+      scrollToIndex: (waterIndex) => {
+        const index = waterIndex;
+        const target = rects.get(index);
+        const estimated = target ? 0 : ctx.recommendWaterfallTop(
+          p.dataSource?.getRawItems() ?? [], index, p.columnCount, p.cardWidthVp(), p.cardListMargin,
+          p.homeCardDetailHeight, p.REFRESH_SEPARATOR_ID);
+        const next = Math.max(0, (target?.getPositionToParent().y ?? estimated) -
+          p.headerContentHeight() - p.homeAnchorTop);
+        movements.push(next - offset);
+        offset = next;
+      }
     }
   });
   function rect(index, top, height = 400) {
@@ -94,7 +109,7 @@ function subject() {
       getFrameNodeById: id => ({
         getPositionToWindow: () => ({ y: 0 }),
         getMeasuredSize: () => ({ width: id === 'home-recommend-flow' ? gridWidth * 2 : widthPx,
-          height: id === 'home-recommend-scroll' ? height * 2 : widthPx * 9 / 16 + 168 })
+          height: id === 'home-recommend-flow' ? height * 2 : widthPx * 9 / 16 + 168 })
       })
     });
     p.viewportWidth = width;
@@ -137,7 +152,7 @@ function subject() {
   p.statusBarHeight = 0;
   p.finishHomeRelayout(rev);
   frames.shift().onIdle(1);
-  assert.deepEqual(movements, [-322], 'restore using new measured card position and new header');
+  assert.deepEqual(movements, [-322], 'restore using the measured card index and current header');
   frames.shift().onIdle(1);
   assert.equal(p.homeLayoutPending, false);
 
@@ -176,22 +191,9 @@ function subject() {
   pendingNode.getMeasuredSize = () => ({ width: nativeWidth, height: 400 });
   width.p.finishHomeRelayout(widthRevision);
   width.frames.shift().onIdle(1);
-  assert.equal(width.movements.length, 0, 'do not restore while native cards still use the old column width');
+  assert.equal(width.movements.length, 1, 'restore by card index even while the old node width is still mounted');
   nativeWidth = 523.5;
-  width.frames.shift().onIdle(1);
-  assert.equal(width.movements.length, 1, 'restore after native width agrees with the current column layout');
-  const extent = subject(); extent.p.rememberHomeAnchor();
-  const scrollTo = extent.p.externalScroller.scrollTo;
-  let restoreCalls = 0;
-  extent.p.externalScroller.scrollTo = args => {
-    scrollTo(args);
-    if (++restoreCalls === 1) extent.setOffset(0);
-  };
-  extent.p.finishHomeRelayout(extent.p.beginHomeRelayout());
-  for (let i = 0; extent.frames.length && i < 10; i++) extent.frames.shift().onIdle(1);
-  assert.equal(restoreCalls, 2, 'retry a target clamped by the temporary resized WaterFlow extent');
-  assert.equal(extent.p.homeLayoutPending, false);
-
+  assert.equal(width.movements.length, 1, 'sliding-window index restoration is complete after the first layout callback');
   const settling = subject();
   settling.p.sidePadding = 6;
   settling.p.cardListMargin = 6;
@@ -224,19 +226,58 @@ function subject() {
   });
   waterfall.p.finishHomeRelayout(waterfall.p.beginHomeRelayout());
   waterfall.frames.shift().onIdle(1);
-  assert.equal(waterfall.p.externalScroller.currentOffset().yOffset, 314.5,
-    'an unrealized waterfall card uses the shortest column, and never the old grid scroll offset');
+  assert.equal(waterfall.p.externalScroller.currentOffset().yOffset, 354.5,
+    'an unrealized waterfall card jumps by index and uses the shortest-column estimate');
   waterfall.p.cancelHomeSettle();
   waterfall.p.isPageActive = false;
 
+  // Variable title heights and the lazy waterfall's estimated leading extent
+  // can put a real, resized card far from an all-items/single-height estimate.
+  const deepWaterfall = subject();
+  const deepItems = Array.from({ length: 65 }, (_, i) => ({ id: String(i), videoWidth: 1920, videoHeight: 1080 }));
+  Object.assign(deepWaterfall.p, {
+    recommendLayout: 'waterfall', homeAnchorIndex: 60, homeAnchorTop: 20,
+    homeCardDetailHeight: 88, viewportWidth: 384, sidePadding: 6,
+    cardListMargin: 12, columnCount: 2,
+    dataSource: { getRawItems: () => deepItems, getData: i => deepItems[i] }
+  });
+  deepWaterfall.rect(60, 2200 - 720);
+  const deepNode = deepWaterfall.p.getUIContext().getFrameNodeById('home-recommend-card-60');
+  deepNode.getMeasuredSize = () => ({ width: deepWaterfall.p.cardWidthVp() * 2, height: 400 });
+  deepNode.getPositionToWindow = () => ({ y: 2200 - deepWaterfall.p.externalScroller.currentOffset().yOffset });
+  deepWaterfall.p.finishHomeRelayout(deepWaterfall.p.beginHomeRelayout());
+  deepWaterfall.frames.shift().onIdle(1);
+  assert.equal(deepWaterfall.p.externalScroller.currentOffset().yOffset, 2200 - 88 - 20 + 40,
+    'a measured waterfall anchor uses index restoration before the first resized frame is drawn');
+  deepWaterfall.frames.shift().onIdle(1);
+  assert.equal(deepWaterfall.movements.length, 2,
+    'index restoration is followed by one measured header-alignment correction');
+  deepWaterfall.p.cancelHomeSettle();
+  deepWaterfall.p.isPageActive = false;
+
   const portraitAnchor = subject();
   portraitAnchor.p.recommendLayout = 'waterfall';
-  portraitAnchor.p.playbackVisibleIndexes = new Set([9]);
+  portraitAnchor.p.playbackVisibleIndexes = new Set([9, 10]);
   portraitAnchor.p.dataSource = { getData: () => waterfallItems[0] };
-  const portraitNode = portraitAnchor.p.getUIContext().getFrameNodeById('home-recommend-card-9');
-  portraitNode.getMeasuredSize = () => ({ width: 360, height: 816 });
+  portraitAnchor.rect(9, -400, 816);
+  portraitAnchor.rect(10, 240);
+  portraitAnchor.p.getUIContext().getFrameNodeById('home-recommend-card-10').getMeasuredSize =
+    () => ({ width: 360, height: 816 });
   portraitAnchor.p.rememberHomeAnchor();
+  assert.equal(portraitAnchor.p.homeAnchorIndex, 10,
+    'waterfall anchors the card closest below the header, not the lowest stale index');
   assert.equal(portraitAnchor.p.homeCardDetailHeight, 88, 'a portrait cover must not inflate the metadata height');
+
+  const partialWaterfall = subject();
+  Object.assign(partialWaterfall.p, {
+    recommendLayout: 'waterfall', playbackVisibleIndexes: new Set([20, 24]),
+    dataSource: { getData: i => ({ id: String(i) }) }
+  });
+  partialWaterfall.rect(20, -400, 500);
+  partialWaterfall.rect(24, 70, 400);
+  partialWaterfall.p.rememberHomeAnchor();
+  assert.equal(partialWaterfall.p.homeAnchorIndex, 24,
+    'a complete card below the header wins over a long card already cut by the header');
 
   const events = subject(), handlers = ctx.exports.handlers.call(events.p);
   const appStorage = ctx.AppStorage;
@@ -255,14 +296,14 @@ function subject() {
   events.p.barScrollTracker = { update() {} };
   events.p.playbackListPrefetch = { noteHomeScroll() {} };
   events.p.showHomeCarouselPortrait = false;
-  handlers.will(0, 10, 0, ctx.ScrollSource.DRAG); handlers.did();
+  handlers.will(10, 0, ctx.ScrollSource.DRAG); handlers.did();
   assert.equal(offsetReads, 1, 'reuse the settled offset for anchor geometry');
   assert.deepEqual(publishedOffsets, [720]);
   handlers.did();
   assert.deepEqual(publishedOffsets, [720], 'unchanged offsets do not publish again');
   events.p.showHomeCarouselPortrait = true;
   events.setOffset(20);
-  handlers.will(0, 10, 0, ctx.ScrollSource.DRAG);
+  handlers.will(10, 0, ctx.ScrollSource.DRAG);
   assert.equal(events.p.carouselParallaxY, 4, 'wheel and touch retain the pre-scroll parallax sample');
   assert.equal(events.p.carouselTitleOpacity, 0.6);
   assert.equal(events.p.carouselDotsFade, 0.6);
@@ -274,14 +315,14 @@ function subject() {
   events.frames.shift().onIdle(1);
   assert.equal(events.p.homeAnchorTop, 51 - 88, 'sample settled native geometry after the final fling update');
   events.rect(5, 62); events.p.playbackVisibleIndexes = new Set([5, 9, 10]);
-  handlers.will(0, -400, 0, ctx.ScrollSource.SCROLLER); handlers.did();
+  handlers.will(-400, 0, ctx.ScrollSource.SCROLLER); handlers.did();
   handlers.stop();
   assert.equal(events.frames.length, 0, 'programmatic restoration must not schedule another anchor sample');
   assert.equal(events.p.homeAnchorIndex, 9, 'restoring scroll must not replace anchor with an earlier item in its new row');
-  handlers.will(0, 10, 0, ctx.ScrollSource.DRAG); handlers.did();
+  handlers.will(10, 0, ctx.ScrollSource.DRAG); handlers.did();
   assert.equal(events.p.homeAnchorIndex, 5, 'subsequent user scrolling updates the reading position');
   events.setOffset(0);
-  handlers.will(0, -500, 0, ctx.ScrollSource.SCROLLER); handlers.did();
+  handlers.will(-500, 0, ctx.ScrollSource.SCROLLER); handlers.did();
   assert.equal(events.p.homeAnchorIndex, -1, 'programmatic return to top clears the old reading anchor');
 
   // Same preference key, different viewport widths. Complete the newest read first.
@@ -317,7 +358,14 @@ function subject() {
       landscape: racing.p.isLandscape });
   };
   racing.p.getUIContext = () => rotationUi;
-  racing.p.updateHomeViewport(1000, 673);
+  const viewportContext = { exports: {}, setTimeout, clearTimeout };
+  vm.runInNewContext(ts.transpileModule(fs.readFileSync(file.replace('pages/HomePage.ts', 'utils/WindowViewport.ts'), 'utf8'), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 }
+  }).outputText, viewportContext);
+  rotationUi.px2vp = n => n / 2;
+  const viewport = new viewportContext.exports.WindowViewport(() => rotationUi,
+    (width, height) => racing.p.updateHomeViewport(width, height));
+  viewport.bind({ on() {}, off() {}, getWindowProperties: () => ({ windowRect: { width: 2000, height: 1346 } }) });
   assert.equal(racing.p.columnCount, 3, 'apply cached column preference in the same update as the new width');
   assert.deepEqual(commits, [{ previousWidth: 1200, width: 1000, columns: 3, landscape: true }],
     'one immediate transaction submits width, direction and columns before returning to the window rotation');

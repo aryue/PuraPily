@@ -21,6 +21,8 @@ export class RecommendItem {
   likeKnown: boolean = false;
   videoWidth: number = 0;
   videoHeight: number = 0;
+  /** Stable portrait confirmation survives metadata/reuse gaps; ffCoverUrl alone is not sufficient. */
+  portraitConfirmed: boolean = false;
   isFollowed: boolean = false; // B站搜索API自带关注状态（仅bili_user有效）
   tname: string = '';          // 分区名（App 推荐 / 热门 / 排行可用）
   canPlay: number = -1;        // App 推荐的 can_play：-1=接口未提供，1=可播，0=不可播
@@ -202,6 +204,7 @@ export class RecommendItem {
       const rotated = Math.abs(dimension['rotate'] || 0) % 180 === 90;
       item.videoWidth = rotated ? dimension['height'] : dimension['width'];
       item.videoHeight = rotated ? dimension['width'] : dimension['height'];
+      item.portraitConfirmed = item.videoHeight > item.videoWidth;
       return;
     }
     // 首页 App feed 也会只在跳转 URI 上携带播放器尺寸。
@@ -213,6 +216,7 @@ export class RecommendItem {
       const rotated = Math.abs(rotate) % 180 === 90;
       item.videoWidth = rotated ? height : width;
       item.videoHeight = rotated ? width : height;
+      item.portraitConfirmed = item.videoHeight > item.videoWidth;
     }
   }
 

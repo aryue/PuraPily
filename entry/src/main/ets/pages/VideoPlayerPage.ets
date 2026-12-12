@@ -47,6 +47,7 @@ import { FloatingVideoTransition, FloatingVideoRect } from '../services/Floating
 import { AppNavigation, NavPageHost } from '../services/AppNavigation';
 import { HomeCardMorph, HomeCardMorphRect, HomeCardTargetCheck } from '../services/HomeCardMorph';
 import { PlaybackViewportFrameCallback } from '../utils/PlaybackViewportFrameCallback';
+import { WindowViewport } from '../utils/WindowViewport';
 import { fmtCount } from '../utils/NumberFormat';
 import { FloatingPiP } from '../services/FloatingPiP';
 import { FloatingVideoSurface } from '../services/FloatingVideoSurface';
@@ -786,6 +787,8 @@ export struct VideoPlayerPage {
   private glXcSurfaceId_: string = ''
   private glRenderTimer_: number = -1
   private mw: window.Window | null = null
+  private playerViewport: WindowViewport = new WindowViewport(() => this.getUIContext(),
+    (width: number, height: number) => this.onPlaybackWindowViewport(width, height));
   /** 进入页面时的原始窗口亮度，-1 = 系统自动亮度，>=0 = 手动亮度值 */
   private playbackWindow_: PlaybackWindow = new PlaybackWindow();
   @State ld: boolean = true; @State @Watch('onCoverPlaybackError') err: string = ''; @Watch('onPlayChanged') @State play: boolean = true
@@ -6091,6 +6094,7 @@ export struct VideoPlayerPage {
     this.playbackWindow_.cancelBarsRefresh();
     this.referenceCancelFeedPlayerTouch();
     this.playerPageVisible = false;
+    this.playerViewport.unbind();
     // ⭐ 页面被覆盖 / 切后台：离开这一刻的位置先锚定一次（force 绕过 3 秒节流）。
     //    下面各分支里的暂停、提前 return 都不再经过保存路径，这里就是最后的机会。
     this.saveWatchHistory(true);
@@ -6219,6 +6223,7 @@ export struct VideoPlayerPage {
     //    被覆盖的旧页因此在切后台时不会误判自己仍在栈顶（见 onAppBackgroundConfirmed）。
     const previousTopId = this.topPlayerPageInstanceId();
     AppStorage.setOrCreate<string>(TOP_PLAYER_PAGE_KEY, this.pageInstanceId_);
+    if (this.mw) this.playerViewport.bind(this.mw);
     this.armVideoSurfaceReady();
     const autoPipMs = AppStorage.get<number>('autoPipMs') || 0;
     if (autoPipMs > 0 && !this.referenceSecondSurfaceActive) {
@@ -6280,6 +6285,7 @@ export struct VideoPlayerPage {
   private releasePageResources(): void {
     if (this.exitResourcesReleased) return;
     this.exitResourcesReleased = true;
+    this.playerViewport.unbind();
     // 本页 NodeContainer 销毁前先把持久 Surface 摘走：它可能正被相关推荐 push 出的
     // 另一个播放页持有，若跟着本页一起被回收，返回下层播放页后只剩声音、画面全黑。
     this.surfaceNode.detachIfOwnedBy(this.videoSurfaceHost.root());
@@ -7598,6 +7604,8 @@ export struct VideoPlayerPage {
     logInfo('[VPP] initW 开始');
     try {
       this.mw = await window.getLastWindow(this.getUIContext().getHostContext() as common.Context);
+      if (!this.referenceAlive) return;
+      if (this.playerPageVisible) this.playerViewport.bind(this.mw);
       this.mw.off('avoidAreaChange', this.onPlaybackAvoidAreaChanged);
       this.mw.on('avoidAreaChange', this.onPlaybackAvoidAreaChanged);
       // ⭐ 状态栏内容色不在这里下发：initW 跑在 push 转场首帧之前，立即设白会让首页还
@@ -10099,14 +10107,18 @@ export struct VideoPlayerPage {
   }
 
   private onCA = (o: Area, n: Area) => {
-    const w = n.width as number;
-    const h = n.height as number;
-    // ⭐ onAreaChange 在布局阶段回调：@State 更新延迟到本帧渲染结束后，避免“渲染中改状态”
-    //    框架报错与评论区/详情卡闪烁（onSlotArea/onColumnArea 同理）
-    setTimeout(() => this.applyPlaybackWindowSize(w, h), 0);
+    this.playerViewport.updateFromLayout(Number(n.width), Number(n.height));
+  }
+
+  /** Ordinary rotation commits immediately; fullscreen keeps its explicit timing gate. */
+  private onPlaybackWindowViewport(w: number, h: number): void {
+    if (this.fullscreenRotationTransition) return;
+    this.applyPlaybackWindowSize(w, h);
   }
 
   private applyPlaybackWindowSize(w: number, h: number): void {
+    if (!this.referenceAlive || w <= 0 || h <= 0 ||
+      (Math.abs(w - this.cw) < 0.5 && Math.abs(h - this.ch) < 0.5)) return;
     const was = this.isLs;
     this.cw = w;
     this.ch = h;

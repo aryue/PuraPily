@@ -4,6 +4,9 @@ import { VideoCardFeedback } from '../services/VideoCardFeedback';
 import { AppNavigation } from '../services/AppNavigation';
 import { CoverFlight } from './HomeCoverNode';
 import { VideoCardComponent } from './VideoCardComponent';
+import { NativeCardGlass } from './NativeCardGlass';
+import { HomeCardMorph } from '../services/HomeCardMorph';
+import { recommendCoverRatio } from '../utils/RecommendLayout';
 
 const ENTRANCE_FALLBACK_MS: number = 750;
 const ENTRANCE_COMPLETION_MS: number = 520;
@@ -21,6 +24,11 @@ export struct RecommendCardEntrance {
   @Prop coverWidth: number = 640;
   @Prop layoutWidth: number = 0;
   @Prop waterfall: boolean = false;
+  @StorageProp('recommendLayout') recommendLayout: string = 'grid';
+  @StorageProp('videoCardEdgeLight') videoCardEdgeLight: boolean = false;
+  @StorageProp('homeMorphFlyingCard') flyingCard: string = '';
+  @State private measuredWidth: number = 0;
+  @State private measuredHeight: number = 0;
   @Prop entranceCenterX: number = 0;
   revealedCardIds?: Set<string>;
   onCardClick?: (item: RecommendItem, flight?: CoverFlight) => void;
@@ -178,14 +186,58 @@ export struct RecommendCardEntrance {
     else open();
   }
 
+  // 底板跟随当前列表项，不随可复用的视频内容入池。首次布局前才用预估列宽。
+  private updateCardSize(size: SizeOptions): void {
+    const width = Number(size.width);
+    const height = Number(size.height);
+    if (!(width > 0 && height > 0)) return;
+    this.measuredWidth = width;
+    this.measuredHeight = height;
+  }
+
+  private materialWidth(): number {
+    return this.measuredWidth > 0 ? this.measuredWidth : this.layoutWidth;
+  }
+
+  private materialCoverHeight(): number {
+    return this.materialWidth() / recommendCoverRatio(this.item, this.waterfall && this.recommendLayout === 'waterfall');
+  }
+
+  private materialHeight(): number {
+    return this.measuredHeight > 0 ? this.measuredHeight : this.materialCoverHeight() + 88;
+  }
+
+  private opaqueCoverHeight(): number {
+    return this.flyingCard === HomeCardMorph.cardCoverId(this.item.id) ? 0 : this.materialCoverHeight();
+  }
+
+  private materialGeometryKey(): string {
+    return `${this.materialWidth().toFixed(2)}:${this.materialHeight().toFixed(2)}:${this.opaqueCoverHeight().toFixed(2)}`;
+  }
+
   build() {
     Stack({ alignContent: Alignment.TopStart }) {
       Stack({ alignContent: Alignment.TopStart }) {
-        VideoCardComponent({
-          item: this.item, coverWidth: this.coverWidth, layoutWidth: this.layoutWidth,
-          waterfall: this.waterfall, onLongPress: this.onLongPress,
-          onActivate: (resolveFlight: () => CoverFlight | undefined): void => this.openCard(resolveFlight)
-        })
+        Stack({ alignContent: Alignment.TopStart }) {
+          // 零高度隔离原生材质，避免旧底板撑开内容、触发瀑布流二次排版。
+          Stack({ alignContent: Alignment.TopStart }) {
+            if (this.videoCardEdgeLight && this.materialWidth() > 0) {
+              ForEach([this.materialGeometryKey()], (key: string) => {
+                NativeCardGlass({ surfaceWidth: this.materialWidth(), surfaceHeight: this.materialHeight(),
+                  opaqueCoverHeight: this.opaqueCoverHeight(), radius: HomeCardMorph.CARD_RADIUS })
+                  .position({ x: 0, y: 0 })
+              }, (key: string) => key)
+            }
+          }.width('100%').height(0).clip(false).hitTestBehavior(HitTestMode.None)
+          VideoCardComponent({
+            item: this.item, coverWidth: this.coverWidth,
+            waterfall: this.waterfall, onLongPress: this.onLongPress,
+            onActivate: (resolveFlight: () => CoverFlight | undefined): void => this.openCard(resolveFlight)
+          })
+        }.width('100%').height(LayoutPolicy.fixAtIdealSize)
+        .borderRadius(HomeCardMorph.CARD_RADIUS).clip(true)
+        .onSizeChange((_old: SizeOptions, size: SizeOptions) => this.updateCardSize(size))
+        .clickEffect({ level: 0, scale: 0.9 })
       }.width('100%').height(LayoutPolicy.fixAtIdealSize)
       .opacity(this.entranceScale <= 0.2 ? 0 : 1)
       .scale({ x: this.entranceScale, y: this.entranceScale, centerX: this.entranceCenterX, centerY: '50%' })

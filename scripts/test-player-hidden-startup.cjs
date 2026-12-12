@@ -29,6 +29,7 @@ function fixture() {
     async pause() { this.pauses++; this.state = 'paused'; } });
   Object.assign(p, { referenceAlive: true, playerPageVisible: true, bgp: false, appInBackground: false,
     playbackWindow_: { keepScreenOn() {}, cancelBarsRefresh() {} },
+    viewportStops: 0, playerViewport: { unbind() { p.viewportStops++; } },
     userPaused_: false, play: false, playbackResources_: { video: track(), audio: track() },
     playbackListPrefetch: { pause() {} }, releaseReferenceFeedPreview() {},
     danmakuSaves: 0, saveDanmakuDisplaySettings() { this.danmakuSaves++; }, referenceCancelFeedPlayerTouch() {},
@@ -46,6 +47,7 @@ async function main() {
     await preview.startPagePlayback(preview.playbackResources_.video); preview.play = true;
     preview.onPageHide();
     assert.equal(preview.playerPageVisible, true, 'comment preview retains page playback eligibility');
+    assert.equal(preview.viewportStops, 0, 'comment preview keeps the active page subscribed to rotation');
     assert.equal(preview.playbackResources_.video.state, 'playing');
     assert.equal(preview.playbackResources_.audio.state, 'playing');
     preview.appInBackground = true; preview.onAppBackgroundConfirmed();
@@ -71,6 +73,7 @@ async function main() {
   for (const bgp of [false, true]) {
     const p = fixture(); p.bgp = bgp;
     p.onPageHide();
+    assert.equal(p.viewportStops, 1, 'hidden playback stops native viewport notifications');
     assert.equal(p.danmakuSaves, 1, 'hide commits pending danmaku edits in either background mode');
     assert.equal(p.progressSaves, 1, 'hide anchors the last playback position once (page may never come back)');
     assert.equal(await p.startPagePlayback(p.playbackResources_.video), false, 'late prepare after navigation must not start');

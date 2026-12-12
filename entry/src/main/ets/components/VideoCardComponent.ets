@@ -1,6 +1,5 @@
 import { CoverArtwork, CoverFlight, CoverHomeHost } from './HomeCoverNode';
 import { ordinaryCardColor } from '../utils/SurfaceColors';
-import { NativeCardGlass } from './NativeCardGlass';
 import { RecommendItem } from '../model/RecommendItem';
 import { fmtCount } from '../utils/NumberFormat';
 import { VideoCardMoreButton } from './VideoCardMoreButton';
@@ -14,22 +13,25 @@ import { recommendCoverRatio, recommendCoverUrl } from '../utils/RecommendLayout
 export struct VideoCardComponent {
   @Prop item: RecommendItem = new RecommendItem();
   @Prop coverWidth: number = 640;
-  @Prop layoutWidth: number = 0;
   @Prop waterfall: boolean = false;
+  @StorageProp('recommendLayout') recommendLayout: string = 'grid';
   @State private artworkWidth: number = 640;
   onActivate?: (resolveFlight: () => CoverFlight | undefined) => void;
   onLongPress?: (item: RecommendItem) => void;
   @StorageProp('homeArtworkMask') @Watch('syncCoverArtwork') artworkMask: number = 63;
   @StorageLink('isDarkMode') isDarkMode: boolean = true;
-  @State private detailHeight: number = 88;
   @StorageProp('videoCardEdgeLight') videoCardEdgeLight: boolean = false;
   @StorageProp('homeMorphFlyingCard') flyingCard: string = '';
   @StorageProp('homeCardMorph') liveMorph: boolean = false;
   private liveHost?: CoverHomeHost;
   private artworkIdentity: string = '';
 
+  private usesWaterfall(): boolean {
+    return this.waterfall && this.recommendLayout === 'waterfall';
+  }
+
   private coverArtwork(): CoverArtwork {
-    return { id: this.item.id, url: resizeImageUrl(recommendCoverUrl(this.item, this.waterfall), this.artworkWidth),
+    return { id: this.item.id, url: resizeImageUrl(recommendCoverUrl(this.item, this.usesWaterfall()), this.artworkWidth),
       count: this.item.playCount, duration: this.durationLabel() };
   }
 
@@ -48,7 +50,7 @@ export struct VideoCardComponent {
   }
 
   private bindCoverArtwork(): void {
-    const identity = `${this.item.id}:${recommendCoverUrl(this.item, this.waterfall)}`;
+    const identity = `${this.item.id}:${recommendCoverUrl(this.item, this.usesWaterfall())}`;
     if (identity === this.artworkIdentity) return;
     // 同一张卡片换列/重新挂载时保留缩略图；绑定另一条视频或封面时才更新。
     this.artworkIdentity = identity;
@@ -58,7 +60,6 @@ export struct VideoCardComponent {
   aboutToReuse(params: Record<string, Object>): void {
     this.item = params.item as RecommendItem;
     this.coverWidth = Number(params.coverWidth);
-    this.layoutWidth = Number(params.layoutWidth) || 0;
     this.waterfall = params.waterfall === true;
     this.bindCoverArtwork();
     this.onActivate = params.onActivate as (resolveFlight: () => CoverFlight | undefined) => void;
@@ -91,25 +92,7 @@ export struct VideoCardComponent {
       (this.videoCardEdgeLight ? '#363B43' : '#61666D');
   }
 
-  private materialCoverHeight(): number {
-    return this.layoutWidth / recommendCoverRatio(this.item, this.waterfall);
-  }
-
-  private materialHeight(): number {
-    return this.materialCoverHeight() + this.detailHeight;
-  }
-
   build() {
-    Stack({ alignContent: Alignment.TopStart }) {
-      // 底板不参与内容测量：复用后的旧高度不能撑开卡片、触发瀑布流二次排版。
-      Stack({ alignContent: Alignment.TopStart }) {
-      if (this.videoCardEdgeLight && this.layoutWidth > 0) {
-        NativeCardGlass({ surfaceWidth: this.layoutWidth, surfaceHeight: this.materialHeight(),
-          opaqueCoverHeight: this.flyingCard === this.coverMorphId() ? 0 : this.materialCoverHeight(),
-          radius: HomeCardMorph.CARD_RADIUS })
-          .position({ x: 0, y: 0 })
-      }
-      }.width('100%').height(0).clip(false).hitTestBehavior(HitTestMode.None)
     Column() {
       Stack({ alignContent: Alignment.Bottom }) {
         if (this.liveMorph) {
@@ -118,7 +101,7 @@ export struct VideoCardComponent {
           }, (art: CoverArtwork) => JSON.stringify(art))
         } else {
           if (homeArtworkRetained(this.artworkMask, 2)) {
-            Image(resizeImageUrl(recommendCoverUrl(this.item, this.waterfall), this.artworkWidth)).width('100%').height('100%').objectFit(ImageFit.Cover)
+            Image(resizeImageUrl(recommendCoverUrl(this.item, this.usesWaterfall()), this.artworkWidth)).width('100%').height('100%').objectFit(ImageFit.Cover)
               .autoResize(true)
               .draggable(false)
               .id(this.coverMorphImageId())
@@ -132,7 +115,7 @@ export struct VideoCardComponent {
           }.width('100%').padding({ left: 6, right: 6, bottom: 6 })
         }
       }
-      .width('100%').aspectRatio(recommendCoverRatio(this.item, this.waterfall))
+      .width('100%').aspectRatio(recommendCoverRatio(this.item, this.usesWaterfall()))
       .clip(true)
       // 封面是转场动画的起点：点击时按这个 id 取窗口矩形，播放页再按实际视频区插值过来。
       // ⚠️ 不用 sharedTransition —— 播放页的目标矩形依赖布局/画幅，页面创建时还是 1x1。
@@ -140,7 +123,7 @@ export struct VideoCardComponent {
       .visibility(this.flyingCard === this.coverMorphId() ? Visibility.Hidden : Visibility.Visible)
       .backgroundColor(this.isDarkMode ? '#242628' : '#E3E5E7')
       Column({ space: 8 }) {
-        Text(this.item.title).fontSize(14).lineHeight(20).maxLines(2).height(this.waterfall ? undefined : 40)
+        Text(this.item.title).fontSize(14).lineHeight(20).maxLines(2).height(this.usesWaterfall() ? undefined : 40)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
           .fontColor(this.isDarkMode ? '#F2F4F8' : '#18191C').width('100%')
         Row({ space: 4 }) {
@@ -153,15 +136,9 @@ export struct VideoCardComponent {
         // No uploader/menu still reserves the normal 24vp metadata row.
         }.width('100%').constraintSize({ minHeight: 24 })
       }.width('100%').padding(8).alignItems(HorizontalAlign.Start)
-      .onSizeChange((_old: SizeOptions, size: SizeOptions) => {
-        const height = Number(size.height);
-        if (height > 0 && Math.abs(height - this.detailHeight) > 0.5) this.detailHeight = height;
-      })
     }
-    .width('100%').height(LayoutPolicy.fixAtIdealSize)
-    }.width('100%').height(LayoutPolicy.fixAtIdealSize).borderRadius(HomeCardMorph.CARD_RADIUS).clip(true)
+    .width('100%').height(LayoutPolicy.fixAtIdealSize).borderRadius(HomeCardMorph.CARD_RADIUS).clip(true)
     .backgroundColor(this.videoCardEdgeLight ? Color.Transparent : ordinaryCardColor(this.isDarkMode))
-    .clickEffect({ level: 0, scale: 0.9 })
     .onClick(() => {
       const id = this.item.id;
       this.onActivate?.(() => this.liveHost?.flight(id));

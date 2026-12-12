@@ -23,6 +23,7 @@ export async function prepareRecommendWaterfall(items: RecommendItem[],
           const rotated = Math.abs(dimension.rotate || 0) % 180 === 90;
           item.videoWidth = rotated ? dimension.height : dimension.width;
           item.videoHeight = rotated ? dimension.width : dimension.height;
+          item.portraitConfirmed = item.videoHeight > item.videoWidth;
         }
         // getVideoDetail 已把 pages.first_frame 透传为 cover；与 Story 的 ff_cover 同源。
         if (!item.ffCoverUrl && item.videoHeight > item.videoWidth && page?.cover) {

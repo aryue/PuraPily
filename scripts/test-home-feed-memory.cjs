@@ -174,18 +174,18 @@ feedChange.call(feedState, 0);
 feedChange.call(feedState, 1);
 assert.deepEqual(cacheCounts(), [4, 4], 'returning to All preserves the previously visited Video cache');
 
-for (const page of ['HomePage', 'LivePage']) {
-  const source = read(`pages/${page}.ets`);
-  assert.match(source, /Scroll\(this\.[^)]*Scroller!?\)\s*\{\s*LazyColumnLayout\(\)/i,
-    `${page} must forward the outer viewport through a lazy column`);
-  const layout = 'LazyVGridLayout';
-  assert.match(source, new RegExp(layout + String.raw`\(\)\s*\{\s*` +
-    (page === 'HomePage' ? String.raw`this\.RecommendationItems\(\)` : String.raw`LazyForEach\(this\.dataSource,`)),
-    `${page} must create cards on demand within that viewport`);
-  if (page === 'HomePage') assert.match(source, /RecommendationItems\(\)\s*\{\s*LazyForEach\(this\.dataSource,/);
-  assert.doesNotMatch(source, /\bWaterFlow\(\s*(?:\{|\))/,
-    `${page} must not put an independently scrolling waterfall inside the outer Scroll`);
-}
+const home = read('pages/HomePage.ets');
+assert.match(home, /WaterFlow\(\{\s*scroller: this\.externalScroller!,\s*layoutMode: WaterFlowLayoutMode\.SLIDING_WINDOW,\s*sections: this\.feedSections\s*\}\)/,
+  'HomePage owns one sliding-window viewport for both equal-height grid and waterfall styles');
+assert.match(home, /RecommendationItems\(\)\s*\{\s*LazyForEach\(this\.dataSource,[\s\S]*?FlowItem\(\)\s*\{\s*this\.RecommendationItem\(item, index\)/,
+  'cards stay lazily created inside the WaterFlow viewport');
+assert.doesNotMatch(home, /\b(?:Scroll\(this\.externalScroller!\)|LazyColumnLayout\(\)|LazyVGridLayout\(\)|LazyVWaterFlowLayout\(\))/,
+  'the old nested Scroll and two lazy layout containers are gone');
+
+const live = read('pages/LivePage.ets');
+assert.match(live, /Scroll\(this\.[^)]*Scroller!?\)\s*\{\s*LazyColumnLayout\(\)/i,
+  'live still forwards its outer viewport through its own lazy column');
+assert.match(live, /LazyVGridLayout\(\)\s*\{\s*LazyForEach\(this\.dataSource,/);
 
 const seasons = read('pages/PgcChannelPage.ets');
 assert.match(seasons, /List\(\{ scroller: this\.scroller \}\) \{/);

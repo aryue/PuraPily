@@ -1,14 +1,21 @@
 import { RecommendItem } from '../model/RecommendItem';
 
+function recommendPortrait(item: RecommendItem, waterfall: boolean): boolean {
+  if (!waterfall) return false;
+  if (item.videoWidth > 0 && item.videoHeight > 0) return item.videoHeight > item.videoWidth;
+  return item.portraitConfirmed && item.ffCoverUrl.length > 0;
+}
+
 export function recommendCoverRatio(item: RecommendItem, waterfall: boolean): number {
-  if (waterfall && item.videoWidth > 0 && item.videoHeight > item.videoWidth) {
-    return Math.max(9 / 16, item.videoWidth / item.videoHeight);
+  if (recommendPortrait(item, waterfall)) {
+    return item.videoWidth > 0 && item.videoHeight > 0
+      ? Math.max(9 / 16, item.videoWidth / item.videoHeight) : 9 / 16;
   }
   return 16 / 9;
 }
 
 export function recommendCoverUrl(item: RecommendItem, waterfall: boolean): string {
-  return waterfall && item.videoWidth > 0 && item.videoHeight > item.videoWidth && item.ffCoverUrl
+  return recommendPortrait(item, waterfall) && item.ffCoverUrl
     ? item.ffCoverUrl : item.coverUrl;
 }
 
