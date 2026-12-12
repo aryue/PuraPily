@@ -54,7 +54,12 @@ export struct HeaderGlassControl {
         NativeGlassSurface({ surfaceWidth: this.controlWidth, surfaceHeight: this.controlHeight,
           radius: this.controlHeight / 2, kind: 'control', dark: this.dark, supported: true, attachPress: true,
           useTint: this.untinted, tintColor: Color.Transparent,
-          onActivate: () => { if (this.actionEnabled) this.onActivate(); } }) {}
+          onActivate: () => { if (this.actionEnabled) this.onActivate(); } }) {
+          // 原生按压形变只作用于材质子树，前景必须和玻璃一起移动。
+          if (!this.useHeaderBackdrop()) {
+            this.content()
+          }
+        }
       }.width(this.controlWidth).height(this.controlHeight).opacity(this.useHeaderBackdrop() ? 0 : 1)
       if (this.useHeaderBackdrop()) {
         Row().width(this.controlWidth).height(this.controlHeight).borderRadius(this.controlHeight / 2)
@@ -62,9 +67,9 @@ export struct HeaderGlassControl {
           .backgroundColor('#40404345')
           .border({ width: '1px', color: { top: '#59FFFFFF', bottom: '#30FFFFFF', left: '#40FFFFFF', right: '#40FFFFFF' } })
           .hitTestBehavior(HitTestMode.None).accessibilityLevel('no')
+        Stack() { this.content() }.width(this.controlWidth).height(this.controlHeight)
+          .hitTestBehavior(HitTestMode.None)
       }
-      Stack() { this.content() }.width(this.controlWidth).height(this.controlHeight)
-        .hitTestBehavior(HitTestMode.None)
     }.width(this.controlWidth).height(this.controlHeight).position({ x: 16, y: 16 })
       .onTouch((event: TouchEvent) => {
         if (event.type === TouchType.Down) this.held = true;

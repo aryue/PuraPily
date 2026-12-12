@@ -81,18 +81,21 @@ export struct HomeChannelContainer {
   @StorageLink('homeChannelIndex') @Watch('onChannelIndexChange') channelIndex: number = 2;
   /** 标题展示进度独立于频道选择，拖动时不会反过来驱动内容跳页。 */
   @StorageLink('homeChannelPosition') channelPosition: number = 2;
+  @StorageProp('isLandscape') @Watch('prepareChannelInsets') landscapeHeader: boolean = false;
   @StorageProp('homeSearchRowHeight') @Watch('prepareChannelInsets') searchRowHeight: number = HOME_SEARCH_ROW_HEIGHT;
   @State private compactInsetChannels: number = 0;
 
   private prepareChannelInsets(): void {
     // Keep the current feed anchored. Offscreen feeds can align before a tap or drag reveals them.
-    const current = 1 << this.activeChannel;
+    // 横屏不应用竖屏的滚动补偿，所有频道都可提前准备转回竖屏的偏移。
+    const current = this.landscapeHeader ? 0 : 1 << this.activeChannel;
     const channels = (1 << CHANNEL_TABS.length) - 1;
     this.compactInsetChannels = (this.compactInsetChannels & current) |
       (this.searchRowHeight === 0 ? channels & ~current : 0);
   }
 
   private feedSearchHeight(channel: number): number {
+    if (this.landscapeHeader) return HOME_SEARCH_ROW_HEIGHT;
     return (this.compactInsetChannels & (1 << channel)) !== 0 ? 0 : HOME_SEARCH_ROW_HEIGHT;
   }
 

@@ -174,10 +174,12 @@ export struct WhisperInputBar {
 
   /** ⭐ 插入表情图片到富文本输入框（并驱动"有内容→显示发送按钮"） */
   private insertEmote(emote: ChatEmoteItem): void {
-    this.richEditorController.addImageSpan(emote.url, {
-      offset: this.richEditorController.getCaretOffset(),
-      imageStyle: { size: [26, 26] }
-    });
+    const offset = this.richEditorController.getCaretOffset();
+    if (emote.url) {
+      this.richEditorController.addImageSpan(emote.url, { offset: offset, imageStyle: { size: [26, 26] } });
+    } else {
+      this.richEditorController.addTextSpan(emote.text, { offset: offset });
+    }
     this.hasContent = true;
     // ⭐ 不清理焦点：面板作为自定义键盘，输入框失焦时面板会被系统自动关闭
     if (this.richEditorController.getSpans().length > 0 && !this.spaceNarrow) {

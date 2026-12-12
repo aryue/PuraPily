@@ -1,3 +1,4 @@
+import { EmoteManager } from './EmoteManager';
 import { NativeComposerSurface } from './NativeComposerSurface';
 // 评论/回复编辑器：多行草稿、工具栏、快捷表情与图片草稿。
 import { promptAction, uiMaterial, RectShape, Animator, AnimatorResult } from '@kit.ArkUI';
@@ -82,6 +83,9 @@ export struct CommentInputBar {
   /** ⭐ 父页持有的控制器（见 CommentInputBarCtrl）：供父页在侧滑返回/返回键时先收面板 */
   ctrl: CommentInputBarCtrl = new CommentInputBarCtrl();
   @Prop materialEnabled: boolean = true;
+  /** 外层已扣除键盘和安全区的实际可见高度。评论详情的自适应弹层使用编辑器实测高度。 */
+  @Prop viewportHeight: number = 0;
+  private editorHeight: number = 0;
   /** 发送回调：content 为已还原表情标记（[doge] 等）的文本；pictures 为已选图片草稿；
    *  返回 true=发送成功（父页关闭弹层），false=失败（保留内容与已选图） */
   onSend: (content: string, pictures: CommentImageDraft[]) => Promise<boolean> = async () => false;
@@ -112,8 +116,13 @@ export struct CommentInputBar {
   /** 当前选中表情分类索引 */
   @State emotePkgIdx: number = 0;
   @State private emoteGridWidth: number = 0;
-  /** 表情表是否已加载（加载后触发面板重建） */
-  @State emoteReady: boolean = false;
+  @State private emotePackages: ChatEmotePackage[] = [];
+  @State private emoteLoading: boolean = true;
+  @State private emoteManagerOpen: boolean = false;
+  @State private emotePreviewId: number = 0;
+  @State private emoteBusyId: number = 0;
+  private packageScroller: Scroller = new Scroller();
+  private editorMounted: boolean = false;
   /** 已选图片草稿（上限 9 张，发送时由父页上传） */
   @State pictureDrafts: CommentImageDraft[] = [];
   /** 输入框控制器 */
@@ -138,21 +147,59 @@ export struct CommentInputBar {
     // ⭐ 注册"收起面板"实现：父页在侧滑返回/返回键时调 ctrl.collapseEmote()（见 CommentInputBarCtrl）。
     //    返回 true 表示"面板本来开着、已收起"，父页据此吞掉这次返回。
     this.ctrl.bindImpl((): boolean => {
+      if (this.emoteManagerOpen) {
+        if (this.emotePreviewId) this.emotePreviewId = 0;
+        else this.closeManager();
+        return true;
+      }
       if (!this.showEmote) {
         return false;
       }
       this.setEmotePanel(false);
       return true;
     });
-    // ⭐ 立即预加载表情表；加载完成后置 emoteReady 触发面板刷新（无需手动重试）
-    ChatEmote.ensureLoaded().then(() => {
-      if (ChatEmote.getPackages().length > 0) {
-        this.emoteReady = true;
-      }
-    });
+    this.editorMounted = true;
+    if (ChatEmote.isLoaded()) this.syncPackages(0);
+    this.reloadPackages();
+  }
+
+  private async reloadPackages(): Promise<void> {
+    this.emoteLoading = true;
+    await ChatEmote.refresh();
+    if (!this.editorMounted) return;
+    this.syncPackages(0);
+    this.emoteLoading = false;
+  }
+
+  private syncPackages(preferredId: number): void {
+    const id = preferredId || this.emotePackages[this.emotePkgIdx]?.id;
+    const tabsMounted = !this.emoteManagerOpen && this.emoteH > 0 && this.emotePackages.length > 0;
+    this.emotePackages = ChatEmote.getPackages().slice();
+    const next = this.emotePackages.findIndex((pkg: ChatEmotePackage) => pkg.id === id);
+    this.emotePkgIdx = Math.max(0, next);
+    if (tabsMounted && this.emotePackages.length > 0) {
+      this.packageScroller.scrollTo({ xOffset: this.emotePkgIdx * 48, yOffset: 0 });
+    }
+  }
+
+  private openManager(): void {
+    this.emotePreviewId = 0;
+    this.emoteBusyId = 0;
+    this.emoteManagerOpen = true;
+  }
+
+  private closeManager(): void {
+    if (this.emoteBusyId) return;
+    this.getUIContext().getFocusController().clearFocus();
+    this.emoteManagerOpen = false;
+  }
+
+  private managerHeight(): number {
+    return this.viewportHeight > 0 ? this.viewportHeight : this.editorHeight;
   }
 
   aboutToDisappear(): void {
+    this.editorMounted = false;
     this.editorReady = false;
     this.focusPending = false;
     if (this.focusTimer >= 0) clearTimeout(this.focusTimer);
@@ -196,6 +243,11 @@ export struct CommentInputBar {
   }
 
   private insertEmote(emote: ChatEmoteItem): void {
+    if (!emote.url) {
+      this.richEditorController.addTextSpan(emote.text, { offset: this.richEditorController.getCaretOffset() });
+      this.hasContent = true;
+      return;
+    }
     this.richEditorController.addImageSpan(emote.url, {
       offset: this.richEditorController.getCaretOffset(),
       imageStyle: { size: [26, 26] }
@@ -297,7 +349,7 @@ export struct CommentInputBar {
   }
 
   private currentEmoteList(): ChatEmoteItem[] {
-    const pkgs = ChatEmote.getPackages();
+    const pkgs = this.emotePackages;
     if (pkgs.length === 0) {
       return [];
     }
@@ -400,8 +452,8 @@ export struct CommentInputBar {
   }
 
   private quickEmotes(): ChatEmoteItem[] {
-    if (!this.emoteReady) return [];
-    const packages = ChatEmote.getPackages();
+    const packages = this.emotePackages;
+    if (!packages.length) return [];
     const standard = packages.find((pkg: ChatEmotePackage) =>
       pkg.emotes.some((emote: ChatEmoteItem) => emote.text === '[doge]'));
     return (standard ? standard.emotes : ChatEmote.getList()).slice(0, 14);
@@ -426,6 +478,7 @@ export struct CommentInputBar {
           if (this.autoFocus || this.focusPending) this.requestEditorFocus();
         })
         .onFocus(() => {
+          if (this.emoteManagerOpen) return;
           this.focusPending = false;
           if (this.focusTimer >= 0) clearTimeout(this.focusTimer);
           this.focusTimer = -1;
@@ -488,7 +541,6 @@ export struct CommentInputBar {
       }
       Row({ space: 6 }) {
         this.toolIcon($r('app.media.expression'), '表情', () => {
-          this.emoteReady = true;
           this.setEmotePanel(!this.showEmote);
         })
         this.toolIcon($r('app.media.at_outline'), '插入@', () => {
@@ -528,7 +580,23 @@ export struct CommentInputBar {
         if (this.emoteH > 0) { this.emotePanel() }
       }.width('100%').height(this.emoteH).clip(true)
     }.width('100%').padding({ left: 12, right: 12 })
-      .onAreaChange((_old: Area, area: Area) => { this.onHeightChange(Number(area.height)); })
+      .visibility(this.emoteManagerOpen ? Visibility.None : Visibility.Visible)
+      .onAreaChange((_old: Area, area: Area) => {
+        if (!this.emoteManagerOpen && Number(area.height) > 0) {
+          this.editorHeight = Number(area.height);
+          this.onHeightChange(this.editorHeight);
+        }
+      })
+    if (this.emoteManagerOpen) {
+      EmoteManager({
+        viewportHeight: this.managerHeight(),
+        editorHeight: this.editorHeight,
+        previewId: $emotePreviewId,
+        busyId: $emoteBusyId,
+        onClose: () => this.closeManager(),
+        onUpdated: (id: number) => this.syncPackages(id)
+      })
+    }
     }
   }
 
@@ -536,12 +604,12 @@ export struct CommentInputBar {
   @Builder
   emotePanel() {
     Column() {
-      if (ChatEmote.getPackages().length > 0) {
+      if (this.emotePackages.length > 0) {
         Column() {
           Row() {
-            Scroll() {
+            Scroll(this.packageScroller) {
               Row({ space: 8 }) {
-                ForEach(ChatEmote.getPackages(), (pkg: ChatEmotePackage, idx: number) => {
+                ForEach(this.emotePackages, (pkg: ChatEmotePackage, idx: number) => {
                   Column() {
                     if (pkg.url) {
                       Image(pkg.url)
@@ -551,7 +619,7 @@ export struct CommentInputBar {
                       Text(pkg.name).fontSize(11).fontColor(this.isDarkMode ? '#FFFFFF' : '#000000')
                     }
                   }
-                  .width(40).height(40)
+                  .width(40).height(40).id('comment-emote-tab-' + pkg.id).accessibilityText(pkg.name)
                   .justifyContent(FlexAlign.Center)
                   .alignItems(HorizontalAlign.Center)
                   .backgroundColor(idx === this.emotePkgIdx
@@ -565,9 +633,18 @@ export struct CommentInputBar {
               .padding({ left: 12, right: 12 })
             }
             .scrollable(ScrollDirection.Horizontal).align(Alignment.TopStart)
+            .onAppear(() => { this.packageScroller.scrollTo({ xOffset: this.emotePkgIdx * 48, yOffset: 0 }); })
             .scrollBar(BarState.Off)
             .height(44)
             .layoutWeight(1)
+
+            Button() {
+              Image($r('app.media.ref_settings')).width(22).height(22)
+                .fillColor(this.isDarkMode ? '#FFFFFF' : '#18191C')
+            }.width(40).height(40).padding(0).borderRadius(10).margin({ right: 8 })
+              .backgroundColor(this.isDarkMode ? '#14FFFFFF' : '#0D000000')
+              .id('comment-emote-manage').accessibilityText('表情包管理')
+              .onClick(() => this.openManager())
 
             // ⭐ 删除按钮：删除输入框最后一个表情/字符
             Column() {
@@ -580,7 +657,7 @@ export struct CommentInputBar {
             .alignItems(HorizontalAlign.Center)
             .backgroundColor(this.isDarkMode ? 'rgba(255,255,255,0.08)' : 'rgba(0,0,0,0.05)')
             .borderRadius(10)
-            .margin({ right: 22 })
+            .margin({ right: 12 })
             .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.82 })
             .onClick(() => { this.triggerHaptic(); this.deleteLastEmote(); })
           }
@@ -638,16 +715,19 @@ export struct CommentInputBar {
         //    Grid 自身的横向 padding 不生效，靠这里保证内容在任意滚动位置都不出圆角框
         .padding({ left: 8, right: 8, top: 4 })
       } else {
-        // 未加载 / 未登录
-        Column() {
-          Text('表情加载中或未登录').fontSize(13).fontColor(secondaryTextColor(this.isDarkMode))
-          Button() { Text('重试').fontSize(13).fontColor('#007DFF') }
-            .height(32)
-            .margin({ top: 8 })
-            .backgroundColor(Color.Transparent)
-            .onClick(() => {
-              ChatEmote.waitForLoaded().then(() => { this.emoteReady = true; });
-            })
+        Column({ space: 12 }) {
+          if (this.emoteLoading) {
+            LoadingProgress().width(28).height(28).color('#FB7299')
+          } else {
+            Text(ChatEmote.isLoaded() ? '还没有添加表情包' : '表情加载失败，请确认已登录')
+              .fontSize(14).fontColor(secondaryTextColor(this.isDarkMode))
+            Row({ space: 12 }) {
+              Button('重新加载').height(36).fontSize(14).fontColor(secondaryTextColor(this.isDarkMode))
+                .backgroundColor(Color.Transparent).onClick(() => this.reloadPackages())
+              Button('管理表情包').height(36).fontSize(14).backgroundColor('#FB7299').fontColor(Color.White)
+                .id('comment-emote-manage-empty').onClick(() => this.openManager())
+            }
+          }
         }
         .width('100%')
         .height(300)

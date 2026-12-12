@@ -72,7 +72,7 @@ export struct RegionChannelPage {
     const first = item ? this.getUIContext().getFrameNodeById(
       `home-region-grid-${this.activePane}-entrance-${this.selectedRid}:${item.id}`) : undefined;
     const settled = first ? alignHomeFeedStart(scroller, this.feedSearchHeight,
-      homeHeaderTopInset(this.statusBarHeight, this.hideStatusBar, HOME_SEARCH_ROW_HEIGHT),
+      homeHeaderTopInset(this.statusBarHeight, this.hideStatusBar, HOME_SEARCH_ROW_HEIGHT, this.landscapeHeader),
       first.getPositionToWindow().y) : false;
     if ((!settled || !sidebarSettled) && ++this.feedStartAttempts < 24) {
       this.pendingFeedStart = true;
@@ -83,6 +83,7 @@ export struct RegionChannelPage {
   }
 
   @Prop @Watch('alignFeedStart') feedSearchHeight: number = HOME_SEARCH_ROW_HEIGHT;
+  @StorageProp('isLandscape') landscapeHeader: boolean = false;
   @StorageLink('statusBarHeight') statusBarHeight: number = 0;
   @StorageLink('navIndicatorHeight') navIndicatorHeight: number = 0;
   @StorageLink('hideStatusBar') hideStatusBar: boolean = false;
@@ -150,7 +151,7 @@ export struct RegionChannelPage {
     if (!this.isActive() || this.transitionActive) return;
     this.readingPositions[this.activePane].reset();
     const scroller = this.currentScroller();
-    if (scroller && !scrollHomeFeedToTop(scroller, false, homeHeaderTopInset(this.statusBarHeight, this.hideStatusBar, HOME_SEARCH_ROW_HEIGHT))) {
+    if (scroller && !scrollHomeFeedToTop(scroller, false, homeHeaderTopInset(this.statusBarHeight, this.hideStatusBar, HOME_SEARCH_ROW_HEIGHT, this.landscapeHeader))) {
       this.isRefreshing = true;
     }
   }
@@ -384,7 +385,7 @@ export struct RegionChannelPage {
           .accessibilityText(`分区：${tab.name}`).onClick(() => { void this.onRegionSelect(tab.rid); })
         }, (tab: RegionTab) => tab.rid.toString())
       }.width('100%').padding({
-        top: homeHeaderTopInset(this.statusBarHeight, this.hideStatusBar, HOME_SEARCH_ROW_HEIGHT),
+        top: homeHeaderTopInset(this.statusBarHeight, this.hideStatusBar, HOME_SEARCH_ROW_HEIGHT, this.landscapeHeader),
         bottom: 100 + this.navIndicatorHeight
       })
     }.width(60).height('100%').align(Alignment.TopStart)
@@ -451,7 +452,7 @@ export struct RegionChannelPage {
         if (this.feedSearchHeight === 0) this.alignFeedStart();
       })
       .padding({ left: 8, right: 8 })
-      .contentStartOffset(homeHeaderTopInset(this.statusBarHeight, this.hideStatusBar, HOME_SEARCH_ROW_HEIGHT))
+      .contentStartOffset(homeHeaderTopInset(this.statusBarHeight, this.hideStatusBar, HOME_SEARCH_ROW_HEIGHT, this.landscapeHeader))
       .contentEndOffset(100 + this.navIndicatorHeight)
       .onReachEnd(() => {
         if (pane === this.activePane && this.isActive() && !this.transitionActive &&
@@ -472,7 +473,7 @@ export struct RegionChannelPage {
         if (pane === this.activePane) this.onCardScrolling?.(false);
         this.stopReturnScroll(this.paneScrollers[pane]);
         this.readingPositions[pane].remember(this.getUIContext(), this.paneScrollers[pane],
-          homeHeaderTopInset(this.statusBarHeight, this.hideStatusBar, HOME_SEARCH_ROW_HEIGHT));
+          homeHeaderTopInset(this.statusBarHeight, this.hideStatusBar, HOME_SEARCH_ROW_HEIGHT, this.landscapeHeader));
       })
       .onWillScroll((yOffset: number, _state: ScrollState, source: ScrollSource) => {
         this.readingPositions[pane].onScroll(source);
@@ -507,7 +508,7 @@ export struct RegionChannelPage {
         const columns = width >= 560 ? 2 : 1;
         if (AppStorage.get<number>('homeChannelIndex') === 0 && AppStorage.get<boolean>('homeFeedActive')) {
           this.readingPositions[this.activePane].resize(this.getUIContext(), this.currentScroller(),
-            homeHeaderTopInset(this.statusBarHeight, this.hideStatusBar, HOME_SEARCH_ROW_HEIGHT), columns,
+            homeHeaderTopInset(this.statusBarHeight, this.hideStatusBar, HOME_SEARCH_ROW_HEIGHT, this.landscapeHeader), columns,
             (width - 16 - (columns - 1) * this.cardListMargin) / columns, 0);
         }
         this.contentWidth = width;

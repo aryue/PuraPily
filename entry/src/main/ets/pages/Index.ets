@@ -71,11 +71,12 @@ struct Index {
   @StorageProp('bottomBarAutoHide') bottomBarAutoHide: boolean = true;
   @StorageLink('floatingBottomBar') @Watch('updateSearchVisibility') floatingBottomBar: boolean = true;
   @StorageLink('homeBarsHidden') @Watch('updateSearchVisibility') bottomBarHidden: boolean = false;
+  @StorageProp('isLandscape') @Watch('updateSearchVisibility') landscapeHeader: boolean = false;
   @StorageLink('homeSearchRowHeight') searchRowHeight: number = HOME_SEARCH_ROW_HEIGHT;
   @State titleContentHeight: number = HOME_SEARCH_ROW_HEIGHT + HOME_CHANNEL_ROW_HEIGHT;
   @State private headerMaterialWidth: number = 0;
   private searchAnimationGeneration: number = 0;
-  private searchAnimationRunning: boolean = false;
+  @State private searchAnimationRunning: boolean = false;
   @StorageLink('userProfileFace') avatar: string = '';
   @StorageLink('isDarkMode') isDarkMode: boolean = true;
   @StorageLink('statusBarHeight') statusBarHeight: number = 0;
@@ -245,6 +246,14 @@ struct Index {
   private updateSearchVisibility(): void {
     const hidden = this.floatingBottomBar && this.activeTab === 0 && this.bottomBarHidden;
     const height = hidden ? 0 : HOME_SEARCH_ROW_HEIGHT;
+    // 横屏固定显示整行，仅记录转回竖屏时需要的搜索栏状态。
+    if (this.landscapeHeader) {
+      this.searchAnimationGeneration++;
+      this.searchAnimationRunning = false;
+      this.searchRowHeight = height;
+      this.titleContentHeight = height + HOME_CHANNEL_ROW_HEIGHT;
+      return;
+    }
     if (this.searchRowHeight === height) {
       if (!this.searchAnimationRunning) this.titleContentHeight = height + HOME_CHANNEL_ROW_HEIGHT;
       return;
@@ -358,57 +367,78 @@ struct Index {
     });
   }
 
+  private headerControlSize(): number {
+    return this.landscapeHeader ? 28 : 40;
+  }
+
+  private showSearchPrompt(): boolean {
+    return !this.landscapeHeader || this.homeHeaderSearchWidth >= 140;
+  }
+
   @Builder
   HomeSearchRow() {
-    Row({ space: 12 }) {
+    Row({ space: this.landscapeHeader ? 10 : 12 }) {
       Column() {
         HeaderGlassControl({ label: '个人主页', controlId: 'home-header-profile',
+          controlWidth: this.headerControlSize(), controlHeight: this.headerControlSize(),
           onGlassHeader: true, scrolling: this.scrollingChannel === this.channel, onActivate: () => this.selectTab(2) }) {
           if (this.avatar) {
-            Image(this.avatar).width(34).height(34).borderRadius(17).objectFit(ImageFit.Cover)
+            Image(this.avatar).width(this.headerControlSize() - 6).height(this.headerControlSize() - 6)
+              .borderRadius((this.headerControlSize() - 6) / 2).objectFit(ImageFit.Cover)
               .hitTestBehavior(HitTestMode.None)
           } else {
-            Image($r('app.media.ref_profile')).width(26).height(26)
+            Image($r('app.media.ref_profile')).width(this.landscapeHeader ? 18 : 26).aspectRatio(1)
               .fillColor(this.isDarkMode ? '#A2A7AE' : '#757A81').hitTestBehavior(HitTestMode.None)
           }
         }
-      }.width(40).height(40)
+      }.width(this.headerControlSize()).height(this.headerControlSize())
       Row() {
-        HeaderGlassControl({ controlWidth: this.homeHeaderSearchWidth, label: '搜索视频、UP主',
+        HeaderGlassControl({ controlWidth: this.homeHeaderSearchWidth, controlHeight: this.headerControlSize(),
+          label: '搜索视频、UP主',
           controlId: 'home-header-search', onGlassHeader: true, scrolling: this.scrollingChannel === this.channel,
           onActivate: () => this.navigate('pages/SearchPage') }) {
-          Row({ space: 8 }) {
-            Image($r('app.media.ref_search')).width(20).height(20)
+          Row({ space: this.landscapeHeader ? 6 : 8 }) {
+            Image($r('app.media.ref_search')).width(this.landscapeHeader ? 16 : 20).aspectRatio(1)
               .fillColor(this.isDarkMode ? '#E7E9EB' : '#454A50')
               .hitTestBehavior(HitTestMode.None)
             // HitTestMode.None on the Row does not exclude its children from hit testing.
-            Text('搜索视频、UP主').fontSize(14)
-              .fontColor(this.isDarkMode ? '#CFD3D8' : '#61666D').maxLines(1)
-              .hitTestBehavior(HitTestMode.None)
-          }.width('100%').padding({ left: 14, right: 14 }).hitTestBehavior(HitTestMode.None)
+            if (this.showSearchPrompt()) {
+              Text('搜索视频、UP主').fontSize(this.landscapeHeader ? 13 : 14)
+                .fontColor(this.isDarkMode ? '#CFD3D8' : '#61666D').maxLines(1)
+                .hitTestBehavior(HitTestMode.None)
+            }
+          }.width('100%').padding({ left: this.landscapeHeader ? 10 : 14, right: this.landscapeHeader ? 10 : 14 })
+            .justifyContent(this.showSearchPrompt() ? FlexAlign.Start : FlexAlign.Center)
+            .hitTestBehavior(HitTestMode.None)
         }
-      }.layoutWeight(1).height(40)
+      }.layoutWeight(1).height(this.headerControlSize())
         .onSizeChange((_old: SizeOptions, size: SizeOptions) => {
           const width = Number(size.width);
           if (width > 0 && Math.abs(width - this.homeHeaderSearchWidth) > 0.5) this.homeHeaderSearchWidth = width;
         })
-      Stack({ alignContent: Alignment.TopEnd }) {
-        HeaderGlassControl({ label: this.messageUnread > 0 ? `消息中心，${this.messageUnread} 条未读` : '消息中心',
-          controlId: 'home-header-message', onGlassHeader: true, scrolling: this.scrollingChannel === this.channel,
-          onActivate: () => this.navigate('pages/MessagesPage') }) {
-          Image($r('app.media.ref_message')).width(23).height(23)
+      HeaderGlassControl({ label: this.messageUnread > 0 ? `消息中心，${this.messageUnread} 条未读` : '消息中心',
+        controlWidth: this.headerControlSize(), controlHeight: this.headerControlSize(),
+        controlId: 'home-header-message', onGlassHeader: true, scrolling: this.scrollingChannel === this.channel,
+        onActivate: () => this.navigate('pages/MessagesPage') }) {
+        Stack() {
+          Image($r('app.media.ref_message')).width(this.landscapeHeader ? 17 : 23).aspectRatio(1)
             .fillColor(this.isDarkMode ? '#E7E9EB' : '#454A50').hitTestBehavior(HitTestMode.None)
-        }
-        if (this.messageUnread > 0) {
-          Text(this.messageUnread > 99 ? '99+' : `${this.messageUnread}`)
-            .id('home-header-message-unread').fontSize(10).fontWeight(FontWeight.Medium)
-            .fontColor(Color.White).textAlign(TextAlign.Center).maxLines(1)
-            .constraintSize({ minWidth: 16 }).height(16).padding({ left: 3, right: 3 })
-            .backgroundColor('#E53958').borderRadius(8).zIndex(1)
-            .accessibilityLevel('no').hitTestBehavior(HitTestMode.None)
-        }
-      }.width(40).height(40)
-    }.width('100%').height(HOME_SEARCH_ROW_HEIGHT).padding({ left: 14, right: 14 })
+          if (this.messageUnread > 0) {
+            Stack({ alignContent: Alignment.TopEnd }) {
+              Text(this.messageUnread > 99 ? '99+' : `${this.messageUnread}`)
+                .id('home-header-message-unread').fontSize(this.landscapeHeader ? 9 : 10).fontWeight(FontWeight.Medium)
+                .fontColor(Color.White).textAlign(TextAlign.Center).maxLines(1)
+                .constraintSize({ minWidth: this.landscapeHeader ? 14 : 16 }).height(this.landscapeHeader ? 14 : 16)
+                .padding({ left: 3, right: 3 })
+                .translate({ x: this.landscapeHeader ? 4 : 0, y: this.landscapeHeader ? -3 : 0 })
+                .backgroundColor('#E53958').borderRadius(8)
+                .accessibilityLevel('no').hitTestBehavior(HitTestMode.None)
+            }.width('100%').height('100%').hitTestBehavior(HitTestMode.None)
+          }
+        }.width(this.headerControlSize()).height(this.headerControlSize()).hitTestBehavior(HitTestMode.None)
+      }
+    }.width('100%').height(this.landscapeHeader ? HOME_CHANNEL_ROW_HEIGHT : HOME_SEARCH_ROW_HEIGHT)
+      .padding({ left: 14, right: 14 })
   }
 
   private channelTitleMotion(): AnimateParam {
@@ -451,8 +481,14 @@ struct Index {
             .animation(this.channelTitleMotion())
             .hitTestBehavior(HitTestMode.None)
         }.width('100%').height(HOME_CHANNEL_ROW_HEIGHT)
+          .constraintSize({ minWidth: this.landscapeHeader ? CHANNEL_TABS.length * 42 + 16 : 0 })
       }.scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off).layoutWeight(1)
     }.width('100%').height(HOME_CHANNEL_ROW_HEIGHT)
+      .id('home-channel-strip')
+  }
+
+  private headerSurfaceHeight(): number {
+    return this.headerTopInset() + HOME_CHANNEL_ROW_HEIGHT + (this.landscapeHeader ? 0 : HOME_SEARCH_ROW_HEIGHT);
   }
 
   @Builder
@@ -462,35 +498,47 @@ struct Index {
         // Keep the native title scope fixed; glass and controls inherit one translation.
         NativeHeaderGlass({ surfaceWidth: this.headerMaterialWidth,
           materialStyle: uiMaterial.ImmersiveStyle.THICK,
-          surfaceHeight: this.headerTopInset() + HOME_SEARCH_ROW_HEIGHT + HOME_CHANNEL_ROW_HEIGHT,
+          surfaceHeight: this.headerSurfaceHeight(),
           scopeId: 'home-header-native-scope' })
-        Stack({ alignContent: Alignment.TopStart }) {
-          Column() { this.HomeSearchRow() }
-            .width('100%').height(HOME_SEARCH_ROW_HEIGHT)
-            .translate({ y: this.searchRowHeight - HOME_SEARCH_ROW_HEIGHT })
+        if (this.landscapeHeader) {
+          Row() {
+            Row() { this.HomeChannelTabs() }
+              .layoutWeight(1).constraintSize({ maxWidth: 480 })
+              .height(HOME_CHANNEL_ROW_HEIGHT)
+            // 左右按钮和间距共 104vp，搜索框保留 48～160vp。
+            Row() { this.HomeSearchRow() }
+              .width('44%').constraintSize({ minWidth: 152, maxWidth: 264 })
+              .height(HOME_CHANNEL_ROW_HEIGHT)
+          }
+          .width('100%').height(HOME_CHANNEL_ROW_HEIGHT).justifyContent(FlexAlign.SpaceBetween)
+          .position({ x: 0, y: this.headerTopInset() })
+        } else {
+          Stack({ alignContent: Alignment.TopStart }) {
+            Column() { this.HomeSearchRow() }
+              .width('100%').height(HOME_SEARCH_ROW_HEIGHT)
+              .translate({ y: this.searchRowHeight - HOME_SEARCH_ROW_HEIGHT })
+          }
+          // Only mask the portrait slide. At rest the native press can extend above the row.
+          .width('100%').height(80).clip(this.searchAnimationRunning)
+          .position({ x: 0, y: this.headerTopInset() })
+          // Keep the mask below the status bar while the shared group slides upward.
+          .translate({ y: HOME_SEARCH_ROW_HEIGHT - this.searchRowHeight })
+          // The clip alone still samples all three native capsules over the status bar.
+          // The title shrinks on exit completion and expands before the reverse animation.
+          .visibility(this.titleContentHeight > HOME_CHANNEL_ROW_HEIGHT ? Visibility.Visible : Visibility.Hidden)
+          .hitTestBehavior(this.searchRowHeight === 0 ? HitTestMode.None : HitTestMode.Default)
+          .accessibilityLevel(this.searchRowHeight === 0 ? 'no-hide-descendants' : 'auto')
+          Row() { this.HomeChannelTabs() }
+            .width('100%').height(HOME_CHANNEL_ROW_HEIGHT)
+            .position({ x: 0, y: this.headerTopInset() + HOME_SEARCH_ROW_HEIGHT })
         }
-        // Keep the top slide mask, with space below the row for capsule shadows.
-        // Keep 32vp below the row so the capsule shadow blends into the tabs.
-        .width('100%').height(80).clip(true)
-        .position({ x: 0, y: this.headerTopInset() })
-        // Keep the mask below the status bar while the shared group slides upward.
-        .translate({ y: HOME_SEARCH_ROW_HEIGHT - this.searchRowHeight })
-        // The clip alone still samples all three native capsules over the status bar.
-        // The title shrinks on exit completion and expands before the reverse animation.
-        .visibility(this.titleContentHeight > HOME_CHANNEL_ROW_HEIGHT ? Visibility.Visible : Visibility.Hidden)
-        .hitTestBehavior(this.searchRowHeight === 0 ? HitTestMode.None : HitTestMode.Default)
-        .accessibilityLevel(this.searchRowHeight === 0 ? 'no-hide-descendants' : 'auto')
-        Row() { this.HomeChannelTabs() }
-          .width('100%').height(HOME_CHANNEL_ROW_HEIGHT)
-          .position({ x: 0, y: this.headerTopInset() + HOME_SEARCH_ROW_HEIGHT })
-          .id('home-channel-strip')
       }
-      .width('100%').height(this.headerTopInset() + HOME_SEARCH_ROW_HEIGHT + HOME_CHANNEL_ROW_HEIGHT)
-      .translate({ y: this.searchRowHeight - HOME_SEARCH_ROW_HEIGHT })
+      .width('100%').height(this.headerSurfaceHeight())
+      .translate({ y: this.landscapeHeader ? 0 : this.searchRowHeight - HOME_SEARCH_ROW_HEIGHT })
       .clip(true)
       .id('home-title-moving-group')
     }
-    .width('100%').height(this.headerTopInset() + this.titleContentHeight)
+    .width('100%').height(this.landscapeHeader ? this.headerSurfaceHeight() : this.headerTopInset() + this.titleContentHeight)
       .clip(true).hitTestBehavior(HitTestMode.Transparent)
       .id('home-title-viewport')
       .visibility(this.activeTab === 0 ? Visibility.Visible : Visibility.None)

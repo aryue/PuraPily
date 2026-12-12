@@ -1,28 +1,14 @@
 // ChatEmote.ets — 聊天表情工具（B站表情表加载 + 文本分段解析）
-// 表情表来源：x/emote/user/panel/web?business=reply（评论同款表情面板），
-//   必须带登录 Cookie（未登录时 packages=null）；key 为 [doge] 形式文本
-import { http } from '@kit.NetworkKit';
-import { logInfo, logWarn } from './Logger';
+import { ChatEmoteItem, ChatEmotePackage, getReplyEmotes } from '../api/EmoteApi';
+import { loginCredentialRevision } from './CredentialStore';
+import { logWarn } from './Logger';
+
+export { ChatEmoteItem, ChatEmotePackage };
 
 /** 聊天文本分段：文字段 emoteUrl 为空；表情段 emoteUrl 为表情图片地址 */
 export interface ChatTextSegment {
   text: string;
   emoteUrl: string;
-}
-
-/** 表情面板条目：text 为 [doge] 形式，url 为表情图地址 */
-export interface ChatEmoteItem {
-  text: string;
-  url: string;
-}
-
-/** 表情包（分类）：name 为分类名，emotes 为该分类下表情 */
-export interface ChatEmotePackage {
-  id: number;
-  name: string;
-  url: string; // 分类封面图标
-  type: number; // 4=文字表情包
-  emotes: ChatEmoteItem[];
 }
 
 export class ChatEmote {
@@ -32,16 +18,29 @@ export class ChatEmote {
   private static emoteUrlMap: Map<string, string> = new Map<string, string>();
   /** 按表情包分组的表情列表（供表情面板分类显示） */
   private static packages: ChatEmotePackage[] = [];
-  /** 是否已加载成功（失败不标记，保留重试机会） */
+  private static owner: number = -1;
+  private static generation: number = 0;
   private static loaded: boolean = false;
 
-  /** 是否已加载成功 */
+  private static syncOwner(): void {
+    if (ChatEmote.owner !== loginCredentialRevision()) {
+      ChatEmote.owner = loginCredentialRevision();
+      ChatEmote.generation++;
+      ChatEmote.loaded = false;
+      ChatEmote.packages = [];
+      ChatEmote.emoteMap.clear();
+      ChatEmote.emoteUrlMap.clear();
+    }
+  }
+
   static isLoaded(): boolean {
+    ChatEmote.syncOwner();
     return ChatEmote.loaded;
   }
 
   /** ⭐ 表情列表（供表情面板显示）：按键序返回 { text, url } */
   static getList(): ChatEmoteItem[] {
+    ChatEmote.syncOwner();
     const list: ChatEmoteItem[] = [];
     ChatEmote.emoteMap.forEach((url: string, text: string) => {
       list.push({ text, url });
@@ -51,98 +50,49 @@ export class ChatEmote {
 
   /** ⭐ 按表情包分类的表情列表 */
   static getPackages(): ChatEmotePackage[] {
+    ChatEmote.syncOwner();
     return ChatEmote.packages;
   }
 
   /** ⭐ key → 图片 URL */
   static getUrlByText(text: string): string {
+    ChatEmote.syncOwner();
     return ChatEmote.emoteMap.get(text) ?? '';
   }
 
   /** ⭐ 图片 URL → key（富文本发送时把图还原为 [xx]） */
   static getTextByUrl(url: string): string {
+    ChatEmote.syncOwner();
     return ChatEmote.emoteUrlMap.get(url) ?? '';
   }
 
-  /**
-   * 单次拉取表情表（失败/为空时不标记 loaded，允许下次重试）
-   */
   static async ensureLoaded(): Promise<void> {
-    if (ChatEmote.loaded) {
-      return;
-    }
-    const httpRequest = http.createHttp();
+    if (!ChatEmote.isLoaded()) await ChatEmote.refresh();
+  }
+
+  static async refresh(): Promise<boolean> {
+    ChatEmote.syncOwner();
+    const ticket = ++ChatEmote.generation;
+    const revision = ChatEmote.owner;
     try {
-      // ⚠️ 必须带登录 Cookie：未登录时该接口 packages=null，登录后返回全部表情包。
-      //    注意：App 冷启动时 Cookie 可能尚未从 Preferences 恢复（Index 异步回填），
-      //    因此调用方应使用 waitForLoaded 带重试等待
-      const cookie = AppStorage.get<string>('biliCookie') || '';
-      logInfo(`[ChatEmote] 拉取表情表 cookie长度=${cookie.length}`);
-      const response = await httpRequest.request(
-        'https://api.bilibili.com/x/emote/user/panel/web?business=reply', {
-          method: http.RequestMethod.GET,
-          header: {
-            'Cookie': cookie,
-            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'
-          },
-          connectTimeout: 8000,
-          readTimeout: 8000
-        });
-      if (response.responseCode !== 200) {
-        logWarn(`[ChatEmote] 表情表 HTTP ${response.responseCode}`);
-        return;
-      }
-      const resultStr: string = typeof response.result === 'string' ? response.result : '';
-      if (!resultStr) {
-        logWarn('[ChatEmote] 表情表响应为空');
-        return;
-      }
-      const json = JSON.parse(resultStr) as Record<string, Object>;
-      if ((json['code'] as number) !== 0) {
-        logWarn(`[ChatEmote] 表情表返回 code=${json['code']} msg=${json['message']}`);
-        return;
-      }
-      const data = json['data'] as Record<string, Object>;
-      const packages = (data['packages'] as Object[]) ?? [];
-      const pkgs: ChatEmotePackage[] = [];
-      for (let p = 0; p < packages.length; p++) {
-        const pkg = packages[p] as Record<string, Object>;
-        const id = (pkg['id'] as number) || 0;
-        const name = (pkg['name'] as string) || `表情${p + 1}`;
-        const emotes = (pkg['emote'] as Object[]) ?? [];
-        const itemList: ChatEmoteItem[] = [];
-        for (let e = 0; e < emotes.length; e++) {
-          const emote = emotes[e] as Record<string, Object>;
-          const text = (emote['text'] as string) || '';
-          let url = (emote['url'] as string) || '';
-          if (text && url) {
-            if (url.startsWith('//')) {
-              url = `https:${url}`;
-            }
-            ChatEmote.emoteMap.set(text, url);
-            ChatEmote.emoteUrlMap.set(url, text);
-            itemList.push({ text, url });
-          }
-        }
-        if (itemList.length > 0) {
-          let cover = (pkg['url'] as string) || '';
-          if (cover.startsWith('//')) { cover = `https:${cover}`; }
-          if (!cover) { cover = itemList[0].url; }
-          const pkgType = (pkg['type'] as number) || 0;
-          pkgs.push({ id, name, url: cover, type: pkgType, emotes: itemList });
+      const packages = await getReplyEmotes(revision);
+      if (revision !== loginCredentialRevision() || ticket !== ChatEmote.generation) return false;
+      ChatEmote.emoteMap.clear();
+      // 同一账号已插入草稿的图片仍须能还原为 [xx]，只在换号时清空反查表。
+      for (const pkg of packages) {
+        for (const item of pkg.emotes) {
+          if (!item.url) continue;
+          ChatEmote.emoteMap.set(item.text, item.url);
+          ChatEmote.emoteUrlMap.set(item.url, item.text);
         }
       }
-      ChatEmote.packages = pkgs;
-      if (ChatEmote.emoteMap.size > 0) {
-        ChatEmote.loaded = true;
-        logInfo(`[ChatEmote] 表情表加载完成: ${ChatEmote.emoteMap.size} 个`);
-      } else {
-        logWarn('[ChatEmote] 表情表为空（未登录或 Cookie 尚未恢复）');
-      }
-    } catch (err) {
-      logWarn(`[ChatEmote] 表情表加载失败: ${err}`);
-    } finally {
-      httpRequest.destroy();
+      ChatEmote.packages = packages;
+      ChatEmote.loaded = true;
+      return true;
+    } catch (_) {
+      if (ticket === ChatEmote.generation) ChatEmote.loaded = false;
+      logWarn('[ChatEmote] 表情表刷新失败');
+      return false;
     }
   }
 
@@ -153,24 +103,25 @@ export class ChatEmote {
    */
   static async waitForLoaded(tries: number = 5): Promise<boolean> {
     for (let i = 0; i < tries; i++) {
-      if (ChatEmote.loaded) {
+      if (ChatEmote.isLoaded()) {
         return true;
       }
       await ChatEmote.ensureLoaded();
-      if (ChatEmote.loaded) {
+      if (ChatEmote.isLoaded()) {
         return true;
       }
       if (i < tries - 1) {
         await new Promise<void>((resolve: () => void) => setTimeout(resolve, 2000));
       }
     }
-    return ChatEmote.loaded;
+    return ChatEmote.isLoaded();
   }
 
   /**
    * 解析聊天文本：按表情 key 拆分为文字段/表情段（长 key 优先匹配，同 CommentContentRenderer 方案）
    */
   static parse(text: string): ChatTextSegment[] {
+    ChatEmote.syncOwner();
     if (!text) {
       return [];
     }

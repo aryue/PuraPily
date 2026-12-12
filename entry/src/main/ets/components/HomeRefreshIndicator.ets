@@ -3,6 +3,7 @@ import { HOME_SEARCH_ROW_HEIGHT, homeHeaderTopInset } from '../utils/HomeHeaderL
 /** 首页与动态共用的刷新提示，避让各自的悬浮顶栏。 */
 @Component
 export struct HomeRefreshIndicator {
+  @StorageProp('isLandscape') landscapeHeader: boolean = false;
   @StorageLink('statusBarHeight') statusBarHeight: number = 0;
   @StorageLink('hideStatusBar') hideStatusBar: boolean = false;
   @StorageLink('homeSearchRowHeight') homeSearchRowHeight: number = HOME_SEARCH_ROW_HEIGHT;
@@ -14,7 +15,7 @@ export struct HomeRefreshIndicator {
 
   private headerHeight(): number {
     return this.topInset >= 0 ? this.topInset :
-      homeHeaderTopInset(this.statusBarHeight, this.hideStatusBar, this.homeSearchRowHeight);
+      homeHeaderTopInset(this.statusBarHeight, this.hideStatusBar, this.homeSearchRowHeight, this.landscapeHeader);
   }
 
   build() {

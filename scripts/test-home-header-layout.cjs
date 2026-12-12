@@ -12,6 +12,10 @@ assert.equal(f.homeHeaderTopInset(39,true,0),expanded-44);
 assert.equal(f.homeHeaderTopInset(-1,false,44),expanded);
 assert.equal(f.homeHeaderContentHeight(-10),expanded-44);
 assert.equal(f.homeHeaderContentHeight(70),expanded);
+for (const searchHeight of [0, 22, 44]) {
+  assert.equal(f.homeHeaderTopInset(39, false, searchHeight, true), 39 + 36 + 4);
+  assert.equal(f.homeHeaderTopInset(39, true, searchHeight, true), 36 + 4);
+}
 const pager = fs.readFileSync(path.join(__dirname, '../entry/src/main/ets/components/HomeChannelContainer.ets'), 'utf8');
 const prepare = new Function('CHANNEL_TABS', pager.match(/private prepareChannelInsets\(\): void \{([\s\S]*?)\n  \}/)[1]);
 const height = new Function('channel', 'HOME_SEARCH_ROW_HEIGHT', pager.match(/private feedSearchHeight\(channel: number\): number \{([\s\S]*?)\n  \}/)[1]);
@@ -25,6 +29,15 @@ assert.equal(height.call(state, 2, 44), 0, 'the outgoing feed realigns once the 
 state.searchRowHeight = 44;
 prepare.call(state, tabs);
 for (const channel of tabs) assert.equal(height.call(state, channel, 44), channel === 3 ? 0 : 44);
+state.landscapeHeader = true;
+state.searchRowHeight = 0;
+prepare.call(state, tabs);
+for (const channel of tabs) assert.equal(height.call(state, channel, 44), 44,
+  'even the active feed must lose its portrait scroll adjustment on rotation');
+state.activeChannel = 2;
+state.landscapeHeader = false;
+prepare.call(state, tabs);
+assert.equal(height.call(state, 2, 44), 0, 'after changing channels in landscape a collapsed portrait header leaves no gap');
 const alignment = fs.readFileSync(path.join(__dirname, '../entry/src/main/ets/utils/HomeFeedStart.ets'), 'utf8');
 const align = new Function('scroller', 'searchHeight', 'listInset', 'HOME_SEARCH_ROW_HEIGHT', 'firstTop',
   alignment.match(/alignHomeFeedStart[^{}]+\{([\s\S]*?)\n\}/)[1]);

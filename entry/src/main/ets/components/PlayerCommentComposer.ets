@@ -27,6 +27,7 @@ export struct PlayerCommentComposer {
             Column() {
               CommentInputBar({
                 materialEnabled: false,
+                viewportHeight: this.frameHeight,
                 autoFocus: false,
                 ctrl: this.ctrl,
                 onHeightChange: (height: number) => this.onHeightChange(height),

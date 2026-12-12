@@ -851,7 +851,7 @@ export struct HomePage {
 
   private headerContentHeight(): number {
     // Match the visible popular card edge, including VideoListItem's top spacing.
-    return homeHeaderContentHeight(HOME_SEARCH_ROW_HEIGHT) + this.cardListMargin / 2;
+    return homeHeaderContentHeight(HOME_SEARCH_ROW_HEIGHT, this.isLandscape) + this.cardListMargin / 2;
   }
 
   /**
@@ -2071,7 +2071,7 @@ export struct HomePage {
             if (this.isLoading && this.dataSource.totalCount() === 0) {
               HomeInitialLoading({ color: this.customThemeColor,
                 refreshing: this.isRefreshing || this.refreshReady,
-                topInset: homeHeaderTopInset(this.statusBarHeight, this.hideStatusBar, HOME_SEARCH_ROW_HEIGHT) })
+                topInset: homeHeaderTopInset(this.statusBarHeight, this.hideStatusBar, HOME_SEARCH_ROW_HEIGHT, this.isLandscape) })
             } else {
               // 外层 Scroll 提供视口，网格按可见范围创建和回收卡片。
               if (this.waterFlowKey >= 0) {

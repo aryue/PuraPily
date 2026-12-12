@@ -1415,6 +1415,7 @@ export struct DynamicDetailPage {
     Column() {
       CommentInputBar({
         materialEnabled: false,
+        viewportHeight: this.entryFrameHeight(),
         ctrl: this.entryEmoteCtrl,
         onHeightChange: (height: number): void => {
           if (height > 0 && Math.abs(height - this.entryEditorHeight) > 0.5) this.entryEditorHeight = height;
