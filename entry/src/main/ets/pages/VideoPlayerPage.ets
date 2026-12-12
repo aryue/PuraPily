@@ -11406,7 +11406,6 @@ export struct VideoPlayerPage {
         qualityLabel: this.ql,
         toggleBackgroundPlayback: () => { this.toggleBackgroundPlayback(); }
       }).width('100%').height('100%')
-        .visibility(this.referenceCleanViewing() ? Visibility.Hidden : Visibility.Visible)
         // ⚠️ 清屏态（连刷 + 信息层隐藏）**不能**把这棵子树整体 Hidden：快进快退胶囊/缩略图
         //    与长按倍速胶囊都挂在 VideoControls 里（见 VideoControls 的 showGestureHint 分支），
         //    整棵隐藏会把手势反馈一起吞掉 —— 用户 2026-11-17 反馈「清屏后快进快退没有任何提示」。

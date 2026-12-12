@@ -10,17 +10,19 @@ const vc = fs.readFileSync(path.join(__dirname, '../entry/src/main/ets/component
 // VideoControls 里；整棵 visibility(Hidden) 会把反馈一起吞掉（2026-11-17 用户反馈）。
 const callStart = page.indexOf('      VideoControls({');
 assert.ok(callStart > 0, 'VideoControls call must exist');
-const callEnd = page.indexOf('// ⭐ 手势提示（原全屏/竖屏分支各自挂载', callStart);
-assert.ok(callEnd > callStart, 'gesture hint section must follow the VideoControls call');
+const propsEnd = page.indexOf('      }).width(', callStart);
+const callEnd = propsEnd + page.slice(propsEnd).search(/\r?\n\r?\n/);
+assert.ok(propsEnd > callStart && callEnd > propsEnd, 'VideoControls modifiers must exist');
 const call = page.slice(callStart, callEnd);
-assert.ok(!/referenceCleanViewing/.test(call),
+const modifiers = page.slice(propsEnd, callEnd);
+assert.ok(!/referenceCleanViewing/.test(modifiers),
   'clean viewing must not hide the whole VideoControls subtree (it owns seek/hold feedback)');
-assert.ok(!/Visibility\.Hidden/.test(call),
+assert.ok(!/Visibility\.Hidden/.test(modifiers),
   'no blanket Hidden on VideoControls: hidePlaybackControls already suppresses the control bar');
 
 // ── 2) 清屏态仍然不会露出播放控制栏 ────────────────────────────────────────────
 assert.match(call,
-  /hidePlaybackControls: this\.referenceLayout && !this\.fs && !this\.isLs && \(this\.referenceFeed \|\| this\.referenceModeAnimating\)/,
+  /hidePlaybackControls: this\.referenceLayout &&\s*\(!this\.fs && !this\.isLs && \(this\.referenceFeed \|\| this\.referenceModeAnimating\)\)/,
   'feed portrait must keep hidePlaybackControls=true so clean view shows no control bar');
 assert.match(vc, /if \(this\.isControlsVisible && !this\.hidePlaybackControls\) \{/,
   'control layer stays gated by isControlsVisible && !hidePlaybackControls');
