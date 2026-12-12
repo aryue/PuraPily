@@ -994,6 +994,7 @@ export struct PgcChannelPage {
       })
       .onScrollStop(() => {
         this.cacheMinRows = PGC_IDLE_CACHE_ROWS;
+        this.barScrollTracker.onScrollStop();
         this.onCardScrolling?.(false);
         AppNavigation.setChannelScrolling(this.channelIndex, false);
         this.readingPosition.remember(this.getUIContext(), this.scroller,

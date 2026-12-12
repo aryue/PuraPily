@@ -36,7 +36,7 @@ vm.runInNewContext(ts.transpileModule(`${frame.getText(ast)}\nexport class Subje
 const scrollCallbacks = {};
 function visit(node) {
   if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression) &&
-      ['onWillScroll', 'onDidScroll', 'onScrollStop'].includes(node.expression.name.text)) {
+      node.arguments.length > 0 && ['onWillScroll', 'onDidScroll', 'onScrollStop'].includes(node.expression.name.text)) {
     scrollCallbacks[node.expression.name.text] = node.arguments[0].getText(ast);
   }
   ts.forEachChild(node, visit);
@@ -293,7 +293,7 @@ function subject() {
     get: key => key === 'homeFeedActive' ? true : 2,
     set: key => assert.notEqual(key, 'homeScrollOffset', 'the storage link owns offset publication')
   };
-  events.p.barScrollTracker = { update() {} };
+  events.p.barScrollTracker = { update() {}, onScrollStop() {} };
   events.p.playbackListPrefetch = { noteHomeScroll() {} };
   events.p.showHomeCarouselPortrait = false;
   handlers.will(10, 0, ctx.ScrollSource.DRAG); handlers.did();

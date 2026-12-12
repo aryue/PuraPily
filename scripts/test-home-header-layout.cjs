@@ -69,7 +69,7 @@ const regionScroller = {
 assert.equal(align(regionScroller, 0, 84, 44, 84 - regionOffset), false);
 assert.equal(regionOffset, 44, 'an absent conditional loading item must allow the first region card to align');
 assert.equal(align(regionScroller, 0, 84, 44, 84 - regionOffset), true);
-const scroll = { DRAG: 1, FLING: 2, SCROLL_BAR_FLING: 3 };
+const scroll = { DRAG: 1, FLING: 2, SCROLL_BAR_FLING: 3, SCROLLER: 4, SPRING: 5 };
 const touch = { Down: 0, Up: 1, Cancel: 2 };
 const modules = {};
 for (const name of ['HomeBarScrollTracker', 'HomeFeedBarScrollTracker']) {
@@ -85,12 +85,37 @@ for (const sign of [1, -1]) {
     tracker.onTouch({ type: touch.Down, touches: [{ windowX: 0, windowY: 0 }] });
     assert.equal(tracker.update(43 * sign, scroll.DRAG), undefined);
     tracker.onTouch({ type: end, touches: [] });
-    assert.equal(tracker.update(50 * sign, scroll.FLING), undefined);
+    assert.equal(tracker.update(sign, scroll.FLING), end === touch.Up ? sign > 0 : undefined);
+    if (end === touch.Cancel) assert.equal(tracker.update(50 * sign, scroll.FLING), undefined);
     assert.equal(tracker.update(50 * sign, scroll.DRAG), undefined);
     tracker.onTouch({ type: touch.Down, touches: [{ windowX: 0, windowY: 0 }] });
     assert.equal(tracker.update(sign, scroll.DRAG), undefined);
     assert.equal(tracker.update(43 * sign, scroll.DRAG), sign > 0);
     tracker.onTouch({ type: touch.Up, touches: [] });
+  }
+  const down = () => tracker.onTouch({ type: touch.Down, touches: [{ windowX: 0, windowY: 0 }] });
+  const up = () => tracker.onTouch({ type: touch.Up, touches: [] });
+  down();
+  assert.equal(tracker.update(12 * sign, scroll.DRAG), undefined);
+  up();
+  assert.equal(tracker.update(31 * sign, scroll.FLING), undefined);
+  assert.equal(tracker.update(sign, scroll.FLING), sign > 0);
+  tracker.onScrollStop();
+  assert.equal(tracker.update(100 * sign, scroll.FLING), undefined);
+  down();
+  tracker.update(30 * sign, scroll.DRAG);
+  up();
+  assert.equal(tracker.update(-14 * sign, scroll.FLING), undefined);
+  assert.equal(tracker.update(-30 * sign, scroll.FLING), sign < 0);
+  down();
+  tracker.update(40 * sign, scroll.DRAG);
+  up();
+  down();
+  assert.equal(tracker.update(100 * sign, scroll.FLING), undefined);
+  assert.equal(tracker.update(4 * sign, scroll.DRAG), undefined);
+  up();
+  for (const source of [scroll.SPRING, scroll.SCROLLER, scroll.SCROLL_BAR_FLING]) {
+    assert.equal(tracker.update(100 * sign, source), undefined);
   }
 }
 console.log('Shared home header: expanded, collapsed, animation midpoint, hidden status bar and bounded heights passed.');

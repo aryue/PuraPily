@@ -755,6 +755,7 @@ export struct LivePage {
             if (this.feedSearchHeight === 0) this.alignFeedStart();
           })
           .onScrollStop(() => {
+            this.barScrollTracker.onScrollStop();
             this.onCardScrolling?.(false);
             AppNavigation.setChannelScrolling(1, false);
             this.readingPosition.remember(this.getUIContext(), this.scroller,

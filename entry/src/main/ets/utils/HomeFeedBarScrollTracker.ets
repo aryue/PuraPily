@@ -1,8 +1,9 @@
 import { HomeBarScrollTracker } from './HomeBarScrollTracker';
 
-/** Home feeds decide during the drag and discard any unfinished travel on release. */
+/** A drag and its following fling share one distance threshold. */
 export class HomeFeedBarScrollTracker extends HomeBarScrollTracker {
   private touching: boolean = false;
+  private released: boolean = false;
 
   private anchorX: number = 0;
   private anchorY: number | undefined = undefined;
@@ -15,8 +16,15 @@ export class HomeFeedBarScrollTracker extends HomeBarScrollTracker {
 
   onTouch(event: TouchEvent): boolean | undefined {
     const type = event.type;
-    if (type === TouchType.Down || type === TouchType.Up || type === TouchType.Cancel) {
+    if (type === TouchType.Up) {
+      this.released = this.touching;
+      this.touching = false;
+      this.anchorY = undefined;
+      return undefined;
+    }
+    if (type === TouchType.Down || type === TouchType.Cancel) {
       this.touching = type === TouchType.Down;
+      this.released = false;
       this.resetDistance();
       this.anchorY = undefined;
     }
@@ -37,9 +45,15 @@ export class HomeFeedBarScrollTracker extends HomeBarScrollTracker {
     return undefined;
   }
 
+  onScrollStop(): void {
+    if (this.touching) return;
+    this.released = false;
+    this.resetDistance();
+  }
+
   update(offset: number, source: ScrollSource): boolean | undefined {
     if ((source === ScrollSource.DRAG && !this.touching) ||
-      source === ScrollSource.FLING || source === ScrollSource.SCROLL_BAR_FLING) {
+      (source === ScrollSource.FLING && !this.released) || source === ScrollSource.SCROLL_BAR_FLING) {
       return undefined;
     }
     return super.update(offset, source);

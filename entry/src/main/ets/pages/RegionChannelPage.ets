@@ -470,6 +470,7 @@ export struct RegionChannelPage {
         if (pane === this.activePane) this.startReturnScroll(this.paneScrollers[pane]);
       })
       .onScrollStop(() => {
+        this.barScrollTracker.onScrollStop();
         if (pane === this.activePane) this.onCardScrolling?.(false);
         this.stopReturnScroll(this.paneScrollers[pane]);
         this.readingPositions[pane].remember(this.getUIContext(), this.paneScrollers[pane],

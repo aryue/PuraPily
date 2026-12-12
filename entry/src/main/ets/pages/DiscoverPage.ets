@@ -593,6 +593,7 @@ export struct DiscoverPage {
         AppNavigation.setChannelScrolling(3, true);
       })
       .onScrollStop(() => {
+        this.barScrollTracker.onScrollStop();
         this.onCardScrolling?.(false);
         AppNavigation.setChannelScrolling(3, false);
         this.readingPosition.remember(this.getUIContext(), this.externalScroller,

@@ -2191,6 +2191,7 @@ export struct HomePage {
           AppNavigation.setChannelScrolling(2, true);
         })
         .onScrollStop(() => {
+          this.barScrollTracker.onScrollStop();
           this.onCardScrolling?.(false);
           AppNavigation.setChannelScrolling(2, false);
           if (!this.homeUserScrollActive) return;
