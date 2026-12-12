@@ -38,7 +38,6 @@ struct Index {
   @StorageProp('minimalMode') @Watch('updateHomeActivity') minimalMode: boolean = false;
   private tabs: TabsController = new TabsController();
   @State private homeHeaderSearchWidth: number = 200;
-  @StorageLink('homeScrollingChannel') private scrollingChannel: number = -1;
   private lastExitBackTime: number = 0;
   private homeSurfaceActive: boolean = true;
   private homeSurfaceInitialized: boolean = false;
@@ -169,7 +168,7 @@ struct Index {
   }
 
   onChannelChange(): void {
-    this.scrollingChannel = -1;
+    AppStorage.set('homeScrollingChannel', -1);
     this.homeScrollOffset = 0;
     const scene = this.channel === 2 ? 'home:recommend' : this.channel === 3 ? 'home:popular' : '';
     IjkWarmPool.get().activateHomeScene(this.minimalMode ? '' : scene);
@@ -178,7 +177,7 @@ struct Index {
   private updateHomeActivity(): void {
     AppStorage.setOrCreate('homeNavCovered', this.navStackDepth > 0);
     const surfaceActive = this.pageVisible && this.activeTab === 0 && this.navStackDepth === 0;
-    if (!surfaceActive) this.scrollingChannel = -1;
+    if (!surfaceActive) AppStorage.set('homeScrollingChannel', -1);
     AppStorage.setOrCreate('homeFeedActive', this.ready && surfaceActive && !this.minimalMode);
     if (this.minimalMode && this.activeTab === 0 && this.navStackDepth === 0) WarmSurfaceHost.resetRequest();
     if (this.homeSurfaceInitialized && surfaceActive && !this.homeSurfaceActive) {
@@ -381,7 +380,7 @@ struct Index {
       Column() {
         HeaderGlassControl({ label: '个人主页', controlId: 'home-header-profile',
           controlWidth: this.headerControlSize(), controlHeight: this.headerControlSize(),
-          onGlassHeader: true, scrolling: this.scrollingChannel === this.channel, onActivate: () => this.selectTab(2) }) {
+          onActivate: () => this.selectTab(2) }) {
           if (this.avatar) {
             Image(this.avatar).width(this.headerControlSize() - 6).height(this.headerControlSize() - 6)
               .borderRadius((this.headerControlSize() - 6) / 2).objectFit(ImageFit.Cover)
@@ -395,7 +394,7 @@ struct Index {
       Row() {
         HeaderGlassControl({ controlWidth: this.homeHeaderSearchWidth, controlHeight: this.headerControlSize(),
           label: '搜索视频、UP主',
-          controlId: 'home-header-search', onGlassHeader: true, scrolling: this.scrollingChannel === this.channel,
+          controlId: 'home-header-search',
           onActivate: () => this.navigate('pages/SearchPage') }) {
           Row({ space: this.landscapeHeader ? 6 : 8 }) {
             Image($r('app.media.ref_search')).width(this.landscapeHeader ? 16 : 20).aspectRatio(1)
@@ -418,7 +417,7 @@ struct Index {
         })
       HeaderGlassControl({ label: this.messageUnread > 0 ? `消息中心，${this.messageUnread} 条未读` : '消息中心',
         controlWidth: this.headerControlSize(), controlHeight: this.headerControlSize(),
-        controlId: 'home-header-message', onGlassHeader: true, scrolling: this.scrollingChannel === this.channel,
+        controlId: 'home-header-message',
         onActivate: () => this.navigate('pages/MessagesPage') }) {
         Stack() {
           Image($r('app.media.ref_message')).width(this.landscapeHeader ? 17 : 23).aspectRatio(1)
@@ -539,7 +538,8 @@ struct Index {
       .id('home-title-moving-group')
     }
     .width('100%').height(this.landscapeHeader ? this.headerSurfaceHeight() : this.headerTopInset() + this.titleContentHeight)
-      .clip(true).hitTestBehavior(HitTestMode.Transparent)
+      // 子控件命中后停止探测下层 Tabs，空白处仍允许滑动信息流。
+      .clip(true).hitTestBehavior(HitTestMode.Default)
       .id('home-title-viewport')
       .visibility(this.activeTab === 0 ? Visibility.Visible : Visibility.None)
       .onSizeChange((_previous: SizeOptions, size: SizeOptions) => {

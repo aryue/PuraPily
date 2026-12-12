@@ -6,6 +6,8 @@ const file = 'entry/build/default/cache/default/default@CompileArkTS/esmodule/de
 const ast = ts.createSourceFile(file, fs.readFileSync(file, 'utf8'), ts.ScriptTarget.Latest, true);
 const subject = ast.statements.find(n => ts.isClassDeclaration(n) && n.name.text === 'Index');
 const title = subject.members.find(n => ts.isMethodDeclaration(n) && n.name.getText(ast) === 'HomeTitle');
+assert.match(title.getText(ast), /Stack\.hitTestBehavior\(HitTestMode\.Default\);\s*Stack\.id\('home-title-viewport'\)/,
+  'profile, search and messages must stop hit testing the feed in both header layouts');
 assert.match(title.getText(ast), /Stack\.visibility\(this\.titleContentHeight > HOME_CHANNEL_ROW_HEIGHT \? Visibility\.Visible : Visibility\.Hidden\)/,
   'the clipped search controls stop drawing only after the current exit finishes');
 assert.match(title.getText(ast), /Stack\.clip\(this\.searchAnimationRunning\)/,
@@ -88,33 +90,17 @@ assert.equal(page.titleContentHeight, 36, 'returning to portrait restores the co
 const controlCode = fs.readFileSync(file.replace('pages/Index.ts', 'components/HeaderGlassControl.ts'), 'utf8');
 const controlAst = ts.createSourceFile('HeaderGlassControl.ts', controlCode, ts.ScriptTarget.Latest, true);
 const control = controlAst.statements.find(n => ts.isClassDeclaration(n) && n.name.text === 'HeaderGlassControl');
-const backdrop = control.members.find(n => ts.isMethodDeclaration(n) && n.name.getText(controlAst) === 'useHeaderBackdrop');
-const useBackdrop = new Function(backdrop.body.statements.map(s => s.getText(controlAst)).join('\n'));
-const headerButton = control.members.find(n => ts.isMethodDeclaration(n) && n.name.getText(controlAst) === 'headerButton');
-const noop = () => {};
-const component = new Proxy({}, { get: () => noop });
-let layer;
-const foreground = [];
-const render = vm.runInNewContext(ts.transpileModule(`(class { ${headerButton.getText(controlAst)} }).prototype.headerButton`, {
-  compilerOptions: { target: ts.ScriptTarget.ES2020 }
-}).outputText, {
-  Stack: component, Row: component, If: component, ViewPU: { create: noop }, Alignment: {}, Color: {}, HitTestMode: {},
-  NativeGlassSurface: class {
-    constructor(_, props) {
-      layer = 'native';
-      props.content();
-      layer = 'overlay';
-    }
-  }
-});
-for (const [scrolling, held, expected] of [[false, false, false], [true, false, true], [true, true, false], [false, true, false]]) {
-  assert.equal(useBackdrop.call({ scrolling, held }), expected, 'a held button always draws its own interactive glass');
-  foreground.length = 0;
-  render.call({ scrolling, held, useHeaderBackdrop: useBackdrop, content: () => foreground.push(layer),
-    observeComponentCreation2: fn => fn(1, true), ifElseBranchUpdateFunction: (_, fn) => fn() });
-  assert.deepEqual(foreground, [expected ? 'overlay' : 'native'],
-    'draw one foreground and keep it inside the native press transform even during a scroll');
-}
+const native = control.members.find(n => ts.isMethodDeclaration(n) && n.name.getText(controlAst) === 'nativeButton');
+const glass = control.members.find(n => ts.isMethodDeclaration(n) && n.name.getText(controlAst) === 'glassButton');
+const row = subject.members.find(n => ts.isMethodDeclaration(n) && n.name.getText(ast) === 'HomeSearchRow');
+assert.doesNotMatch(row.getText(ast), /scrollingChannel|scrolling:/, 'feed motion must not restyle the three controls');
+assert.doesNotMatch(controlCode, /useHeaderBackdrop|this\.scrolling|this\.held/);
+assert.match(native.getText(controlAst), /this\.glassButton\.bind\(this\)\(true\)/);
+assert.doesNotMatch(native.getText(controlAst), /Stack\.opacity|Row\.create|If\.create/,
+  'keep the native glass mounted and visible without a substitute backdrop');
+assert.match(glass.getText(controlAst), /new NativeGlassSurface/);
+assert.match(glass.getText(controlAst), /attachPress: true/);
+assert.match(glass.getText(controlAst), /this\.content\.bind\(this\)/, 'foreground follows the native press');
 const hostPosition = ast.text.match(/XComponent\.position\(\{ x: ([^,]+), y: 0 \}\)/)[1];
 const hostX = new Function(`return ${hostPosition}`);
 for (const channel of [0, 1, 2, 3, 4, 5]) {
@@ -126,4 +112,4 @@ for (const channel of [0, 1, 2, 3, 4, 5]) {
     }
   }
 }
-console.log('PASS: header animation, shared backdrop during scroll, native glass on press, and prefetch surface placement.');
+console.log('PASS: header animation, stable native glass during scroll and press, and prefetch surface placement.');
