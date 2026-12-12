@@ -37,8 +37,8 @@
 // 相当于用「尾部不缓存」换「更多视频的首段常驻」。
 #define CACHE_FILE_MAX (32LL * 1024 * 1024)
 #define CACHE_MAX_BLOCKS (int)(CACHE_FILE_MAX / CACHE_BLOCK)
-#define CACHE_TOTAL_MAX (384LL * 1024 * 1024)  // 目录上限 384MB
-#define CACHE_EVICT_AT (300LL * 1024 * 1024)   // 超过 300MB 开始清理
+#define CACHE_EVICT_AT (1024LL * 1024 * 1024) // Start eviction only above 1 GiB.
+#define CACHE_EVICT_TARGET (CACHE_EVICT_AT * 8 / 10) // Leave headroom before the next sweep.
 #define IDX_MAGIC "PDC4"
 #define STARTUP_BACKUP_DELAY_US 350000
 static atomic_int startup_backup_delay_us = STARTUP_BACKUP_DELAY_US;
@@ -206,9 +206,7 @@ static void evict_if_needed(void)
     }
     closedir(dir);
     if (total > CACHE_EVICT_AT && items) {
-        // 目标必须明显低于触发线：原来取 CACHE_TOTAL_MAX*0.8=307MB > 触发线 300MB，
-        // 于是刚超限的 305MB 一次都不删，目录长期贴在 350MB 上下反复触发 evict。
-        int64_t target = CACHE_EVICT_AT * 8 / 10;
+        const int64_t target = CACHE_EVICT_TARGET;
         for (size_t i = 0; i < count && total > target; i++) {
             // 优先淘汰大文件（旧版 128MB 流、4K 尾部数据），小块的预热/首段尽量留着；
             // 大小相近时再按 mtime 取最旧。.bin 被删时会连同 .idx 一起删。

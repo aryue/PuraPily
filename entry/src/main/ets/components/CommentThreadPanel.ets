@@ -1,6 +1,6 @@
 import { CommentEntryScrollTracker } from '../utils/CommentEntryScrollTracker';
 import { FloatingCommentEntry } from './FloatingCommentEntry';
-import { VideoDetail, getCommentThreadWindow } from '../api/BilibiliApi';
+import { CommentData, VideoDetail, getCommentThreadWindow } from '../api/BilibiliApi';
 import { ObservableComment } from '../model/ObservableComment';
 import { CommentItemComponent } from './CommentItemComponent';
 import { sortCommentReplies } from '../utils/CommentReplySort';
@@ -15,6 +15,7 @@ export struct CommentThreadPanel {
   @Prop oidStr: string = '';
   @Prop commentType: number = 1;
   @Prop targetRpid: number = 0;
+  initialWindow: CommentData | null = null;
   onTimestampTap?: (seconds: number) => void;
   @Prop timestampDuration: number = 0;
   @Prop bottomInset: number = 0;
@@ -64,7 +65,9 @@ export struct CommentThreadPanel {
     const oid = this.oidStr || String(this.comment.oid || this.videoDetail?.aid || 0);
     this.loading = true;
     this.failed = false;
-    const result = await getCommentThreadWindow(oid, this.comment.type || this.commentType, root, direction, cursor);
+    // 通知入口已经按目标 rpid 取过窗口；首次挂载复用它，重试、刷新和翻页仍正常请求。
+    const initial = request === 1 ? this.initialWindow : null;
+    const result = initial ?? await getCommentThreadWindow(oid, this.comment.type || this.commentType, root, direction, cursor);
     if (!this.alive || request !== this.requestVersion) return;
     this.loading = false;
     if (root !== this.comment.rpid || oid !== (this.oidStr || String(this.comment.oid || this.videoDetail?.aid || 0))) return;
@@ -169,7 +172,7 @@ export struct CommentThreadPanel {
               onReplyTap: (_root: number, parent: number, name: string) => {
                 this.onReply?.(this.comment.rpid, parent, name);
               } })
-          }.id(`comment-thread-reply-${reply.rpid}`)
+          }.id(reply.rpid === this.targetRpid ? 'comment-thread-target' : `comment-thread-reply-${reply.rpid}`)
             .backgroundColor(reply.rpid === this.targetRpid ? (this.isDarkMode ? '#162D3A' : '#EDF7FC') : Color.Transparent)
         }, (reply: ObservableComment) => reply.rpid.toString())
         ListItem() {

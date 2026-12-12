@@ -142,7 +142,7 @@ async function run() {
   let cookie = 'SESSDATA=test';
   let timer;
   let privateUnread = async () => 5;
-  const Home = new Function('ImGrpcService', 'AppStorage', 'setInterval', 'clearInterval', 'HOME_MESSAGE_REFRESH_MS', 'logInfo',
+  const Home = new Function('ImGrpcService', 'AppStorage', 'setInterval', 'clearInterval', 'PROFILE_MESSAGE_REFRESH_MS', 'logInfo',
     compile('class Home {\n' + pollingMethods + '\n}') + '\nreturn Home;')(
     { fetchPrivateUnread: () => privateUnread(), fetchTotalUnread: () => service.fetchTotalUnread() },
     { get: () => cookie }, fn => { timer = fn; return 1; }, () => { timer = undefined; }, 30000, () => {});
@@ -162,9 +162,31 @@ async function run() {
   assert.equal(requests.length, beforeStartup, 'credentials arriving before the mode must not trigger unread requests');
   assert.equal(timer, undefined);
   home.minimalMode = false;
+  home.homeBlurHeader = false;
+  home.updateMessagePolling();
+  assert.equal(timer, undefined, 'standard home must not poll');
+  home.activeTab = 1;
+  home.updateMessagePolling();
+  assert.equal(timer, undefined, 'dynamics must not poll');
+  home.activeTab = 2;
+  home.minimalMode = home.homeBlurHeader = true;
   home.updateMessagePolling();
   await settle();
-  assert.equal(home.messageUnread, 15);
+  assert.equal(home.messageUnread, 15, 'profile owns unread status in every header mode');
+  const firstTimer = timer;
+  home.updateMessagePolling();
+  assert.equal(timer, firstTimer, 'use one timer');
+  for (const [field, value] of [['appInBackground', true], ['navStackDepth', 1], ['activeTab', 0]]) {
+    const prior = home[field];
+    home[field] = value;
+    home.updateMessagePolling();
+    assert.equal(timer, undefined, 'stop when hidden: ' + field);
+    home[field] = prior;
+    const before = requests.length;
+    home.updateMessagePolling();
+    await settle();
+    assert.ok(requests.length > before, 'refresh immediately on return: ' + field);
+  }
   privateUnread = async () => { throw new Error('offline'); };
   timer();
   await settle();
@@ -177,6 +199,16 @@ async function run() {
   home.updateMessagePolling();
   await settle();
   assert.equal(home.messageUnread, 10);
+  const getNotices = service.fetchTotalUnread;
+  service.fetchTotalUnread = async () => ({ reply: 0, at: 0, like: 0, sysMsg: 0 });
+  timer();
+  await settle();
+  assert.equal(home.messageUnread, 0, 'no dot when everything has been read');
+  privateUnread = async () => 3;
+  timer();
+  await settle();
+  assert.equal(home.messageUnread, 3, 'private messages alone trigger the indicator');
+  service.fetchTotalUnread = getNotices;
   let finishUnread;
   privateUnread = () => new Promise(resolve => { finishUnread = resolve; });
   timer();
@@ -186,6 +218,14 @@ async function run() {
   await settle();
   assert.equal(home.messageUnread, 0);
   assert.equal(timer, undefined);
+  home.messageCookie = cookie = 'SESSDATA=; DedeUserID=1';
+  home.onMessageAccountChanged();
+  assert.equal(timer, undefined, 'empty credentials do not poll');
+  assert.doesNotMatch(index, /home-header-message-unread|this\.messageUnread > 99/);
+  assert.match(index, /ProfilePage\(\{ hasUnreadMessages: this\.messageUnread > 0 \}\)/);
+  const profile = read('pages/ProfilePage.ets');
+  assert.match(profile, /messageEntry && this\.hasUnreadMessages\) \{\s*StatusDot\('profile-message-dot'\)/);
+  assert.match(profile, /'消息中心', \(\) => \{[^]*?pages\/MessagesPage[^]*?\}, true\)/);
   const detail = read('pages/WhisperDetailPage.ets');
   assert.ok(detail.includes('WhisperChatView({'));
   assert.ok(!detail.includes('fetchSessionMsgs('));

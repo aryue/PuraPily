@@ -31,7 +31,6 @@ export class MsgFeedItem {
   title: string = '';
   bvid: string = '';
   aid: number = 0;
-  rawItem: string = '';
   videoTitle: string = '';
   videoCover: string = '';
   commentRootId: number = 0;
@@ -247,6 +246,11 @@ export class MsgFeedApi {
     }
   }
 
+  private static positiveId(value?: string): number {
+    const id = Number(value);
+    return Number.isSafeInteger(id) && id > 0 ? id : 0;
+  }
+
   /**
    * 解析通用通知 item（尽力提取 id/time/用户/内容）
    */
@@ -258,36 +262,22 @@ export class MsgFeedApi {
     // 内层 item（回复/@/赞都有嵌套 item）
     const inner = rec['item'] as Record<string, Object> | null;
     if (inner) {
-      item.rawItem = JSON.stringify(inner);
       item.content = (inner['source_content'] as string) || (inner['title'] as string) || '';
       item.videoTitle = (inner['title'] as string) || '';
       const cover = inner['image'] || inner['cover'] || inner['pic'];
       item.videoCover = typeof cover === 'string' ? messageImageUrl(cover) : '';
-      // 从 uri / native_uri 中提取 bvid 和 aid
-      // uri 格式: "https://www.bilibili.com/video/BV1op8g6AEPu"
-      // native_uri 格式: "bilibili://video/117115587794526?page=0&comment_root_id=..."
-      const uri = (inner['uri'] as string) || '';
-      const nativeUri = (inner['native_uri'] as string) || '';
-      if (uri) {
-        const bvMatch = uri.match(/\/video\/(BV[\w]+)/);
-        if (bvMatch && bvMatch.length > 1) {
-          item.bvid = bvMatch[1];
-        }
-      }
-      if (nativeUri) {
-        const aidMatch = nativeUri.match(/video\/(\d+)/);
-        if (aidMatch && aidMatch.length > 1) {
-          item.aid = parseInt(aidMatch[1], 10) || 0;
-        }
-        const rootMatch = nativeUri.match(/comment_root_id=(\d+)/);
-        if (rootMatch && rootMatch.length > 1) {
-          item.commentRootId = parseInt(rootMatch[1], 10) || 0;
-        }
-        const secondaryMatch = nativeUri.match(/comment_secondary_id=(\d+)/);
-        if (secondaryMatch && secondaryMatch.length > 1) {
-          item.commentSecondaryId = parseInt(secondaryMatch[1], 10) || 0;
-        }
-      }
+      // 只认视频链接和明确的评论锚点；通知 id、赞的计数及动态 id 都不是评论 id。
+      const uri = String(inner['uri'] || '');
+      const nativeUri = String(inner['native_uri'] || '');
+      const links = nativeUri + ' ' + uri;
+      item.bvid = links.match(/\/video\/(BV[\w]+)/)?.[1] || '';
+      item.aid = MsgFeedApi.positiveId(links.match(/\/video\/(?:av)?(\d+)\b/)?.[1]);
+      item.commentRootId = MsgFeedApi.positiveId(links.match(/[?&]comment_root_id=(\d+)\b/)?.[1]);
+      item.commentSecondaryId = MsgFeedApi.positiveId(links.match(/[?&]comment_secondary_id=(\d+)\b/)?.[1]);
+      const anchor = MsgFeedApi.positiveId(uri.match(/#reply(\d+)\b/)?.[1]);
+      if (!item.commentRootId) item.commentRootId = anchor;
+      if (!item.commentSecondaryId && anchor !== item.commentRootId) item.commentSecondaryId = anchor;
+      if (item.commentSecondaryId === item.commentRootId) item.commentSecondaryId = 0;
       // reply 结构（回复我的：用户信息在 reply.member 里）
       const reply = inner['reply'] as Record<string, Object> | null;
       if (reply) {
@@ -379,7 +369,6 @@ export class MsgFeedApi {
       }
     }
     item.content = noticePlainText(item.content);
-    item.rawItem = JSON.stringify(rec);
     return item;
   }
 }

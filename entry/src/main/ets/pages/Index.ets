@@ -30,7 +30,7 @@ import { FloatingVideoSurface } from '../services/FloatingVideoSurface';
 import { PlayerSurfaceGlobalHost, PlayerSurfaceNode } from '../services/PlayerSurfaceNode';
 import systemApp from '@system.app';
 
-const HOME_MESSAGE_REFRESH_MS: number = 30000;
+const PROFILE_MESSAGE_REFRESH_MS: number = 30000;
 const IMAGE_FILE_CACHE_BYTES: number = 1024 * 1024 * 1024;
 
 @Entry
@@ -201,7 +201,6 @@ struct Index {
   private onHeaderStyleChange(): void {
     this.blurChannelViewportWidth = 0;
     this.blurChannelContentWidth = 0;
-    this.updateMessagePolling();
     this.updateSearchVisibility();
   }
 
@@ -214,13 +213,14 @@ struct Index {
   }
 
   private updateMessagePolling(): void {
-    if (!this.ready || this.minimalMode || this.homeBlurHeader || !this.pageVisible || this.activeTab !== 0 || this.navStackDepth !== 0 || this.appInBackground ||
-      !this.messageCookie.includes('SESSDATA=')) {
+    // 未读提示只在「我的」可见；切回、从消息页返回或回到前台时立即刷新。
+    if (!this.ready || !this.pageVisible || this.activeTab !== 2 || this.navStackDepth !== 0 || this.appInBackground ||
+      !/(?:^|;\s*)SESSDATA=[^;\s]+/.test(this.messageCookie)) {
       this.stopMessagePolling();
       return;
     }
     if (this.messagePollTimer !== -1) return;
-    this.messagePollTimer = setInterval(() => { this.refreshMessageUnread(); }, HOME_MESSAGE_REFRESH_MS);
+    this.messagePollTimer = setInterval(() => { this.refreshMessageUnread(); }, PROFILE_MESSAGE_REFRESH_MS);
     this.refreshMessageUnread();
   }
 
@@ -238,7 +238,7 @@ struct Index {
     const generation = this.messagePollGeneration;
     const cookie = this.messageCookie;
     try {
-      logInfo('[Index] refresh home unread counts');
+      logInfo('[Index] refresh profile unread counts');
       const results = await Promise.allSettled([
         ImGrpcService.fetchPrivateUnread(), ImGrpcService.fetchTotalUnread()
       ]);
@@ -430,26 +430,12 @@ struct Index {
           const width = Number(size.width);
           if (width > 0 && Math.abs(width - this.homeHeaderSearchWidth) > 0.5) this.homeHeaderSearchWidth = width;
         })
-      HeaderGlassControl({ label: this.messageUnread > 0 ? `消息中心，${this.messageUnread} 条未读` : '消息中心',
+      HeaderGlassControl({ label: '消息中心',
         controlWidth: this.headerControlSize(), controlHeight: this.headerControlSize(),
         controlId: 'home-header-message',
         onActivate: () => this.navigate('pages/MessagesPage') }) {
-        Stack() {
-          Image($r('app.media.ref_message')).width(this.landscapeHeader ? 17 : 23).aspectRatio(1)
-            .fillColor(this.isDarkMode ? '#E7E9EB' : '#454A50').hitTestBehavior(HitTestMode.None)
-          if (this.messageUnread > 0) {
-            Stack({ alignContent: Alignment.TopEnd }) {
-              Text(this.messageUnread > 99 ? '99+' : `${this.messageUnread}`)
-                .id('home-header-message-unread').fontSize(this.landscapeHeader ? 9 : 10).fontWeight(FontWeight.Medium)
-                .fontColor(Color.White).textAlign(TextAlign.Center).maxLines(1)
-                .constraintSize({ minWidth: this.landscapeHeader ? 14 : 16 }).height(this.landscapeHeader ? 14 : 16)
-                .padding({ left: 3, right: 3 })
-                .translate({ x: this.landscapeHeader ? 4 : 0, y: this.landscapeHeader ? -3 : 0 })
-                .backgroundColor('#E53958').borderRadius(8)
-                .accessibilityLevel('no').hitTestBehavior(HitTestMode.None)
-            }.width('100%').height('100%').hitTestBehavior(HitTestMode.None)
-          }
-        }.width(this.headerControlSize()).height(this.headerControlSize()).hitTestBehavior(HitTestMode.None)
+        Image($r('app.media.ref_message')).width(this.landscapeHeader ? 17 : 23).aspectRatio(1)
+          .fillColor(this.isDarkMode ? '#E7E9EB' : '#454A50').hitTestBehavior(HitTestMode.None)
       }
     }.width('100%').height(this.landscapeHeader ? HOME_CHANNEL_ROW_HEIGHT : HOME_SEARCH_ROW_HEIGHT)
       .padding({ left: 14, right: 14 })
@@ -681,7 +667,7 @@ struct Index {
                   }
                 }
                 TabContent() { DynamicsPage({ prepareOffscreenRows: this.dynamicsHasSettled }) }
-                TabContent() { ProfilePage() }
+                TabContent() { ProfilePage({ hasUnreadMessages: this.messageUnread > 0 }) }
               }
               .barHeight(0).scrollable(false).animationDuration(150)
               .onChange((index: number) => {

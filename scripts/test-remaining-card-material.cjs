@@ -31,7 +31,7 @@ for (const [feed, comments, animating, active] of [
   assert.equal(page.getCardContainerBg(true), '#2C2C2C', 'disabling other-card glass restores ordinary card color');
   page.otherCardGlassEnabled = true;
 }
-for (const rel of ['pages/VideoPlayerPage.ts','pages/CommentDetailPage.ts','components/CommentThreadPanel.ts','components/CommentConversationPanel.ts']) {
+for (const rel of ['pages/VideoPlayerPage.ts','components/CommentThreadPanel.ts','components/CommentConversationPanel.ts']) {
   const body=fs.readFileSync(file.slice(0,file.indexOf('pages/VideoPlayerPage.ts'))+rel,'utf8');
   assert.ok(!body.includes('new PageSurface('),rel+': newly added intro/comment material must stay removed');
 }

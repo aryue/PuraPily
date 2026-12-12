@@ -1,3 +1,4 @@
+import { StatusDot } from '../components/StatusDot';
 import { HeaderBackButton } from '../components/HeaderBackButton';
 import { PageSurface } from '../components/PageSurface';
 import { pageBackgroundColor } from '../utils/SurfaceColors';
@@ -27,6 +28,7 @@ enum UpdateUiState {
 export struct AboutPage {
   @StorageLink('pageWallpaperEnabled') pageWallpaperEnabled: boolean = false;
   @StorageLink('isDarkMode') isDarkMode: boolean = false;
+  @StorageProp('hasNewVersion') hasNewVersion: boolean = false;
   @StorageLink('statusBarHeight') statusBarHeight: number = 0;
   /** 版本不在页面里写死：运行时读取 AppScope/app.json5 打包后的 versionName。 */
   @State appVersion: string = '';
@@ -41,8 +43,7 @@ export struct AboutPage {
 
   aboutToAppear(): void {
     this.loadAppVersion();
-    // 进入关于页即视为「已看过更新提示」，清掉「我的」页红点；随后静默复核（12h 缓存内不实发请求）。
-    AppStorage.setOrCreate('hasNewVersion', false);
+    // 查看页面不等于已安装；只有更新检测确认当前版本已是最新时才熄灭红点。
     this.runUpdateCheck(false);
   }
 
@@ -149,6 +150,9 @@ export struct AboutPage {
                 .fontColor(this.updateState === UpdateUiState.AVAILABLE ? '#D34E7E'
                   : (this.isDarkMode ? '#C9CDD3' : '#606773'))
             }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+            if (this.hasNewVersion) {
+              StatusDot('about-update-dot')
+            }
             if (this.updateState === UpdateUiState.CHECKING) {
               LoadingProgress().width(20).height(20).color('#8E8E93')
             } else {

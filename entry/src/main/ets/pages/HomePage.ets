@@ -246,7 +246,8 @@ export struct HomePage {
     }
     const dismissed = AppStorage.get<Set<string>>('cardFeedbackDismissedVideos');
     if (dismissed && dismissed.size > 0) {
-      dismissed.forEach(id => this.watchedVideoIds.set(id, Date.now()));
+      const now = Date.now();
+      dismissed.forEach(id => this.rememberWatched(id, now));
       this.seenVideosDirty = true;
       void this.saveSeenVideos();
     }
@@ -277,8 +278,6 @@ export struct HomePage {
 
   // ⭐ 已看视频 ID 集合（用于去重）- 使用Map存储时间戳，支持7天有效期
   private watchedVideoIds: Map<string, number> = new Map();  // id -> timestamp
-  // 最多持久化 5 万条轻量去重记录；有效期仍为 7 天
-  private readonly MAX_WATCHED_CACHE: number = 50000;
   // 7天有效期（毫秒）
   private readonly WATCHED_EXPIRE_TIME: number = 7 * 24 * 60 * 60 * 1000;
   // 防抖保存时间（5秒，比原3秒更长以减少写入频次）
@@ -292,6 +291,23 @@ export struct HomePage {
 
   // ⭐ "上次看到这里"重新实现：刷新时保留旧视频
   private readonly REFRESH_SEPARATOR_ID: string = '__refresh_separator__';
+
+  // Map 以插入顺序记录新旧。更新时移到队尾，恢复缓存和连续滚动都遵守同一上限。
+  private rememberWatched(id: string, timestamp: number): void {
+    const previous = this.watchedVideoIds.get(id);
+    if (previous !== undefined) {
+      if (previous >= timestamp) return;
+      this.watchedVideoIds.delete(id);
+    }
+    this.watchedVideoIds.set(id, timestamp);
+    this.trimWatchedCache();
+  }
+
+  private trimWatchedCache(): void {
+    while (this.watchedVideoIds.size > UserBehaviorService.MAX_WATCHED_CACHE) {
+      this.watchedVideoIds.delete(this.watchedVideoIds.keys().next().value);
+    }
+  }
 
   /**
    * ⭐ 从本地存储加载观看历史和滑过的视频用于去重
@@ -316,7 +332,7 @@ export struct HomePage {
           for (const item of cached) {
             // 检查是否在7天有效期内
             if (now - item.timestamp < this.WATCHED_EXPIRE_TIME) {
-              this.watchedVideoIds.set(item.id, item.timestamp);
+              this.rememberWatched(item.id, item.timestamp);
             } else {
               expiredCount++;
             }
@@ -324,15 +340,10 @@ export struct HomePage {
 
           logInfo(`[去重] 从缓存加载 ${cached.length} 条，过期 ${expiredCount} 条，有效 ${this.watchedVideoIds.size} 条`);
           
-          // ⭐ 如果有过期条目，主动清理存储，避免下次还要处理
-          if (expiredCount > 0) {
-            const validItems: WatchedVideoCache[] = [];
-            this.watchedVideoIds.forEach((timestamp, id) => {
-              validItems.push({ id, timestamp });
-            });
-            await pref.put(this.SEEN_VIDEOS_KEY, JSON.stringify(validItems));
-            await pref.flush();
-            logInfo(`[去重] 已清理 ${expiredCount} 条过期缓存`);
+          // 超限的旧缓存也需要回写，不能只在有过期记录时清理。
+          if (expiredCount > 0 || cached.length > UserBehaviorService.MAX_WATCHED_CACHE) {
+            this.seenVideosDirty = true;
+            await this.saveSeenVideos();
           }
         } catch (e) {
           logWarn(`[去重] 解析缓存失败: ${e}`);
@@ -346,7 +357,7 @@ export struct HomePage {
       if (history && history.length > 0) {
         for (const item of history) {
           if (item.bvid && !this.watchedVideoIds.has(item.bvid)) {
-            this.watchedVideoIds.set(item.bvid, now);  // 使用当前时间作为时间戳
+            this.rememberWatched(item.bvid, now);  // 使用当前时间作为时间戳
           }
         }
         logInfo(`[去重] 从观看历史加载 ${history.length} 条`);
@@ -370,26 +381,30 @@ export struct HomePage {
       const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
       const pref = await preferences.getPreferences(context, 'my_app_settings');
 
-      // 转换为带时间戳的数组
+      const now = Date.now();
+      this.trimWatchedCache();
       const cacheData: WatchedVideoCache[] = [];
       this.watchedVideoIds.forEach((timestamp, id) => {
-        cacheData.push({ id, timestamp });
+        if (now - timestamp >= this.WATCHED_EXPIRE_TIME) {
+          this.watchedVideoIds.delete(id);
+        } else {
+          cacheData.push({ id, timestamp });
+        }
       });
 
-      // 只保存最近的 5 万条
-      const toSave = cacheData.slice(-this.MAX_WATCHED_CACHE);
-      await pref.put(this.SEEN_VIDEOS_KEY, JSON.stringify(toSave));
+      // 写入期间新增的浏览记录仍需下一次防抖保存。
+      this.seenVideosDirty = false;
+      await pref.put(this.SEEN_VIDEOS_KEY, JSON.stringify(cacheData));
       await pref.flush();
-      this.seenVideosDirty = false; // ⭐ 重置脏标记
-
-      logInfo(`[去重] 已保存 ${toSave.length} 条已看视频记录`);
+      logInfo(`[去重] 已保存 ${cacheData.length} 条已看视频记录`);
     } catch (err) {
+      this.seenVideosDirty = true;
       logError(`[去重] 保存失败: ${err}`);
     }
   }
 
   /**
-   * ⭐ 防抖保存：延迟3秒后保存，避免频繁写磁盘
+   * ⭐ 防抖保存：避免逐条浏览写磁盘
    * 用于自动记录浏览时调用
    */
   private scheduleSaveSeenVideos(): void {
@@ -397,8 +412,8 @@ export struct HomePage {
       clearTimeout(this.pendingSaveTimer);
     }
     this.pendingSaveTimer = setTimeout(async () => {
-      await this.saveSeenVideos();
       this.pendingSaveTimer = -1;
+      await this.saveSeenVideos();
     }, this.SAVE_DEBOUNCE_TIME);
   }
 
@@ -412,7 +427,7 @@ export struct HomePage {
       return;
     }
     // 记录到缓存
-    this.watchedVideoIds.set(item.id, Date.now());
+    this.rememberWatched(item.id, Date.now());
     this.seenVideosDirty = true; // ⭐ 标记有新数据待持久化
     // 防抖保存
     this.scheduleSaveSeenVideos();
@@ -1599,7 +1614,7 @@ export struct HomePage {
       this.removeVideoFromList(item.id);
 
       // 3. 加入本地去重集合（带时间戳）
-      this.watchedVideoIds.set(item.id, Date.now());
+      this.rememberWatched(item.id, Date.now());
       this.seenVideosDirty = true;  // ⭐ 标记脏数据，使 saveSeenVideos 真正写入持久化
       await this.saveSeenVideos();  // 保存到持久化存储
 
@@ -1679,7 +1694,8 @@ export struct HomePage {
    */
   private async handleSeenBefore(item: RecommendItem): Promise<void> {
     // 加入本地去重集合
-    this.watchedVideoIds.set(item.id, Date.now());
+    this.rememberWatched(item.id, Date.now());
+    this.seenVideosDirty = true;
     await this.saveSeenVideos();  // 保存到持久化存储
 
     // 从列表中移除

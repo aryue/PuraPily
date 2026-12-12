@@ -127,7 +127,7 @@ export default class EntryAbility extends UIAbility {
       hilog.warn(DOMAIN, TAG, 'Startup credential restore failed: %{public}s', errMsg(error));
     });
     // 启动静默更新检查：12h 节流（见 UpdateChecker），失败无感不打扰；
-    // 结果写 AppStorage('hasNewVersion') 供「我的」页关于入口红点。
+    // 结果写 AppStorage('hasNewVersion') 供设置、关于和检查更新入口共享。
     checkForUpdate(this.context, false).then((result) => {
       if (result.status === UpdateCheckStatus.UPDATE_AVAILABLE) {
         hilog.info(DOMAIN, TAG, 'startup update check: new version %{public}s available', result.latestVersion);

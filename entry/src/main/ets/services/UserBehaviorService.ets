@@ -322,20 +322,21 @@ export class UserBehaviorService {
   }
 
   // ========== 本地过滤管理 ==========
+
+  // 播放页会话去重和首页七天去重共用容量，避免播放记录先在服务层被淘汰。
+  static readonly MAX_WATCHED_CACHE: number = 50000;
   
   /**
    * 添加已观看视频
    */
   static addWatchedVideo(bvid: string): void {
-    let watched = AppStorage.get<Set<string>>('watchedVideos') || new Set<string>();
+    const watched = AppStorage.get<Set<string>>('watchedVideos') || new Set<string>();
+    // Set 按插入顺序迭代。重看只更新位置，超限时不复制整张表。
+    watched.delete(bvid);
     watched.add(bvid);
-    
-    // 限制大小，防止内存过大
-    if (watched.size > 1000) {
-      const arr = Array.from(watched);
-      watched = new Set(arr.slice(-1000));
+    while (watched.size > UserBehaviorService.MAX_WATCHED_CACHE) {
+      watched.delete(watched.values().next().value);
     }
-    
     AppStorage.setOrCreate('watchedVideos', watched);
   }
   

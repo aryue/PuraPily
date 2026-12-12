@@ -210,22 +210,52 @@ const region = read('pages/RegionChannelPage.ets');
 assert.match(region, /id\.startsWith\(prefix\) && !retainedIds\.has\(id\)/,
   'refreshing one category preserves the animation state of other retained categories');
 const home = read('pages/HomePage.ets');
-assert.match(home, /MAX_WATCHED_CACHE: number = 50000;/);
 assert.match(home, /7 \* 24 \* 60 \* 60 \* 1000/, 'the seven-day expiry remains unchanged');
 async function checkPersistedDedup() {
-  const method = home.match(/  private async saveSeenVideos\([\s\S]*?\n  \}/)[0];
-  let saved;
-  const Subject = vm.runInNewContext(ts.transpileModule(`class Subject { ${method} }\nSubject`, {
+  const storage = new Map();
+  const service = {};
+  vm.runInNewContext(ts.transpileModule(read('services/UserBehaviorService.ets'), {
+    compilerOptions: { target: ts.ScriptTarget.ES2020, module: ts.ModuleKind.CommonJS }
+  }).outputText, {
+    exports: service, require: () => ({ logInfo() {} }),
+    AppStorage: { get: key => storage.get(key), setOrCreate: (key, value) => storage.set(key, value) }
+  });
+  const { UserBehaviorService } = service;
+  const watch = id => UserBehaviorService.addWatchedVideo(String(id));
+  for (let i = 0; i < 1001; ++i) watch(i);
+  assert.equal(UserBehaviorService.isWatched('0'), true, 'the old 1,000-entry cutoff must not leak watched videos');
+  for (let i = 1001; i < 50000; ++i) watch(i);
+  assert.equal(storage.get('watchedVideos').size, 50000);
+  watch(0);
+  watch(50000);
+  assert.equal(storage.get('watchedVideos').size, 50000);
+  assert.equal(UserBehaviorService.isWatched('0'), true, 'rewatching refreshes one slot');
+  assert.equal(UserBehaviorService.isWatched('1'), false, 'only the oldest entry should fall out');
+
+  const methods = ['rememberWatched', 'trimWatchedCache', 'loadWatchHistoryForDedup', 'saveSeenVideos',
+    'scheduleSaveSeenVideos', 'autoRecordWatched', 'filterWatched', 'loadMore'].map(name =>
+    home.match(new RegExp('  private (?:async )?' + name + '\\([\\s\\S]*?\\n  \\}'))[0]);
+  const now = Date.now(), week = 7 * 24 * 60 * 60 * 1000;
+  let saved, writes = 0, duringFlush;
+  const pending = new Map();
+  const Subject = vm.runInNewContext(ts.transpileModule('class Subject { ' + methods.join('\n') + ' }\nSubject', {
     compilerOptions: { target: ts.ScriptTarget.ES2020 }
   }).outputText, {
-    preferences: { getPreferences: async () => ({ put: async (_key, value) => { saved = value; }, flush: async () => {} }) },
-    logInfo() {}, logError(error) { throw new Error(error); }
+    UserBehaviorService, Date: { now: () => now },
+    preferences: { getPreferences: async () => ({
+      get: async () => saved,
+      put: async (_key, value) => { saved = value; writes++; },
+      flush: async () => { duringFlush?.(); }
+    }) },
+    WatchHistoryHelper: { getInstance: () => ({ init() {}, queryAllHistory: async () => [] }) },
+    setTimeout(callback) { pending.set(++timerId, callback); return timerId; },
+    clearTimeout(id) { pending.delete(id); },
+    logInfo() {}, logWarn(error) { throw new Error(error); }, logError(error) { throw new Error(error); }
   });
   const subject = Object.assign(new Subject(), {
-    seenVideosDirty: true,
-    MAX_WATCHED_CACHE: Number(home.match(/MAX_WATCHED_CACHE: number = (\d+)/)[1]),
+    seenVideosDirty: true, pendingSaveTimer: -1, SAVE_DEBOUNCE_TIME: 5000, WATCHED_EXPIRE_TIME: week,
     SEEN_VIDEOS_KEY: 'seen_video_ids_v2',
-    watchedVideoIds: new Map(Array.from({ length: 50010 }, (_, i) => [String(i), Date.now()])),
+    watchedVideoIds: new Map(Array.from({ length: 50010 }, (_, i) => [String(i), now - 1])),
     getUIContext: () => ({ getHostContext: () => ({}) })
   });
   await subject.saveSeenVideos();
@@ -234,6 +264,39 @@ async function checkPersistedDedup() {
   assert.equal(rows[0].id, '10');
   assert.equal(rows.at(-1).id, '50009');
   assert.equal(subject.seenVideosDirty, false);
-  console.log('PASS refresh pool draining, asynchronous batches, interaction cancellation, all-channel hooks and 50,000 persisted dedup records');
+
+  // Restore an oversized legacy snapshot; both expiry and capacity apply to the write-back.
+  subject.watchedVideoIds.clear();
+  saved = JSON.stringify([...rows, { id: 'expired', timestamp: now - week }, { id: 'fromHome', timestamp: now }]);
+  await subject.loadWatchHistoryForDedup();
+  assert.equal(subject.watchedVideoIds.size, 50000);
+  assert.equal(subject.watchedVideoIds.has('10'), false);
+  assert.equal(subject.watchedVideoIds.has('expired'), false);
+  assert.equal(JSON.parse(saved).length, 50000);
+  subject.autoRecordWatched({ id: 'swipe' });
+  subject.autoRecordWatched({ id: 'swipe' });
+  subject.autoRecordWatched({ id: 'next' });
+  assert.equal(subject.watchedVideoIds.size, 50000);
+  assert.equal(subject.watchedVideoIds.keys().next().value, '13');
+  assert.equal(pending.size, 1);
+  assert.equal(writes, 2, 'scrolling should not write 50,000 records per card');
+  duringFlush = () => subject.autoRecordWatched({ id: 'duringFlush' });
+  await pending.get(subject.pendingSaveTimer)();
+  assert.equal(subject.seenVideosDirty, true, 'a new card during async flush must not be lost');
+  duringFlush = undefined;
+  await pending.get(subject.pendingSaveTimer)();
+  assert.equal(JSON.parse(saved).at(-1).id, 'duringFlush');
+
+  // Exercise the actual recommendation pagination path with both dedup sources enabled.
+  const visible = [];
+  Object.assign(subject, {
+    isPageActive: true, playbackHomeActive: true, playbackHomeChannel: 2, hasMore: true,
+    recommendationGeneration: 0, pageSize: 20, refreshIdx: 1,
+    dataSource: { isPublishing: () => false, getRawItems: () => [], addItems: items => visible.push(...items) },
+    fetchRecommendVideos: async () => ['0', '1', 'fromHome', 'swipe', 'unseen'].map(id => ({ id }))
+  });
+  await subject.loadMore();
+  assert.deepEqual(visible.map(item => item.id), ['1', 'unseen']);
+  console.log('PASS refresh pool draining, async batches, interaction cancellation, all-channel hooks and 50,000-record watched eviction, expiry, debounced writes and pagination');
 }
 checkPersistedDedup().catch(error => { console.error(error); process.exitCode = 1; });

@@ -143,6 +143,26 @@ export struct MsgNoticePage {
     return formatMessageTime(ts, false);
   }
 
+  private openNotice(item: MsgFeedItem): void {
+    if (this.currentType === 4 || (!item.bvid && !item.aid)) return;
+    prefetchVideoPlayback(item.bvid || String(item.aid), 0,
+      AppStorage.get<number>('defaultVideoQn') ?? 116);
+    AppNavigation.pushUrl({
+      url: 'pages/VideoPlayerPage',
+      params: {
+        bvid: item.bvid,
+        aid: item.aid,
+        title: item.videoTitle,
+        coverUrl: item.videoCover,
+        openComments: item.commentRootId > 0,
+        commentRootId: item.commentRootId,
+        commentSecondaryId: item.commentSecondaryId
+      }
+    }).catch((err: Error) => {
+      logError('跳转视频播放失败', err.message);
+    });
+  }
+
   @Builder
   noticeRow(item: MsgFeedItem) {
     PageSurface({ radius: 12 }) {
@@ -198,35 +218,9 @@ export struct MsgNoticePage {
     .width('100%')
     .padding({ left: 14, right: 14, top: 12, bottom: 12 })
     .alignItems(VerticalAlign.Center)
-    .onClick(() => {
-      if (item.commentRootId > 0 && (item.bvid || item.aid)) {
-        AppNavigation.pushUrl({
-          url: 'pages/CommentDetailPage',
-          params: {
-            aid: item.aid || 0,
-            bvid: item.bvid || '',
-            rootId: item.commentRootId,
-            secondaryId: item.commentSecondaryId || 0
-          }
-        }).catch((err: Error) => {
-          logError('跳转评论详情失败', err.message);
-        });
-      } else if (item.bvid || item.aid) {
-        prefetchVideoPlayback(item.bvid || String(item.aid), 0,
-          AppStorage.get<number>('defaultVideoQn') ?? 116);
-        AppNavigation.pushUrl({
-          url: 'pages/VideoPlayerPage',
-          params: {
-            bvid: item.bvid || '',
-            aid: item.aid || 0,
-            title: item.videoTitle || item.content || '',
-            coverUrl: item.videoCover
-          }
-        }).catch((err: Error) => {
-          logError('跳转视频播放失败', err.message);
-        });
-      }
-    })
+    .id(item.commentRootId > 0 ? (item.commentSecondaryId > 0 ? 'notice-reply' : 'notice-root') :
+      (item.bvid || item.aid ? 'notice-video' : 'notice-other'))
+    .onClick(() => this.openNotice(item))
 
     }
   }

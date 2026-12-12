@@ -2,7 +2,6 @@ import { AppNavigation, NavPageHost, SettingsSectionRouteParams } from '../servi
 import { AboutPage } from '../pages/AboutPage';
 import { AudioOutputLab } from '../pages/AudioOutputLab';
 import { BilibiliLoginPage } from '../pages/BilibiliLoginPage';
-import { CommentDetailPage } from '../pages/CommentDetailPage';
 import { DashPocPage } from '../pages/DashPocPage';
 import { DynamicDetailPage } from '../pages/DynamicDetailPage';
 import { FavoritesPage } from '../pages/FavoritesPage';
@@ -52,8 +51,6 @@ export struct NavRouteShell {
       AudioOutputLab({ navHost: this.host })
     } else if (this.routeName === 'BilibiliLoginPage') {
       BilibiliLoginPage()
-    } else if (this.routeName === 'CommentDetailPage') {
-      CommentDetailPage({ navParams: this.routeParam as Record<string, Object> | null })
     } else if (this.routeName === 'DashPocPage') {
       DashPocPage()
     } else if (this.routeName === 'DynamicDetailPage') {

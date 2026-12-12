@@ -108,11 +108,16 @@ async function main() {
     prefetchVideoPlayback(...args) { prefetches.push(args); return new Promise(() => {}); },
     router: { pushUrl(route) { routes.push(route); return Promise.resolve(); } } };
   {
-    const page = load('pages/CommentDetailPage', '    private goToVideo(', '    private openReplySheet(', mocks);
-    Object.assign(page, { aid: 123, bvid_: '', videoDetail: { cid: 4, title: 'title', pic: 'cover' } });
-    page.goToVideo();
-    assert.deepEqual(prefetches[0], ['123', 4, 116]);
-    assert.equal(routes[0].params.coverUrl, 'cover'); assert.equal(routes[0].params.cid, 4);
+    const page = load('pages/MsgNoticePage', '    private openNotice(', '    noticeRow(', mocks);
+    page.currentType = 1;
+    page.openNotice({ aid: 123, bvid: '', videoTitle: 'title', videoCover: 'cover',
+      commentRootId: 40, commentSecondaryId: 41 });
+    assert.deepEqual(prefetches[0], ['123', 0, 116]);
+    assert.equal(routes[0].url, 'pages/VideoPlayerPage');
+    assert.equal(routes[0].params.coverUrl, 'cover');
+    assert.equal(routes[0].params.openComments, true);
+    assert.equal(routes[0].params.commentRootId, 40);
+    assert.equal(routes[0].params.commentSecondaryId, 41);
   }
   {
     const page = load('components/WhisperChatView', '    private openVideo(', '    private ', mocks);

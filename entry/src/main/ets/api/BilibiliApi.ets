@@ -3843,54 +3843,6 @@ export async function getDynComments(oidStr: string, cursor: number, pageSize: n
 }
 
 /**
- * 评论定位：根据根评论 rpid 查找其在评论列表中的页码
- * B站 web 端点击消息通知跳转时使用此接口定位评论所在页
- * @param aid 视频 aid
- * @param rootId 根评论 rpid（消息通知中的 comment_root_id）
- * @returns 定位结果：包含该评论的页码 cursor，或 null 表示失败
- */
-export async function getCommentAnchor(aid: number, rootId: number): Promise<number | null> {
-  const url = `https://api.bilibili.com/x/v2/reply/anchor?type=1&oid=${aid}&root=${rootId}`;
-  const httpRequest = http.createHttp();
-  try {
-    const response = await httpRequest.request(url, {
-      method: http.RequestMethod.GET,
-      header: getRotatedHeaders(),
-      connectTimeout: 10000,
-      readTimeout: 10000
-    });
-    if (response.responseCode === 200) {
-      const jsonData = JSON.parse(response.result as string) as Record<string, Object>;
-      if (jsonData['code'] === 0) {
-        const data = jsonData['data'] as Record<string, Object> | null;
-        if (data) {
-          const cursor = (data['cursor'] as number) || 0;
-          logInfo(`[getCommentAnchor] aid=${aid}, rootId=${rootId}, cursor=${cursor}`);
-          return cursor;
-        }
-      } else {
-        logWarn(`[getCommentAnchor] code=${jsonData['code']}, message=${jsonData['message']}`);
-      }
-    } else {
-      logWarn(`[getCommentAnchor] HTTP ${response.responseCode}`);
-    }
-  } catch (err) {
-    logError(`[getCommentAnchor] 异常: ${err}`);
-  } finally {
-    httpRequest.destroy();
-  }
-  return null;
-}
-
-/**
- * 获取评论回复（楼中楼，带限流重试）
- * @param aid 视频aid
- * @param root 根评论rpid
- * @param page 页码，从1开始
- * @param pageSize 每页数量，默认20
- * @returns 回复列表，失败时返回空数组；被限流返回 null
- */
-/**
  * ⭐ 通用二级回复内核（视频 type=1 / 动态 type=17 共用）
  * @param oidStr 评论区对象 id（**字符串**，动态为 19 位 dyn_id_str）
  * @param commentType 1=视频，17=动态
@@ -3974,29 +3926,6 @@ export async function getDynCommentReplies(oidStr: string, root: number, page: n
   return getRepliesByType(oidStr, commentType, root, page, pageSize);
 }
 
-/** 评论详情结果（根评论 + 回复列表） */
-export interface CommentDetailResult {
-  rootComment: CommentItem | null;
-  replies: CommentItem[];
-  totalCount: number;
-}
-
-/**
- * 获取评论详情（根评论 + 回复列表）
- * 用于从消息通知跳转到评论详情页时，通过 aid + rootId 加载完整评论数据
- * @param aid 视频 aid
- * @param rootId 根评论 rpid
- * @param page 页码，从1开始
- * @param pageSize 每页数量，默认20
- */
-export async function getCommentDetail(aid: number, rootId: number, page: number = 1, pageSize: number = 20): Promise<CommentDetailResult | null> {
-  const url = `https://api.bilibili.com/x/v2/reply/reply?type=1&oid=${aid}&root=${rootId}&pn=${page}&ps=${pageSize}`;
-  const data = await fetchCommentDetailData(url);
-  if (!data) return null;
-  const replies = data.replies ?? [];
-  return { rootComment: data.root ?? null, replies, totalCount: data.page?.count ?? data.root?.rcount ?? replies.length };
-}
-
 /** rpid 返回目标两侧的楼层，prev / next 延续服务端的楼层游标。动态 oid 必须保留字符串精度。 */
 export async function getCommentThreadWindow(oid: string, type: number, root: number,
   direction: 'rpid' | 'prev' | 'next', floorOrRpid: number): Promise<CommentData | null> {
@@ -4010,7 +3939,7 @@ async function fetchCommentDetailData(url: string): Promise<CommentData | null> 
 
   for (let retry = 0; retry <= maxRetries; retry++) {
     if (retry > 0) {
-      logWarn(`[getCommentDetail] 第${retry}次重试，等待${retryDelay}ms`);
+      logWarn(`[getCommentThreadWindow] 第${retry}次重试，等待${retryDelay}ms`);
       await new Promise<void>((resolve: Function) => setTimeout(resolve, retryDelay));
       retryDelay *= 2;
     }
@@ -4026,7 +3955,7 @@ async function fetchCommentDetailData(url: string): Promise<CommentData | null> 
       });
 
       if (response.responseCode === 412) {
-        logError(`[getCommentDetail] 被限流(412)`);
+        logError(`[getCommentThreadWindow] 被限流(412)`);
         triggerRateLimitCooldown();
         if (retry < maxRetries) {
           continue;
@@ -4035,19 +3964,19 @@ async function fetchCommentDetailData(url: string): Promise<CommentData | null> 
       }
 
       if (response.responseCode !== 200) {
-        logError(`[getCommentDetail] HTTP ${response.responseCode}`);
+        logError(`[getCommentThreadWindow] HTTP ${response.responseCode}`);
         return null;
       }
 
       const jsonData: CommentListResponse = JSON.parse(response.result as string);
       if (jsonData.code !== 0) {
-        logWarn(`[getCommentDetail] code=${jsonData.code}, message=${jsonData.message}`);
+        logWarn(`[getCommentThreadWindow] code=${jsonData.code}, message=${jsonData.message}`);
         return null;
       }
 
       return jsonData.data ?? null;
     } catch (err) {
-      logError(`[getCommentDetail] 异常: ${err}`);
+      logError(`[getCommentThreadWindow] 异常: ${err}`);
       if (retry < maxRetries) {
         continue;
       }

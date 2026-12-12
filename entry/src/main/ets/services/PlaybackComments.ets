@@ -1,4 +1,4 @@
-import { AddCommentResult, addVideoComment, getCommentReplies, getVideoComments, uploadCommentImage } from '../api/BilibiliApi';
+import { AddCommentResult, addVideoComment, getCommentReplies, CommentData, getCommentThreadWindow, getVideoComments, uploadCommentImage } from '../api/BilibiliApi';
 import { ObservableComment } from '../model/ObservableComment';
 import { logError } from '../utils/Logger';
 
@@ -6,13 +6,6 @@ export interface PlaybackCommentPage {
   comments: ObservableComment[];
   nextCursor: number;
   isEnd: boolean;
-}
-
-export interface PlaybackCommentSearch {
-  find: () => number;
-  current: () => boolean;
-  reloadLatest: (() => Promise<void>) | null;
-  loadMore: () => Promise<boolean>;
 }
 
 export interface PlaybackCommentTarget {
@@ -107,16 +100,10 @@ export class PlaybackComments {
     };
   }
 
-  async locate(search: PlaybackCommentSearch): Promise<number> {
-    let index = search.find();
-    if (index >= 0 || !search.reloadLatest) return index;
-    await search.reloadLatest();
-    if (!search.current()) return -1;
-    index = search.find();
-    for (let page = 0; index < 0 && page < 5; page++) {
-      if (!await search.loadMore() || !search.current()) return -1;
-      index = search.find();
-    }
-    return index;
+  async noticeWindow(aid: number, root: number, target: number): Promise<CommentData | null> {
+    const data = await getCommentThreadWindow(String(aid), 1, root, 'rpid', target);
+    if (!data?.root || data.root.rpid !== root || (data.root.oid && data.root.oid !== aid) ||
+      (data.root.type && data.root.type !== 1)) return null;
+    return data;
   }
 }

@@ -8,7 +8,7 @@
  * - 手动检查 force=true 永远实发请求；启动静默检查 force=false 在 12h 窗口内直接读缓存
  * - 版本比较用数值化语义比较（2.0.10 > 2.0.9），不比 versionCode（tag 里无约定）
  * - 结果缓存到 preferences（my_app_settings）；发现新版本时置 AppStorage('hasNewVersion')
- *   供「我的」页关于入口红点，进入 AboutPage 后由页面清除
+ *   供设置齿轮、关于和检查更新共用。浏览页面不清除，安装后按当前版本重算
  * - 前往下载只跳浏览器打开 Release 页，不做应用内下载安装
  * - 低频普通请求，不走 NetworkGate / 预热预算体系
  */
@@ -64,6 +64,9 @@ interface GitHubRelease {
 }
 
 let cachedCurrentVersion: string = '';
+let latestCheck: Promise<UpdateCheckResult> | null = null;
+let checking: boolean = false;
+let checkGeneration: number = 0;
 
 /** 当前版本名（读打包后的 app.json5 versionName，进程内缓存）。 */
 export async function getCurrentVersionName(): Promise<string> {
@@ -79,6 +82,11 @@ export async function getCurrentVersionName(): Promise<string> {
 /** 剥掉 tag 常见的 v/V 前缀。 */
 function normalizeVersion(v: string): string {
   return v.trim().replace(/^v/i, '');
+}
+
+/** 只接受本仓库使用的数字点分标签，异常响应不能被解释成「已是最新」。 */
+function validVersion(version: string): boolean {
+  return /^\d+(?:\.\d+)+$/.test(version);
 }
 
 /** 数值化语义比较：返回 >0 表示 a 更新，<0 表示 b 更新，0 相等。 */
@@ -140,40 +148,73 @@ async function fetchLatestRelease(): Promise<GitHubRelease> {
  * @param force true=手动检查（永远实发请求）；false=启动静默检查（12h 节流，窗口内读缓存）
  */
 export async function checkForUpdate(context: common.Context, force: boolean): Promise<UpdateCheckResult> {
-  const currentVersion = await getCurrentVersionName();
+  // 冷启动和进入关于页可能同时发生。合并静默请求；手动检查不复用之前的请求。
+  if (!force && checking && latestCheck !== null) return latestCheck;
+  const generation = ++checkGeneration;
+  checking = true;
+  // 被手动复核替代的调用方也要收到新结果，不能让关于页文案与入口红点相反。
+  const task = runCheck(context, force, generation).then(async (result: UpdateCheckResult): Promise<UpdateCheckResult> => {
+    if (generation !== checkGeneration && latestCheck !== null) return latestCheck;
+    return result;
+  });
+  latestCheck = task;
   try {
-    const pref = await preferences.getPreferences(context, PREF_NAME);
-    if (!force) {
-      const lastCheck = await pref.get(KEY_LAST_CHECK, 0) as number;
-      const cachedVersion = await pref.get(KEY_LATEST_VERSION, '') as string;
-      if (cachedVersion.length > 0 && lastCheck > 0 && Date.now() - lastCheck < SILENT_CHECK_INTERVAL_MS) {
-        const notes = await pref.get(KEY_RELEASE_NOTES, '') as string;
-        const url = await pref.get(KEY_RELEASE_URL, GITHUB_RELEASE_PAGE_URL) as string;
-        const result = buildResult(currentVersion, cachedVersion, notes, url);
-        applyAppStorage(result);
-        hilog.info(DOMAIN, TAG, 'silent check served from cache: latest=%{public}s', cachedVersion);
-        return result;
+    return await task;
+  } finally {
+    if (generation === checkGeneration) checking = false;
+  }
+}
+
+async function runCheck(context: common.Context, force: boolean, generation: number): Promise<UpdateCheckResult> {
+  let currentVersion: string = '';
+  try {
+    currentVersion = await getCurrentVersionName();
+    if (!validVersion(currentVersion)) throw new Error('invalid installed version');
+    let pref: preferences.Preferences | null = null;
+    try {
+      pref = await preferences.getPreferences(context, PREF_NAME);
+      if (!force) {
+        const lastCheck = pref.getSync(KEY_LAST_CHECK, 0) as number;
+        const cachedVersion = pref.getSync(KEY_LATEST_VERSION, '') as string;
+        if (validVersion(cachedVersion)) {
+          const notes = pref.getSync(KEY_RELEASE_NOTES, '') as string;
+          const url = pref.getSync(KEY_RELEASE_URL, GITHUB_RELEASE_PAGE_URL) as string;
+          const cached = buildResult(currentVersion, cachedVersion, notes, url);
+          const age = Date.now() - lastCheck;
+          const fresh = lastCheck > 0 && age >= 0 && age < SILENT_CHECK_INTERVAL_MS;
+          // 缓存过期时仍恢复已知的更新提示，但继续联网核对。离线不误报「最新」。
+          if (generation === checkGeneration && (fresh || cached.status === UpdateCheckStatus.UPDATE_AVAILABLE)) {
+            applyAppStorage(cached);
+          }
+          if (fresh) return cached;
+        }
       }
-      // 无缓存（首次安装后首次启动）时静默检查也照常发一次请求。
+    } catch (_) {
+      hilog.warn(DOMAIN, TAG, 'update cache unavailable; checking online');
     }
 
     const release = await fetchLatestRelease();
     const latestVersion = normalizeVersion(release.tag_name ?? '');
-    if (latestVersion.length === 0) {
-      throw new Error('release tag_name 缺失');
-    }
+    if (!validVersion(latestVersion)) throw new Error('invalid release tag_name');
     const notes: string = (release.body ?? '').slice(0, MAX_NOTES_LEN);
     const url: string = (release.html_url !== undefined && release.html_url.length > 0)
       ? release.html_url : GITHUB_RELEASE_PAGE_URL;
-
-    await pref.put(KEY_LAST_CHECK, Date.now());
-    await pref.put(KEY_LATEST_VERSION, latestVersion);
-    await pref.put(KEY_RELEASE_NOTES, notes);
-    await pref.put(KEY_RELEASE_URL, url);
-    await pref.flush();
-
     const result = buildResult(currentVersion, latestVersion, notes, url);
+    // 被后发的手动检查取代时，旧请求不能再写入红点和缓存。
+    if (generation !== checkGeneration) return result;
     applyAppStorage(result);
+    if (pref !== null) {
+      try {
+        // 同一事件循环内写完内存中的键值，再异步落盘，避免两次检查交错写入。
+        pref.putSync(KEY_LATEST_VERSION, latestVersion);
+        pref.putSync(KEY_RELEASE_NOTES, notes);
+        pref.putSync(KEY_RELEASE_URL, url);
+        pref.putSync(KEY_LAST_CHECK, Date.now());
+        await pref.flush();
+      } catch (_) {
+        hilog.warn(DOMAIN, TAG, 'failed to cache update result');
+      }
+    }
     hilog.info(DOMAIN, TAG, 'check done: current=%{public}s latest=%{public}s hasNewer=%{public}s',
       currentVersion, latestVersion, String(result.status === UpdateCheckStatus.UPDATE_AVAILABLE));
     return result;

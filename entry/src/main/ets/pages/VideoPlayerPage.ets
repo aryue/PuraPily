@@ -70,7 +70,7 @@ import { VideoInteractionResult } from '../api/VideoInteractionApi';
 import { curves, SegmentButton, SegmentButtonOptions, componentUtils, display, KeyboardAvoidMode, LengthMetrics, AnimatorResult } from '@kit.ArkUI';
 import { logInfo, logWarn, logError, errMsg } from '../utils/Logger';
 import { isCommentPictureDragAutoScroll, isCommentImagePreviewVisible } from '../components/CommentContentRenderer';
-import { VideoIntroCard, VideoIntroTag, getVideoPlayUrl, invalidatePlayUrlCache, PlayUrlResult, getVideoDetail, VideoDetail, CommentItem, VideoPageItem, modifyFollow, clearFollowedMidsCache, getUserInfo, UserInfo, getPgcPlayUrl, getPgcSeasonInfo, getPgcEpisodeInfo, PgcSeasonInfo, PgcEpisode, sendDanmakuVideo, SeasonEpisode, SeasonSection, UgcSeason } from '../api/BilibiliApi';
+import { VideoIntroCard, VideoIntroTag, getVideoPlayUrl, invalidatePlayUrlCache, PlayUrlResult, getVideoDetail, VideoDetail, CommentData, CommentItem, VideoPageItem, modifyFollow, clearFollowedMidsCache, getUserInfo, UserInfo, getPgcPlayUrl, getPgcSeasonInfo, getPgcEpisodeInfo, PgcSeasonInfo, PgcEpisode, sendDanmakuVideo, SeasonEpisode, SeasonSection, UgcSeason } from '../api/BilibiliApi';
 import { SkipSegment } from '../model/SkipSegment';
 import { SkipCallbacks, SkipSegmentEngine } from '../services/SkipSegmentEngine';
 import { SponsorBlockService } from '../services/SponsorBlockService';
@@ -3578,8 +3578,10 @@ export struct VideoPlayerPage {
   @State private gripSafeAreaLeft: number = 24;     // 默认值，仅兜底
   // ⭐ 延迟加载评论：等页面入场动画完成后才加载
   private pendingCommentAid: number = 0;
-  // ⭐ 评论定位：从消息通知跳转时，滚动到指定评论
-  private commentSearchKey_: string = '';
+  // 消息锚点只交给入场视频的第一次加载，不能被之后的连播或刷新消费。
+  private commentEntryGeneration_: number = -1;
+  private commentInitialWindow_: CommentData | null = null;
+  @State private noticeRoot_: number = 0;
   private commentRootId_: number = 0;
   private commentSecondaryId_: number = 0;
   // ⭐ 智感握持 - 最终计算出的按钮定位（随热区和方向动态变化）
@@ -5391,7 +5393,8 @@ export struct VideoPlayerPage {
       this.userPaused_ = this.continuationPaused_;
     }
     this.referenceFeedDirectEntry = p?.['feedMode'] === true;
-    this.referenceFeed = this.referenceFeedDirectEntry || AppStorage.get<boolean>('forceFeedMode') === true;
+    this.referenceFeed = this.referenceFeedDirectEntry ||
+      (!p?.['commentRootId'] && AppStorage.get<boolean>('forceFeedMode') === true);
     this.referenceFeedProgress = this.referenceFeed ? 1 : 0;
     // 直接显示播放器，取流和首帧准备期间不叠加封面。
     if (this.referenceLayout) {
@@ -5435,6 +5438,7 @@ export struct VideoPlayerPage {
       this.routeAidBvid_ = this.vi.bvid;
       this.commentRootId_ = typeof p['commentRootId'] === 'number' ? p['commentRootId'] : parseInt(p['commentRootId'] as string, 10) || 0;
       this.commentSecondaryId_ = typeof p['commentSecondaryId'] === 'number' ? p['commentSecondaryId'] : parseInt(p['commentSecondaryId'] as string, 10) || 0;
+      if (this.commentRootId_ > 0) this.commentEntryGeneration_ = this.referenceSwitchGeneration;
       // ⭐ PGC（番剧/影视）：支持 mediaId（季id，搜索跳转）或 epId（分集id）
       const mediaIdParam = typeof p['mediaId'] === 'number' ? p['mediaId'] : parseInt(p['mediaId'] as string, 10) || 0;
       const epIdParam = typeof p['epId'] === 'number' ? p['epId'] : parseInt(p['epId'] as string, 10) || 0;
@@ -6998,12 +7002,39 @@ export struct VideoPlayerPage {
     this.ldc = true;
     this.isLoadingMore = false;
     this.rateLimited = false;
-    let loaded = false;
+    const root = cursor === 0 && this.commentEntryGeneration_ === generation ? this.commentRootId_ : 0;
+    const target = this.commentSecondaryId_;
+    let pinned: ObservableComment | undefined;
+    if (cursor === 0) this.noticeRoot_ = 0;
     try {
+      if (root > 0) {
+        this.commentEntryGeneration_ = -1;
+        // 不扫热门/最新分页。按楼层直接取目标，同一窗口也交给楼中楼面板。
+        const windowData = await this.playbackComments_.noticeWindow(aid, root, target);
+        if (!current()) return;
+        if (windowData?.root) {
+          pinned = ObservableComment.from(windowData.root);
+          this.noticeRoot_ = root;
+          this.commentDataSource.setComments([pinned]);
+          if (target > 0 && this.at === 1 && !this.commentThread) {
+            this.openCommentThread(pinned, target, windowData);
+          }
+        }
+      }
       logInfo(`[loadC] 开始加载评论: aid=${aid}, cursor=${cursor}, sort=${sort}`);
       const result = await this.playbackComments_.fetch(aid, cursor, sort);
       if (!current()) return;
       logInfo(`[loadC] 评论加载结果: ${result?.comments.length || 0}条`);
+      if (root > 0 && !pinned) {
+        // 详情窗口缺失时仍可命中普通首屏，目标已删除不应阻断视频或其余评论。
+        pinned = result?.comments.find(comment => comment.rpid === root);
+        if (pinned) {
+          this.noticeRoot_ = root;
+          if (target > 0 && this.at === 1 && !this.commentThread) this.openCommentThread(pinned, target);
+        } else {
+          this.getUIContext().getPromptAction().showToast({ message: '暂时无法定位这条评论' });
+        }
+      }
       if (result === null) {
         logWarn('[loadC] API限流，标记限流状态');
         this.rateLimited = true;
@@ -7013,7 +7044,9 @@ export struct VideoPlayerPage {
           logWarn(`showToast 异常: ${errMsg(err)}`);
         }
       } else {
-        loaded = this.applyCommentPage(result, cursor !== 0);
+        // 数据源按 rpid 去重；保留正常首页的排序及下一页游标。
+        if (pinned) result.comments.unshift(pinned);
+        const loaded = this.applyCommentPage(result, cursor !== 0);
         if (!loaded && cursor === 0) {
           logWarn('[loadC] 第一页评论为空，可能Cookie失效或API限流');
         }
@@ -7030,51 +7063,6 @@ export struct VideoPlayerPage {
       }
     } finally {
       if (ownsRequest()) this.ldc = false;
-    }
-    if (loaded && current() && this.commentRootId_ > 0) this.scrollToTargetComment();
-  }
-
-  private async scrollToTargetComment(): Promise<void> {
-    const rootId = this.commentRootId_;
-    const secondaryId = this.commentSecondaryId_;
-    if (rootId <= 0) return;
-    const generation = this.referenceSwitchGeneration;
-    const aid = this.vd?.aid ?? 0;
-    const key = `${generation}:${aid}:${rootId}:${secondaryId}`;
-    if (this.commentSearchKey_ === key) return;
-    this.commentSearchKey_ = key;
-    const current = (): boolean => this.referenceAlive && this.referenceSwitchGeneration === generation &&
-      this.vd?.aid === aid && this.commentRootId_ === rootId && this.commentSecondaryId_ === secondaryId;
-    try {
-      const index = await this.playbackComments_.locate({
-        current,
-        find: () => {
-          const rootIndex = this.commentDataSource.findCommentIndexByRoot(rootId);
-          return rootIndex < 0 && secondaryId > 0 ? this.commentDataSource.findCommentIndex(secondaryId) : rootIndex;
-        },
-        reloadLatest: aid > 0 && this.commentSort !== 1 ? async () => {
-          this.commentSort = 1;
-          this.commentCursor = 0;
-          this.commentDataSource.clear();
-          await this.loadC(aid);
-        } : null,
-        loadMore: async () => {
-          if (!this.hm || this.ldc) return false;
-          await this.loadMC();
-          return true;
-        }
-      });
-      if (!current()) return;
-      if (index < 0) {
-        logInfo(`[scrollToTargetComment] 未能定位评论 rootId=${rootId}, secId=${secondaryId}`);
-        return;
-      }
-      logInfo(`[scrollToTargetComment] 找到评论 rootId=${rootId}, index=${index}`);
-      this.commentScroller.scrollToIndex(index, false, ScrollAlign.CENTER);
-      this.commentRootId_ = 0;
-      this.commentSecondaryId_ = 0;
-    } finally {
-      if (this.commentSearchKey_ === key) this.commentSearchKey_ = '';
     }
   }
 
@@ -7141,13 +7129,15 @@ export struct VideoPlayerPage {
 
   // ⭐ 展开评论 — 只加载第一页回复，后续通过"展开更多回复"按钮分页加载
   // 避免一次性循环加载所有页导致被 B站 API 限流
-  private openCommentThread(comment: ObservableComment, targetRpid: number = 0): void {
+  private openCommentThread(comment: ObservableComment, targetRpid: number = 0,
+    initialWindow: CommentData | null = null): void {
     if (!this.referenceLayout && targetRpid === 0) {
       this.expandCommentAndLoadFirstPage(comment);
       return;
     }
     this.getUIContext().animateTo({ expectedFrameRateRange: { min: 60, max: 120, expected: 120 }, duration: 280, curve: Curve.EaseOut }, () => {
       this.commentDialog = null;
+      this.commentInitialWindow_ = initialWindow;
       this.commentTargetRpid = targetRpid;
       this.commentThread = comment;
     });
@@ -7166,7 +7156,7 @@ export struct VideoPlayerPage {
       Stack({ alignContent: Alignment.TopStart }) {
         CommentThreadPanel({ comment: this.commentThread, videoDetail: this.vd,
           onTimestampTap: (seconds: number) => this.seekTextTimestamp(seconds), timestampDuration: this.dur,
-          targetRpid: this.commentTargetRpid,
+          targetRpid: this.commentTargetRpid, initialWindow: this.commentInitialWindow_,
           bottomInset: this.isLs || this.fs ? 0 : this.navIndicatorHeight,
           refreshVersion: this.commentThreadRefresh,
           onClose: () => { this.closeCommentThread(); },
@@ -11754,7 +11744,7 @@ export struct VideoPlayerPage {
       hasMore: this.hm, loading: this.ldc, rateLimited: this.rateLimited,
       isDarkMode: this.isDarkMode, referenceLayout: this.referenceLayout,
       accentColor: this.playerFollowTheme ? this.customThemeColor : 'app.color.color_bilibili_pink',
-      commentSort: this.commentSort, videoDetail: this.vd, expandedCommentIds: this.expandedCommentIds,
+      commentSort: this.commentSort, noticeRoot: this.noticeRoot_, videoDetail: this.vd, expandedCommentIds: this.expandedCommentIds,
       repliesVersion: this.repliesVersion, pictureWidth: this.commentPicBoxW(), pictureHeight: this.commentPicBoxH(),
       inRefresh: inRefresh, bottomInset: this.navIndicatorHeight,
       listVisibility: hideOnTransition ? this.commentAreaVis() : Visibility.Visible,

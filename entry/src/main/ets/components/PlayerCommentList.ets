@@ -17,6 +17,7 @@ export struct PlayerCommentList {
   @Prop referenceLayout: boolean = true;
   @Prop accentColor: ResourceColor = 'app.color.color_bilibili_pink';
   @Prop commentSort: number = 2;
+  @Prop noticeRoot: number = 0;
   @Prop videoDetail: VideoDetail | null = null;
   @Prop expandedCommentIds: Set<number> = new Set();
   @Prop repliesVersion: number = 0;
@@ -79,7 +80,8 @@ export struct PlayerCommentList {
             }
             .width('100%')
             .padding({ left: this.referenceLayout ? 0 : 12, right: this.referenceLayout ? 0 : 12 })
-          }
+          }.id(c.rpid === this.noticeRoot ? 'comment-notice-target' : '')
+            .backgroundColor(c.rpid === this.noticeRoot ? (this.isDarkMode ? '#162D3A' : '#EDF7FC') : Color.Transparent)
         }, (c: ObservableComment, i: number) => c.rpid > 0 ? c.rpid.toString() : 'empty_' + i)
         if (this.hasMore) {
           ListItem() {

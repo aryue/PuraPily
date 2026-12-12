@@ -8,7 +8,7 @@ const codeOnly = (source) => source.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/
 const pagesDir = path.join(root, 'entry/src/main/ets/pages');
 const pageFiles = fs.readdirSync(pagesDir).filter((name) => name.endsWith('.ets'));
 const routes = [
-  'AboutPage', 'AudioOutputLab', 'BilibiliLoginPage', 'CommentDetailPage', 'DashPocPage',
+  'AboutPage', 'AudioOutputLab', 'BilibiliLoginPage', 'DashPocPage',
   'DynamicDetailPage', 'FavoritesPage', 'HotRankingPage', 'IjkLab', 'LevelBarLab',
   'LivePlayerPage', 'LocalWallpaperPage', 'MessagesPage', 'MsgNoticePage', 'OfflineCachePage',
   'QrCodeLoginPage', 'RecommendDetectionPage', 'SearchPage', 'SettingsPage', 'SettingsSectionPage',
@@ -215,7 +215,7 @@ for (const [route, lifecycle] of Object.entries({
   assert.match(page, new RegExp(`this\\.${lifecycle}\\(`), `${route} must keep its ${lifecycle} behavior`);
 }
 
-for (const route of ['CommentDetailPage', 'DynamicDetailPage', 'HotRankingPage', 'LivePlayerPage',
+for (const route of ['DynamicDetailPage', 'HotRankingPage', 'LivePlayerPage',
   'MsgNoticePage', 'QrCodeLoginPage', 'SearchPage', 'SettingsSectionPage', 'SurfaceRebindLab',
   'UpSpacePage', 'VideoPlayerPage', 'WhisperDetailPage']) {
   const page = read(`entry/src/main/ets/pages/${route}.ets`);

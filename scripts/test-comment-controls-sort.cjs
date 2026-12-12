@@ -46,9 +46,7 @@ for (const visible of [false, true]) {
   assert.equal(timers, visible ? 1 : 0);
   assert.equal(mode, 'resize');
 }
-for (const file of ['components/CommentThreadPanel.ts', 'pages/CommentDetailPage.ts']) {
-  const compiled = fs.readFileSync(base + file, 'utf8');
-  assert.match(compiled, /sortByHeat = !this.sortByHeat/);
-  assert.match(compiled, /sortCommentReplies\(this.replies, this.sortByHeat\)/);
-}
-console.log('PASS: compiled controls restoration, overlapping composer watchers, reply sorting, pagination ordering and both sort controls');
+const compiled = fs.readFileSync(base + 'components/CommentThreadPanel.ts', 'utf8');
+assert.match(compiled, /sortByHeat = !this.sortByHeat/);
+assert.match(compiled, /sortCommentReplies\(this.replies, this.sortByHeat\)/);
+console.log('PASS: compiled controls restoration, overlapping composer watchers, reply sorting, pagination ordering and the embedded thread sort control');

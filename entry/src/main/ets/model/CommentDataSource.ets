@@ -146,14 +146,6 @@ export class CommentDataSource implements IDataSource {
   }
 
   /**
-   * 根据root/dialog/rpid查找评论索引（用于消息通知跳转定位）
-   * comment_root_id 可能对应评论的 rpid、root 或 dialog 字段
-   */
-  public findCommentIndexByRoot(rootId: number): number {
-    return this.comments.findIndex(c => c.rpid === rootId || c.root === rootId || c.dialog === rootId);
-  }
-
-  /**
    * 根据rpid获取评论
    */
   public getCommentByRpid(rpid: number): ObservableComment | undefined {

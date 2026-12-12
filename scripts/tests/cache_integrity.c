@@ -127,6 +127,56 @@ static void check_read(AVIOContext *p, int64_t at, int size, int seed)
     free(buf);
 }
 
+static void check_eviction_budget(const char *base)
+{
+    char isolated[800], path[800];
+    assert(snprintf(isolated, sizeof(isolated), "%s/budget-XXXXXX", base) < (int)sizeof(isolated));
+    assert(mkdtemp(isolated));
+    purapily_cache_set_dir(isolated);
+    const int64_t gib = 1024LL * 1024 * 1024;
+    const int64_t file_size = 32LL * 1024 * 1024;
+    for (int i = 0; i < 32; i++) {
+        snprintf(path, sizeof(path), "%s/budget-%02d.bin", g_dir, i);
+        int fd = open(path, O_WRONLY | O_CREAT | O_EXCL, 0600);
+        assert(fd >= 0 && ftruncate(fd, file_size) == 0); // Sparse fixture, no media download.
+        close(fd);
+        snprintf(path, sizeof(path), "%s/budget-%02d.idx", g_dir, i);
+        fd = open(path, O_WRONLY | O_CREAT | O_EXCL, 0600);
+        assert(fd >= 0);
+        close(fd);
+    }
+    g_evicted_at = 0;
+    evict_if_needed();
+    for (int i = 0; i < 32; i++) {
+        snprintf(path, sizeof(path), "%s/budget-%02d.bin", g_dir, i);
+        assert(access(path, F_OK) == 0); // Exactly 1 GiB must not trigger eviction.
+    }
+    snprintf(path, sizeof(path), "%s/budget-31.idx", g_dir);
+    int fd = open(path, O_WRONLY);
+    assert(fd >= 0 && ftruncate(fd, 1) == 0); // Strictly one byte over the trigger.
+    close(fd);
+    g_evicted_at = 0;
+    evict_if_needed();
+    int64_t remaining = 0;
+    for (int i = 0; i < 32; i++) {
+        struct stat data, idx;
+        snprintf(path, sizeof(path), "%s/budget-%02d.bin", g_dir, i);
+        int has_data = stat(path, &data) == 0;
+        if (has_data) assert(unlink(path) == 0);
+        snprintf(path, sizeof(path), "%s/budget-%02d.idx", g_dir, i);
+        int has_idx = stat(path, &idx) == 0;
+        assert(has_data == has_idx); // A segment and its index are evicted together.
+        if (has_idx) {
+            remaining += data.st_size + idx.st_size;
+            assert(unlink(path) == 0);
+        }
+    }
+    assert(remaining <= gib * 8 / 10 && remaining > gib * 8 / 10 - file_size);
+    assert(rmdir(g_dir) == 0 && rmdir(isolated) == 0);
+    purapily_cache_set_dir(NULL);
+    puts("PASS: disk eviction triggers only above 1 GiB and trims to the 80% target");
+}
+
 int main(int argc, char **argv)
 {
     assert(argc == 2);
@@ -224,7 +274,7 @@ int main(int argc, char **argv)
     puts("PASS: clearing/replacing live files cannot let an old owner publish into the new generation");
 
     p = open_cache(a);
-    assert(ftruncate(((CacheCtx *)p->opaque)->fd,CACHE_TOTAL_MAX+1)==0);
+    assert(ftruncate(((CacheCtx *)p->opaque)->fd,CACHE_EVICT_AT+1)==0);
     g_evicted_at = 0; evict_if_needed(); assert(access(bin,F_OK)==0);
     assert(ftruncate(((CacheCtx *)p->opaque)->fd,CACHE_BLOCK)==0);
     purapily_cache_close(&p);
@@ -304,6 +354,7 @@ int main(int argc, char **argv)
     assert(opens - before == 2);
     purapily_cache_close(&p);
     puts("PASS: stalled primary body is cancelled; backup serves exact bytes and seek");
+    check_eviction_budget(argv[1]);
     puts("ALL CACHE INTEGRITY TESTS PASSED");
     return 0;
 }

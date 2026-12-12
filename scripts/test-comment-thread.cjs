@@ -40,6 +40,11 @@ const deferred = () => {
 (async () => {
   const queue = [replyWindow(rows(20, 20), 18, 42), { replies: rows(40, 2).replies,
     cursor: { prev: 39, next: 0, is_end: true } }, replyWindow(rows(1, 20), 0, 21)];
+  const anchor = state(async () => assert.fail('the initial target must not fetch twice'));
+  anchor.targetRpid = 25;
+  anchor.initialWindow = queue[0];
+  await anchor.loadReplies('rpid');
+  assert.equal(anchor.replies[anchor.initialIndex - 3].rpid, 25, 'target index includes header rows');
   const pages = [];
   const thread = state(async (...args) => { pages.push(args); return queue.shift(); });
   thread.oidStr = '1002003004005006123';

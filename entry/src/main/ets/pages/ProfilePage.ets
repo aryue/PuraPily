@@ -1,3 +1,4 @@
+import { StatusDot } from '../components/StatusDot';
 import { setBackgroundPlayback } from '../services/BackgroundPlaybackPreference';
 import { FavoritesDataService } from '../services/FavoritesDataService';
 import { extractMidFromCookie } from '../api/FeedbackService';
@@ -66,6 +67,7 @@ export struct ProfilePage {
   @StorageLink('playbackKernel') playbackKernel: string = 'system';
   @State cacheSizeText: string = '计算中…';
   @Prop settingsOnly: boolean = false;
+  @Prop hasUnreadMessages: boolean = false;
   /** 设置页层级：root=一级入口卡，appearance=外观与交互，playback=播放设置。 */
   @Prop settingsSection: string = 'root';
   @StorageLink('highRefreshRate') highRefreshRate: number = 0;
@@ -94,8 +96,8 @@ export struct ProfilePage {
   @StorageProp('minimalMode') minimalMode: boolean = false;
   @StorageLink('bottomBarSmartGrip') bottomBarSmartGrip: boolean = false;
   @StorageLink('navIndicatorHeight') navIndicatorHeight: number = 0;
-  /** 启动静默更新检查结果（UpdateChecker 写入），关于入口红点。 */
-  @StorageLink('hasNewVersion') hasNewVersion: boolean = false;
+  /** 启动和手动检查共用同一个版本状态。 */
+  @StorageProp('hasNewVersion') hasNewVersion: boolean = false;
   @StorageLink('themeMode') themeMode: string = 'system';
   @StorageLink('isDarkMode') isDarkMode: boolean = false;
   @StorageLink('bgp') referenceBackgroundPlay: boolean = false;
@@ -492,24 +494,29 @@ export struct ProfilePage {
   }
 
   @Builder
-  MenuRow(icon: Resource, label: string, action: () => void) {
+  MenuRow(icon: Resource, label: string, action: () => void, messageEntry: boolean = false) {
     Row({ space: 14 }) {
       Image(icon).width(22).height(22).fillColor(this.profileIconColor())
       Text(label).fontSize(15).fontColor(this.isDarkMode ? '#E7E9EB' : '#18191C').layoutWeight(1)
+      if (messageEntry && this.hasUnreadMessages) {
+        StatusDot('profile-message-dot')
+      }
       Image($r('app.media.ref_chevron_right')).width(16).height(16).fillColor(this.profileIconColor())
     }.width('100%').height(56).padding({ left: 16, right: 16 }).onClick(action)
+      .accessibilityText(messageEntry && this.hasUnreadMessages ? label + '，有未读消息' : label)
   }
 
   // 设置页「其它」分组使用：无前置图标，右侧沿用设置页统一的「›」文字箭头
   @Builder
-  MenuRowPlain(label: string, action: () => void, showUpdateDot: boolean) {
+  MenuRowPlain(label: string, action: () => void, aboutEntry: boolean) {
     Row({ space: 14 }) {
       Text(label).fontSize(15).fontColor(this.isDarkMode ? '#E7E9EB' : '#18191C').layoutWeight(1)
-      if (showUpdateDot) {
-        Circle({ width: 8, height: 8 }).fill('#E64545')
+      if (aboutEntry && this.hasNewVersion) {
+        StatusDot('settings-about-dot')
       }
       Text('›').fontSize(13).fontColor(this.isDarkMode ? '#C9CDD3' : '#50545A')
     }.width('100%').height(56).padding({ left: 16, right: 16 }).onClick(action)
+      .accessibilityText(aboutEntry && this.hasNewVersion ? label + '，有新版本' : label)
   }
 
   private openSettings(): void {
@@ -579,7 +586,7 @@ export struct ProfilePage {
               this.MenuRow($r('app.media.ref_message'), '消息中心', () => {
                 AppNavigation.pushUrl({ url: 'pages/MessagesPage' })
                   .catch((error: Error) => { logError('打开消息失败', error); });
-              })
+              }, true)
             }.width('100%').padding({ left: 8, right: 8, top: 10, bottom: 8 })
           }
           // 实验室分区暂时隐藏，保留整块代码便于恢复
@@ -609,9 +616,15 @@ export struct ProfilePage {
                 .fillColor(this.profileIconColor()).borderRadius(18)
                 .id('profile-dark-mode').accessibilityText('切换深色模式')
                 .onClick(() => this.onDarkModeChange(!this.isDarkMode))
-              Image($r('app.media.ref_settings')).width(40).height(36).padding({ left: 10, right: 10, top: 8, bottom: 8 })
-                .fillColor(this.profileIconColor()).borderRadius(18)
-                .id('profile-settings').accessibilityText('设置').onClick(() => this.openSettings())
+              Stack({ alignContent: Alignment.TopEnd }) {
+                Image($r('app.media.ref_settings')).width(40).height(36).padding({ left: 10, right: 10, top: 8, bottom: 8 })
+                  .fillColor(this.profileIconColor()).borderRadius(18)
+                  .id('profile-settings').accessibilityText(this.hasNewVersion ? '设置，有新版本' : '设置')
+                  .onClick(() => this.openSettings())
+                if (this.hasNewVersion) {
+                  StatusDot('profile-settings-dot', 4)
+                }
+              }.width(40).height(36)
             }.padding({ left: 4, right: 4 })
           }
         }.width('100%').height(44 + this.statusBarHeight).constraintSize({ maxWidth: 760 })
@@ -1371,7 +1384,7 @@ export struct ProfilePage {
               Text(this.cacheSizeText + ' ›').fontSize(13).fontColor(this.isDarkMode ? '#C9CDD3' : '#50545A')
             }.width('100%').constraintSize({ minHeight: 56 }).padding({ left: 16, right: 16, top: 12, bottom: 12 })
               .id('setting-clear-cache').onClick(() => this.clearCache())
-            this.MenuRowPlain('关于PuraPily', () => this.goToAbout(), this.hasNewVersion)
+            this.MenuRowPlain('关于PuraPily', () => this.goToAbout(), true)
             if (this.isLoggedIn) { this.MenuRowPlain('退出登录', () => this.showLogoutConfirm(), false) }
           }.width('100%').padding({ top: 4, bottom: 4 })
         }
