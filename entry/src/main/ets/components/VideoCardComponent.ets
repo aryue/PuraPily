@@ -14,14 +14,14 @@ import { recommendCoverRatio, recommendCoverUrl } from '../utils/RecommendLayout
 export struct VideoCardComponent {
   @Prop item: RecommendItem = new RecommendItem();
   @Prop coverWidth: number = 640;
+  @Prop layoutWidth: number = 0;
   @Prop waterfall: boolean = false;
   @State private artworkWidth: number = 640;
   onActivate?: (resolveFlight: () => CoverFlight | undefined) => void;
   onLongPress?: (item: RecommendItem) => void;
   @StorageProp('homeArtworkMask') @Watch('syncCoverArtwork') artworkMask: number = 63;
   @StorageLink('isDarkMode') isDarkMode: boolean = true;
-  @State private materialWidth: number = 0;
-  @State private materialHeight: number = 0;
+  @State private detailHeight: number = 88;
   @StorageProp('videoCardEdgeLight') videoCardEdgeLight: boolean = false;
   @StorageProp('homeMorphFlyingCard') flyingCard: string = '';
   @StorageProp('homeCardMorph') liveMorph: boolean = false;
@@ -58,6 +58,7 @@ export struct VideoCardComponent {
   aboutToReuse(params: Record<string, Object>): void {
     this.item = params.item as RecommendItem;
     this.coverWidth = Number(params.coverWidth);
+    this.layoutWidth = Number(params.layoutWidth) || 0;
     this.waterfall = params.waterfall === true;
     this.bindCoverArtwork();
     this.onActivate = params.onActivate as (resolveFlight: () => CoverFlight | undefined) => void;
@@ -90,14 +91,25 @@ export struct VideoCardComponent {
       (this.videoCardEdgeLight ? '#363B43' : '#61666D');
   }
 
+  private materialCoverHeight(): number {
+    return this.layoutWidth / recommendCoverRatio(this.item, this.waterfall);
+  }
+
+  private materialHeight(): number {
+    return this.materialCoverHeight() + this.detailHeight;
+  }
+
   build() {
     Stack({ alignContent: Alignment.TopStart }) {
-      if (this.videoCardEdgeLight && this.materialWidth > 0 && this.materialHeight > 0) {
-        NativeCardGlass({ surfaceWidth: this.materialWidth, surfaceHeight: this.materialHeight,
-          opaqueCoverHeight: this.flyingCard === this.coverMorphId() ? 0 : this.materialWidth / recommendCoverRatio(this.item, this.waterfall),
+      // 底板不参与内容测量：复用后的旧高度不能撑开卡片、触发瀑布流二次排版。
+      Stack({ alignContent: Alignment.TopStart }) {
+      if (this.videoCardEdgeLight && this.layoutWidth > 0) {
+        NativeCardGlass({ surfaceWidth: this.layoutWidth, surfaceHeight: this.materialHeight(),
+          opaqueCoverHeight: this.flyingCard === this.coverMorphId() ? 0 : this.materialCoverHeight(),
           radius: HomeCardMorph.CARD_RADIUS })
           .position({ x: 0, y: 0 })
       }
+      }.width('100%').height(0).clip(false).hitTestBehavior(HitTestMode.None)
     Column() {
       Stack({ alignContent: Alignment.Bottom }) {
         if (this.liveMorph) {
@@ -141,14 +153,12 @@ export struct VideoCardComponent {
         // No uploader/menu still reserves the normal 24vp metadata row.
         }.width('100%').constraintSize({ minHeight: 24 })
       }.width('100%').padding(8).alignItems(HorizontalAlign.Start)
+      .onSizeChange((_old: SizeOptions, size: SizeOptions) => {
+        const height = Number(size.height);
+        if (height > 0 && Math.abs(height - this.detailHeight) > 0.5) this.detailHeight = height;
+      })
     }
     .width('100%').height(LayoutPolicy.fixAtIdealSize)
-    .onSizeChange((_old: SizeOptions, size: SizeOptions) => {
-      const width = Number(size.width);
-      const height = Number(size.height);
-      if (width > 0 && Math.abs(width - this.materialWidth) > 0.5) this.materialWidth = width;
-      if (height > 0 && Math.abs(height - this.materialHeight) > 0.5) this.materialHeight = height;
-    })
     }.width('100%').height(LayoutPolicy.fixAtIdealSize).borderRadius(HomeCardMorph.CARD_RADIUS).clip(true)
     .backgroundColor(this.videoCardEdgeLight ? Color.Transparent : ordinaryCardColor(this.isDarkMode))
     .clickEffect({ level: 0, scale: 0.9 })

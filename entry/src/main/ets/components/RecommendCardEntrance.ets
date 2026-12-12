@@ -19,6 +19,7 @@ export struct RecommendCardEntrance {
   @Prop item: RecommendItem = new RecommendItem();
   /** 封面目标像素宽：卡片实际占宽，由页面按列宽换算后传入（避免直接解码原图） */
   @Prop coverWidth: number = 640;
+  @Prop layoutWidth: number = 0;
   @Prop waterfall: boolean = false;
   @Prop entranceCenterX: number = 0;
   revealedCardIds?: Set<string>;
@@ -181,7 +182,8 @@ export struct RecommendCardEntrance {
     Stack({ alignContent: Alignment.TopStart }) {
       Stack({ alignContent: Alignment.TopStart }) {
         VideoCardComponent({
-          item: this.item, coverWidth: this.coverWidth, waterfall: this.waterfall, onLongPress: this.onLongPress,
+          item: this.item, coverWidth: this.coverWidth, layoutWidth: this.layoutWidth,
+          waterfall: this.waterfall, onLongPress: this.onLongPress,
           onActivate: (resolveFlight: () => CoverFlight | undefined): void => this.openCard(resolveFlight)
         })
       }.width('100%').height(LayoutPolicy.fixAtIdealSize)

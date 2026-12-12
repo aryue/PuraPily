@@ -1867,6 +1867,7 @@ export struct HomePage {
           RecommendCardEntrance({
             item: item,
             coverWidth: this.cardCoverWidth(),
+            layoutWidth: this.cardWidthVp(),
             waterfall: this.recommendLayout === 'waterfall',
             entranceCenterX: this.cardEntranceCenterX(index),
             entranceRows: this.entranceRows, cellIndex: index, rowColumns: this.columnCount,

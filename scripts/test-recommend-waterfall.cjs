@@ -73,9 +73,10 @@ for (const file of ['entryability/EntryAbility.ets', 'utils/ReferenceAppearance.
 const cardFile = path.join(root, 'components/VideoCardComponent.ts');
 const card = ts.createSourceFile(cardFile, fs.readFileSync(cardFile, 'utf8'), ts.ScriptTarget.Latest, true);
 const component = card.statements.find(n => ts.isClassDeclaration(n) && n.name.text === 'VideoCardComponent');
-const lifecycle = ['aboutToAppear', 'aboutToReuse', 'bindCoverArtwork', 'coverArtwork'].map(name =>
+const lifecycle = ['aboutToAppear', 'aboutToReuse', 'bindCoverArtwork', 'coverArtwork',
+  'materialCoverHeight', 'materialHeight'].map(name =>
   component.members.find(n => ts.isMethodDeclaration(n) && n.name.getText(card) === name).getText(card));
-const ctx = { exports: {}, recommendCoverUrl: cover,
+const ctx = { exports: {}, recommendCoverUrl: cover, recommendCoverRatio: ratio,
   ...load(path.join(root, 'utils/ImageUrl.ts')) };
 vm.runInNewContext(ts.transpileModule(`export class Subject {${lifecycle.join('\n')}}`, {
   compilerOptions: { module: ts.ModuleKind.CommonJS }
@@ -94,6 +95,29 @@ assert.equal(reused.waterfall, true);
 reused.aboutToReuse({ item: landscape, coverWidth: 480 });
 assert.equal(reused.waterfall, false, 'recycling does not leak a previous portrait style');
 assert.match(reused.coverArtwork().url, /@480w$/, 'binding another video applies its current column width');
+// Reuse must derive the glass from the current geometry, before any new size callback.
+// The old full-card measurement could leave a landscape-size plate underneath a portrait cover.
+reused.detailHeight = 88;
+for (const [item, width, detail] of [[portrait, 211, 88], [landscape, 211, 68],
+  [portrait, 178, 68], [landscape, 178, 88], [portrait, 211, 88]]) {
+  reused.aboutToReuse({ item, coverWidth: 640, layoutWidth: width, waterfall: true });
+  reused.detailHeight = detail;
+  assert.equal(reused.materialCoverHeight(), width / ratio(item, true));
+  assert.equal(reused.materialHeight(), width / ratio(item, true) + detail,
+    'both portrait and landscape plates reach the metadata bottom after reuse');
+}
+const beforeRotation = reused.coverArtwork().url;
+reused.layoutWidth = 300;
+assert.equal(reused.materialHeight(), 300 * 16 / 9 + 88,
+  'rotation updates glass geometry immediately without waiting for a whole-card measurement');
+assert.equal(reused.coverArtwork().url, beforeRotation, 'material resize preserves the decoded artwork');
+const cardSource = read('components/VideoCardComponent.ets');
+assert.match(home, /layoutWidth: this\.cardWidthVp\(\)/);
+assert.match(read('components/RecommendCardEntrance.ets'), /layoutWidth: this\.layoutWidth/);
+assert.match(cardSource, /\}\.width\('100%'\)\.height\(0\)\.clip\(false\)\.hitTestBehavior\(HitTestMode.None\)/,
+  'the native material has zero layout height and cannot resize the waterfall item');
+assert.match(cardSource, /padding\(8\)\.alignItems\(HorizontalAlign.Start\)\s*\.onSizeChange/,
+  'measure only the variable title/metadata block, never cache the full card height');
 async function metadata() {
   const { prepareRecommendWaterfall: prepare } = load(path.join(root, 'services/RecommendWaterfall.ts'));
   const input = Array.from({ length: 10 }, (_, i) => Object.assign(new RecommendItem(), { id: String(i + 1), cid: 100 + i }));
