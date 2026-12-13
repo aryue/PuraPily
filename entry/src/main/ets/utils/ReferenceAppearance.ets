@@ -136,9 +136,9 @@ export async function initializeReferenceAppearance(context: common.UIAbilityCon
   AppStorage.setOrCreate('cardCapsuleShow', false);
   AppStorage.setOrCreate('cardPlayCountColorMode', 'default');
   AppStorage.setOrCreate('cardMargin', 0);
-  AppStorage.setOrCreate('cardBorderRadius', 12);
+  AppStorage.setOrCreate('cardBorderRadius', 8);
   AppStorage.setOrCreate('cardListMargin', 6);
-  AppStorage.setOrCreate('cardListBorderRadius', 4);
+  AppStorage.setOrCreate('cardListBorderRadius', 8);
   AppStorage.setOrCreate('showHomeCarouselPortrait', false);
   AppStorage.setOrCreate('showHomeCarouselLandscape', false);
   AppStorage.setOrCreate('showCarouselBgPortrait', false);

@@ -78,7 +78,7 @@ export struct FavoritesPage {
   @StorageLink('cardBgOpacity') cardBgOpacity: number = 30;
   @StorageLink('cardBorderWidth') cardBorderWidth: number = 1.5;
   @StorageLink('cardCustomColor') cardCustomColor: string = '';
-  @StorageLink('cardListBorderRadius') cardListBorderRadius: number = 12;
+  @StorageLink('cardListBorderRadius') cardListBorderRadius: number = 8;
   @StorageLink('cardListMargin') cardListMargin: number = 0;
   @StorageLink('hideStatusBar') hideStatusBar: boolean = false;
   @StorageLink('statusBarHeight') globalStatusBarHeight: number = 0;
