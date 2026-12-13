@@ -8,7 +8,9 @@ import { resizeImageUrl } from '../utils/ImageUrl';
 @Component
 export struct FavoriteFollowPane {
   @Prop @Watch('resetAccount') cookie: string;
-  @Prop managing: boolean = false;
+  @Prop @Watch('invalidateOpen') managing: boolean = false;
+  @Prop removing: boolean = false;
+  @StorageProp('navIndicatorHeight') bottomInset: number = 0;
   @Prop selectedKeys: string[] = [];
   @Prop columns: number = 1;
   @Prop @Watch('load') refreshToken: number = 0;
@@ -55,10 +57,13 @@ export struct FavoriteFollowPane {
     this.shows = [];
     this.collections = [];
     this.filter = 0;
+    this.onKeys([]);
     this.load();
   }
 
   private async load(): Promise<void> {
+    // 批量取消追更会逐项发布 revision，收尾仅刷新一次。
+    if (this.removing) return;
     const generation = ++this.generation;
     this.loading = true;
     this.failed = false;
@@ -100,7 +105,7 @@ export struct FavoriteFollowPane {
     VideoListItem({
       title: show.title, cover: resizeImageUrl(show.horizontal_cover_16_9 || show.new_ep?.cover || show.cover, 640),
       tag: show.season_type_name || '', updateText: show.new_ep?.index_show || '', detailText: show.progress || '',
-      selectable: this.managing, selected: this.selectedKeys.includes(`show:${show.season_id}`),
+      managed: true, selectable: this.managing, selected: this.selectedKeys.includes(`show:${show.season_id}`),
       primaryActionText: this.managing ? '选择作品' : '播放作品',
       onHold: () => { if (!this.managing) this.onSelect(`show:${show.season_id}`); },
       onActivate: () => {
@@ -142,7 +147,7 @@ export struct FavoriteFollowPane {
               ListItem() {
                 VideoListItem({
                   title: item.title, cover: resizeImageUrl(item.cover || '', 640), tag: '合集',
-                  detailText: `${item.media_count} 个视频`, selectable: this.managing,
+                  detailText: `${item.media_count} 个视频`, managed: true, selectable: this.managing,
                   selected: this.selectedKeys.includes(`collection:${item.id}`),
                   primaryActionText: this.managing ? '选择合集' : '播放合集',
                   onHold: () => { if (!this.managing) this.onSelect(`collection:${item.id}`); },
@@ -155,8 +160,9 @@ export struct FavoriteFollowPane {
             }, (item: FavFolderItem) => JSON.stringify(item))
           }
         }.lanes(this.columns, 20).width('100%').height('100%').padding({ left: 12, right: 12 })
+          .contentEndOffset(this.bottomInset + 72)
           .onDidScroll(() => { this.onScrollTopChange(Math.abs(this.scroller.currentOffset()?.yOffset ?? 0) > 300); })
-      }.layoutWeight(1).onRefreshing(() => this.load())
+      }.layoutWeight(1).pullToRefresh(!this.managing).onRefreshing(() => this.load())
     }.width('100%').height('100%').padding({ top: this.inset + 48 })
   }
 }

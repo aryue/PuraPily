@@ -3,8 +3,8 @@ const ts=require('D:/Program Files/Huawei/DevEco Studio/sdk/default/openharmony/
 const base='entry/build/default/cache/default/default@CompileArkTS/esmodule/debug/entry/src/main/ets/';
 const source=fs.readFileSync(base+'services/FavoritesDataService.ts','utf8').replace(/^import .*;\r?\n/gm,'');
 const store=new Map([['biliCookie','SESSDATA=account-a']]),calls=[];
-const request=(kind,mid)=>new Promise(resolve=>calls.push({kind,mid,resolve}));
-const c={exports:{},AppStorage:{get:k=>store.get(k)},getCreatedFavFolders:mid=>request(0,mid),getCollectedFavFolders:()=>request(1),Date};
+const request=(kind,mid,page)=>new Promise(resolve=>calls.push({kind,mid,page,resolve}));
+const c={exports:{},AppStorage:{get:k=>store.get(k)},getCreatedFavFolders:(mid,page)=>request(0,mid,page),getCollectedFavFolders:()=>request(1),Date};
 vm.runInNewContext(ts.transpileModule(source,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2020}}).outputText,c);
 (async()=>{
  const s=new c.exports.FavoritesDataService();s.warm(1);assert.equal(calls.length,1);
@@ -19,5 +19,15 @@ vm.runInNewContext(ts.transpileModule(source,{compilerOptions:{module:ts.ModuleK
  const old=s.loadFolders(1,0,true);store.set('biliCookie','SESSDATA=account-b');assert.equal(s.peekFolders(2,0),undefined);assert.equal(s.peekResources(2,10),undefined);
  const fresh=s.loadFolders(2,0);calls[3].resolve([{id:99,title:'old account',media_count:1}]);assert.equal(await old,null,'late old-account requests cannot populate or change the new account scope');calls[4].resolve([{id:20,title:'new account',media_count:1}]);await fresh;assert.equal(s.peekFolders(2,0)[0].id,20);
  store.set('favoritesDataRevision',1);assert.equal(s.peekFolders(2,0),undefined,'successful favorite mutations invalidate snapshots');
- console.log('PASS compiled favorites cache: prewarm/deduplication, identity, empty results, retained covers, failures, resource snapshots, account races and mutation invalidation.');
+ const many=s.loadFolders(2,0,true);
+ calls[5].resolve(Array.from({length:20},(_,i)=>({id:i+1,title:'folder '+i,media_count:2,is_default:i===0,attr:1})));
+ await new Promise(resolve=>setImmediate(resolve));assert.equal(calls[6].page,2);
+ calls[6].resolve([{id:21,title:'folder 21',media_count:1}]);assert.equal((await many).length,21);
+ assert.equal(s.peekFolders(2,0)[0].is_default,true);
+ const renamed=s.loadFolders(2,0,true);calls[7].resolve([{id:1,title:'renamed',media_count:2,is_default:true,attr:1}]);
+ const after=await renamed;assert.equal(after[0].is_default,true);assert.equal(after[0].attr,1);
+ const stale=s.loadFolders(2,0,true);store.set('favoritesDataRevision',2);
+ calls[8].resolve(Array.from({length:20},(_,i)=>({id:i+1,title:'folder '+i,media_count:2})));
+ assert.equal(await stale,null);assert.equal(calls.length,9,'revision change prevents loading another page');
+ console.log('PASS compiled favorites cache: pagination, default flag, prewarm/deduplication, identity, empty results, retained covers, failures, resource snapshots, account races and mutation invalidation.');
 })().catch(e=>{console.error(e);process.exitCode=1;});

@@ -55,6 +55,9 @@ export struct VideoListItem {
   @Prop updateText: string = '';
   @Prop detailText: string = '';
   @Prop progress: number = -1;
+  // Managed lists trade the trailing menu slot for a check without resizing the cover or reflowing text.
+  @Prop managed: boolean = false;
+  @StorageProp('da') disableAnimation: boolean = false;
   @Prop selectable: boolean = false;
   @Prop selected: boolean = false;
   @Prop loading: boolean = false;
@@ -79,7 +82,7 @@ export struct VideoListItem {
   emptyFooter() {}
 
   private coverWidth(): number {
-    return Math.min(200, Math.max(0, (this.availableWidth > 0 ? this.availableWidth : this.itemWidth) - (this.selectable ? 42 : 0)) * 0.4);
+    return Math.min(200, Math.max(0, (this.availableWidth > 0 ? this.availableWidth : this.itemWidth) - (this.selectable && !this.managed ? 42 : 0)) * 0.4);
   }
 
   private rowHeight(): number {
@@ -117,6 +120,12 @@ export struct VideoListItem {
   }
 
 
+  @Builder
+  moreButton() {
+    VideoCardMoreButton({ title: this.title, videoId: this.videoId, ownerMid: this.ownerMid,
+      actionText: this.primaryActionText, onActivate: this.onActivate, onMore: this.onMore })
+  }
+
   build() {
     Column() {
       if (this.loading) {
@@ -126,12 +135,12 @@ export struct VideoListItem {
           if (this.videoCardEdgeLight) {
             NativeCardGlass({ surfaceWidth: this.availableWidth > 0 ? this.availableWidth : this.materialWidth,
               surfaceHeight: this.availableWidth > 0 ? this.rowHeight() : this.materialHeight, radius: this.radius,
-              opaqueCoverWidth: !this.selectable &&
+              opaqueCoverWidth: !this.managed && !this.selectable &&
                 !(this.coverElementId && this.flyingCard === this.coverElementId) ? this.coverWidth() : 0 })
               .position({ x: 0, y: 0 })
           }
         Row({ space: 10 }) {
-          if (this.selectable) {
+          if (this.selectable && !this.managed) {
             Stack() {
               if (this.selected) {
                 Image($r('app.media.ref_check')).width(16).height(16).fillColor('#FFFFFF')
@@ -179,7 +188,9 @@ export struct VideoListItem {
             if (this.customFooter) {
               Row({ space: 4 }) {
                 Column() { this.footer() }.layoutWeight(1)
-                VideoCardMoreButton({ title: this.title, videoId: this.videoId, ownerMid: this.ownerMid, actionText: this.primaryActionText, onActivate: this.onActivate, onMore: this.onMore })
+                if (!this.managed) {
+                  this.moreButton()
+                }
               }.width('100%')
             } else {
               Row({ space: 4 }) {
@@ -196,12 +207,39 @@ export struct VideoListItem {
                       .fontSize(8).fontColor(this.secondaryColor())
                   }.width(22).height(22)
                 }
-                VideoCardMoreButton({ title: this.title, videoId: this.videoId, ownerMid: this.ownerMid, actionText: this.primaryActionText, onActivate: this.onActivate, onMore: this.onMore })
+                if (!this.managed) {
+                  this.moreButton()
+                }
               }.width('100%').height(24)
             }
           }.layoutWeight(1).height(this.rowHeight()).alignItems(HorizontalAlign.Start)
         }.width('100%').height(this.rowHeight())
-        }.width('100%').height(this.rowHeight())
+          .padding({ right: this.managed ? 36 : 0 })
+          .translate({ x: this.managed && this.selectable ? 32 : 0 })
+          .animation(this.managed ? { duration: this.disableAnimation ? 0 : 220, curve: Curve.FastOutSlowIn,
+            expectedFrameRateRange: { min: 60, max: 120, expected: 120 } } : null)
+          if (this.managed) {
+            Stack() {
+              if (this.selected) {
+                Image($r('app.media.ref_check')).width(15).height(15).fillColor(Color.White)
+              }
+            }.width(21).height(21).borderRadius(11)
+              .position({ x: 6, y: (this.rowHeight() - 21) / 2 })
+              .border({ width: 1, color: this.selected ? '#FB7299' : (this.isDarkMode ? '#C0C6CE' : '#777D85') })
+              .backgroundColor(this.selected ? '#FB7299' : Color.Transparent)
+              .translate({ x: this.selectable ? 0 : -32 }).opacity(this.selectable ? 1 : 0)
+              .animation({ duration: this.disableAnimation ? 0 : 220, curve: Curve.FastOutSlowIn,
+                expectedFrameRateRange: { min: 60, max: 120, expected: 120 } })
+              .hitTestBehavior(HitTestMode.None).accessibilityLevel('no-hide-descendants')
+            if (!this.selectable) {
+              Row() {
+                this.moreButton()
+              }.position({ x: '100%', y: this.rowHeight() - 24 }).markAnchor({ x: 32 })
+                .transition(TransitionEffect.opacity(0).animation({ duration: this.disableAnimation ? 0 : 120,
+                  curve: Curve.EaseOut, expectedFrameRateRange: { min: 60, max: 120, expected: 120 } }))
+            }
+          }
+        }.width('100%').height(this.rowHeight()).clip(this.managed)
           .borderRadius(this.radius)
           .backgroundColor(this.videoCardEdgeLight ? Color.Transparent : ordinaryCardColor(this.isDarkMode))
           .onSizeChange((_old: SizeOptions, size: SizeOptions) => {
@@ -224,6 +262,7 @@ export struct VideoListItem {
         const width = Number(size.width);
         if (width > 0 && Math.abs(width - this.itemWidth) > 0.5) this.itemWidth = width;
       })
+      .accessibilitySelected(this.selectable && this.selected)
       .onClick(() => { if (!this.loading && this.onActivate) this.onActivate(); })
       .gesture(LongPressGesture({ repeat: false }).onAction(() => {
         if (!this.loading && this.onHold) this.onHold();

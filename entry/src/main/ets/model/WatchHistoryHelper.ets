@@ -151,64 +151,14 @@ export class WatchHistoryHelper {
     }
   }
 
-  /**
-   * 删除单条历史记录
-   * @param aid 视频aid（注意：不是本地ID）
-   */
-  async deleteRecord(aid: number): Promise<boolean> {
-    if (!this.cookie) {
-      logError('[WatchHistory] Cookie未设置，无法删除历史记录');
-      return false;
-    }
-
-    try {
-      const success = await this.historyApi.deleteHistoryItem(aid, this.cookie);
-      
-      if (success) {
-        // 从缓存中移除
-        this.cachedHistory = this.cachedHistory.filter(item => item.aid !== aid);
-        logInfo('[WatchHistory] 本地缓存已更新');
-      }
-      
-      return success;
-      
-    } catch (error) {
-      logError('[WatchHistory] 删除历史记录失败:', JSON.stringify(error));
-      return false;
-    }
-  }
-
-  /**
-   * 批量删除历史记录
-   * @param aids 视频aid数组
-   */
-  async deleteRecords(aids: number[]): Promise<boolean> {
-    if (!this.cookie) {
-      logError('[WatchHistory] Cookie未设置，无法删除历史记录');
-      return false;
-    }
-
-    try {
-      let allSuccess = true;
-      for (const aid of aids) {
-        const success = await this.historyApi.deleteHistoryItem(aid, this.cookie);
-        if (!success) {
-          allSuccess = false;
-        }
-      }
-      
-      if (allSuccess) {
-        // 从缓存中移除
-        this.cachedHistory = this.cachedHistory.filter(item => !aids.includes(item.aid));
-        logInfo('[WatchHistory] 批量删除成功，本地缓存已更新');
-      }
-      
-      return allSuccess;
-      
-    } catch (error) {
-      logError('[WatchHistory] 批量删除失败:', JSON.stringify(error));
-      return false;
-    }
+  /** Only remove a confirmed business_kid from the session that started this operation. */
+  async deleteRecord(key: string, cookie: string): Promise<boolean> {
+    if (!cookie || cookie !== this.cookie || !key) return false;
+    const success = await this.historyApi.deleteHistoryItem(key, cookie);
+    if (!success || cookie !== this.cookie) return false;
+    this.fetchRevision++;
+    this.cachedHistory = this.cachedHistory.filter(item => item.historyKey !== key);
+    return true;
   }
 
   /**

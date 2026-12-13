@@ -182,6 +182,7 @@ export struct DynamicsPage {
   // ⚠️ @Watch 必须叠加在状态变量上（不能装饰方法）：showPreview 变化时回调 onShowPreviewChange 同步下沉状态
   @State @Watch('onShowPreviewChange') showPreview: boolean = false;
   @State previewImageUrls: string[] = [];
+  @State previewThumbnails: string[] = [];
   @State previewIndex: number = 0;
   /** 一镜到底起点矩形（点击的缩略图相对窗口的 vp 坐标/尺寸；点击时由 getRectangleById 填充） */
   @State previewOriginX: number = 0;
@@ -948,9 +949,10 @@ export struct DynamicsPage {
    * ⭐ 打开图片预览（由 cards 组件回调过来：组件算 URL/缩略图 id/起点矩形，页面负责开浮层）
    * 浮层放在页面根节点才能铺满整屏（放进滚动容器会被裁剪与限制层级）。
    */
-  private openCardPreview(urls: string[], thumbIds: string[], index: number,
+  private openCardPreview(urls: string[], thumbnails: string[], thumbIds: string[], index: number,
     ox: number, oy: number, ow: number, oh: number): void {
     this.previewImageUrls = urls;
+    this.previewThumbnails = thumbnails;
     this.previewThumbIds = thumbIds;
     this.previewIndex = index;
     this.previewOriginX = ox;
@@ -1384,9 +1386,9 @@ export struct DynamicsPage {
             onTapSelf: () => { this.openDynDetail(item); },
             // ⭐ 图片预览浮层必须挂在页面根节点（卡片组件里放会被滚动容器限制尺寸），
             //    所以卡片只算出 URL/矩形，实际开预览由页面做
-            onPreview: (urls: string[], thumbIds: string[], index: number,
+            onPreview: (urls: string[], thumbnails: string[], thumbIds: string[], index: number,
             ox: number, oy: number, ow: number, oh: number) => {
-              this.openCardPreview(urls, thumbIds, index, ox, oy, ow, oh);
+              this.openCardPreview(urls, thumbnails, thumbIds, index, ox, oy, ow, oh);
             }
           })
 
@@ -1835,6 +1837,7 @@ export struct DynamicsPage {
       FullImagePreview({
         isShow: $showPreview,
         previewUrls: this.previewImageUrls,
+        thumbnailUrls: this.previewThumbnails,
         // ⭐ 每张预览图对应的缩略图 id：滑动切图后关闭时飞回当前图位置
         thumbIds: this.previewThumbIds,
         initialIndex: this.previewIndex,

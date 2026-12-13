@@ -1,13 +1,16 @@
+import { PageHeader } from '../components/PageHeader';
+import { SelectionDock, SwipeDelete } from '../components/SelectionDock';
+import { HomeRefreshIndicator } from '../components/HomeRefreshIndicator';
+import { removeWatchEntries } from '../services/WatchListRemoval';
 import { HeaderGlassControl } from '../components/HeaderGlassControl';
 import { GlassMaterial } from '../utils/GlassMaterial';
 import { HeaderBackButton } from '../components/HeaderBackButton';
-import { gradientTitleBarStyle } from '../utils/HeaderStyle';
 import { PageWallpaper } from '../components/PageWallpaper';
 import { VideoListItem } from '../components/VideoListItem';
 import { VideoCardFeedback } from '../services/VideoCardFeedback';
 import { resizeImageUrl } from '../utils/ImageUrl';
 // WatchHistoryPage.ets - 观看历史页面
-import { mediaquery, window, LengthMetrics, curves } from '@kit.ArkUI';
+import { mediaquery, window, curves } from '@kit.ArkUI';
 import { logInfo, logWarn, logError } from '../utils/Logger';
 import { common } from '@kit.AbilityKit';
 import { preferences } from '@kit.ArkData';
@@ -16,11 +19,8 @@ import { FirstScreenDataSource } from '../model/FirstScreenDataSource';
 import { WatchHistoryHelper } from '../model/WatchHistoryHelper';
 import { getVideoInfo, getPgcEpIdByBvid, prefetchVideoPlayback } from '../api/BilibiliApi';
 import { VibrateUtils } from '../utils/VibrateUtils';
-import { HdsNavigation, TitleSize, DividerShowType, HdsNavigationTitleMode, ScrollEffectType, HdsTabs } from '@kit.UIDesignKit';
-import { hdsMaterial } from '@hms.hds.hdsMaterial';
-import { deviceInfo } from '@kit.BasicServicesKit';
+import { HdsTabs } from '@kit.UIDesignKit';
 import { motion } from '@kit.MultimodalAwarenessKit';
-import { ImmersiveLightWrapper } from '../components/ImmersiveLightWrapper';
 import { HdsMiniBarButton } from '../components/infra/HdsMiniBarButton';
 import { StatusBarUtils } from '../utils/StatusBarUtils';
 import { AppNavigation, NavPageHost } from '../services/AppNavigation';
@@ -46,12 +46,14 @@ export struct WatchHistoryPage {
 
   private onCardFeedbackChange(): void {
     this.historyList = this.historyList.filter(item => !VideoCardFeedback.isDismissed(item.bvid, String(item.ownerMid)));
+    this.filterHistory();
     this.isEmpty = this.historyList.length === 0;
   }
   @State isLoading: boolean = true;
   @State isEmpty: boolean = false;
   @State isEditMode: boolean = false;  // 编辑模式
-  @State selectedIds: Set<number> = new Set<number>();  // 选中的视频id
+  @State private selectedIds: Set<string> = new Set<string>();
+  @State private busy: boolean = false;
   @StorageLink('isDarkMode') isDarkMode: boolean = false;
   @StorageLink('wallpaper') wallpaper: string = 'default';
   @StorageLink('customWallpaper') customWallpaper: string = '';
@@ -101,11 +103,15 @@ export struct WatchHistoryPage {
   @State @Watch('onFilteredItemsChanged') filteredItems: WatchHistoryItem[] = [];
   private historyDataSource: FirstScreenDataSource<WatchHistoryItem> = new FirstScreenDataSource<WatchHistoryItem>();
   private onFilteredItemsChanged(): void {
-    this.historyDataSource.replaceForViewport(this.filteredItems, 2, this.getUIContext());
+    const visible = this.filteredItems.filter(item => !VideoCardFeedback.isDismissed(item.bvid, String(item.ownerMid)));
+    this.historyDataSource.replaceForViewport(visible, 2, this.getUIContext());
+    if (this.isEditMode) {
+      const valid = this.selectableKeys();
+      this.selectedIds = new Set<string>(Array.from(this.selectedIds).filter(key => valid.has(key)));
+      if (!valid.size) this.finishEdit();
+    }
   }
   @State showClearButton: boolean = false; // 是否显示清除按钮
-  @State searchBarOpacity: number = 0;  // 搜索栏透明度（动画）
-  @State searchBarTranslateY: number = -20;  // 搜索栏垂直位移（动画）
   @State searchBarW: number = 200;  // 搜索栏宽度（对齐 SearchPage：屏宽 60% - 左右 margin，barWidth 需要具体数值）
   // 内容就绪标志（代替逐项 cardVisibleSet 动画）
   // 搜索输入框控制器，用于设置光标位置
@@ -113,19 +119,10 @@ export struct WatchHistoryPage {
   // 搜索输入框的组件id，用于 focusControl 自动聚焦
   private readonly SEARCH_INPUT_ID: string = 'watchHistorySearchInput';
 
-  // 系统级沉浸光感配置
-  @State customMaterialLevel: hdsMaterial.MaterialLevel = hdsMaterial.MaterialLevel.ADAPTIVE;
-  @State customMaterialType: hdsMaterial.MaterialType = hdsMaterial.MaterialType.IMMERSIVE;
-  @State supportImmersive: boolean = false; // 设备是否支持沉浸光感
-
   // 下拉刷新相关状态
   @State isRefreshing: boolean = false;
-  @State refreshBuilderText: string = '下拉刷新';
-  @State showSearchIcon: boolean = false;
-  private longPullTimer: number = -1;
-  private longPullTriggered: boolean = false;
-
-  private waterFlowScroller: Scroller = new Scroller();
+  @State private refreshReady: boolean = false;
+  private historyScroller: ListScroller = new ListScroller();
 
   // 媒体查询监听器
   private landscapeListener: mediaquery.MediaQueryListener | null = null;
@@ -141,7 +138,7 @@ export struct WatchHistoryPage {
 
   aboutToAppear() {
     if (this.navHost) {
-      this.navHost.attach((): void => this.onPageShow(), (): void => this.onPageHide(), null);
+      this.navHost.attach((): void => this.onPageShow(), (): void => this.onPageHide(), (): boolean => this.consumeBack());
     }
     this.historyPageActive = true;
     this.getUIContext().postFrameCallback(new HistoryFirstFrameCallback(() => {
@@ -151,19 +148,15 @@ export struct WatchHistoryPage {
     }));
     this.initBottomSafeHeight();
     this.initSmartGrip();
-    // 检测设备是否支持系统级沉浸光感
-    this.checkImmersiveSupport();
     // 横竖屏媒体查询
     try {
       const mq = this.getUIContext().getMediaQuery();
       this.landscapeListener = mq.matchMediaSync('(orientation: landscape)');
       this.isLandscape = this.landscapeListener.matches;
-      this.columnCount = this.isLandscape ? 2 : 1;
       this.maxFloatBtnBottom = this.isLandscape ? 392 : 592;
       this.updateSearchBarWidth();
       this.landscapeListener.on('change', (result: mediaquery.MediaQueryResult) => {
         this.isLandscape = result.matches;
-        this.columnCount = this.isLandscape ? 2 : 1;
         this.maxFloatBtnBottom = this.isLandscape ? 392 : 592;
         this.updateSearchBarWidth();
       });
@@ -180,31 +173,6 @@ export struct WatchHistoryPage {
       this.searchBarW = Math.max(120, Math.min(Math.round(screenW * 0.6) - 16, screenW - 100));
     } catch (e) {
       this.searchBarW = 200;
-    }
-  }
-
-  // 检测设备是否支持系统级沉浸光感
-  private checkImmersiveSupport() {
-    try {
-      const apiVersion = deviceInfo.sdkApiVersion ?? 0;
-      this.supportImmersive = apiVersion >= 23;
-
-      if (this.supportImmersive) {
-        // 查询设备支持的材质类型
-        const types: Array<hdsMaterial.MaterialType> = hdsMaterial.getSystemMaterialTypes();
-        if (types && types.includes(hdsMaterial.MaterialType.IMMERSIVE)) {
-          this.customMaterialType = hdsMaterial.MaterialType.IMMERSIVE;
-        } else {
-          // 降级到 ADAPTIVE
-          this.customMaterialType = hdsMaterial.MaterialType.ADAPTIVE;
-        }
-        logInfo(`[WatchHistory] 支持沉浸光感: ${this.customMaterialType}`);
-      } else {
-        logInfo(`[WatchHistory] API版本 ${apiVersion} 不支持沉浸光感`);
-      }
-    } catch (e) {
-      this.supportImmersive = false;
-      logError(`[WatchHistory] 检测沉浸光感支持失败: ${e}`);
     }
   }
 
@@ -250,6 +218,7 @@ export struct WatchHistoryPage {
     if (this.navHost) this.navHost.detach();
     this.historyPageActive = false;
     this.historyRequestVersion++;
+    this.cancelSearchDebounce();
     if (this.landscapeListener) {
       this.landscapeListener.off('change');
       this.landscapeListener = null;
@@ -262,6 +231,9 @@ export struct WatchHistoryPage {
     if (cookie !== this.loadedHistoryCookie) {
       this.historyList = []; this.filteredItems = []; this.isEmpty = false;
       this.loadedHistoryCookie = cookie;
+      this.busy = false;
+      this.isEditMode = false;
+      this.selectedIds = new Set<string>();
     }
     this.helper.setCookie(cookie);
     if (!cookie) {
@@ -329,88 +301,86 @@ export struct WatchHistoryPage {
     }
   }
 
-  async deleteItem(item: WatchHistoryItem, index: number) {
-    this.triggerHaptic();
-    // 使用aid而不是本地id
-    const success = await this.helper.deleteRecord(item.aid);
-    if (success) {
-      this.historyList.splice(index, 1);
-      this.filterHistory(); // 更新过滤列表
-      if (this.historyList.length === 0) {
-        this.isEmpty = true;
+  private consumeBack(): boolean {
+    if (this.busy) return false;
+    if (this.isEditMode) {
+      this.finishEdit();
+      return true;
+    }
+    if (this.showSearchBar) {
+      this.toggleHeaderSearch();
+      return true;
+    }
+    return false;
+  }
+
+  private finishEdit(): void {
+    this.isEditMode = false;
+    this.selectedIds = new Set<string>();
+  }
+
+  private enterEdit(): void {
+    if (this.busy || this.isEditMode) return;
+    try { this.historyScroller.closeAllSwipeActions(); } catch (_) {}
+    if (this.showSearchBar) {
+      this.searchInputController.stopEditing();
+      this.getUIContext().getFocusController().clearFocus();
+      if (this.searchDebounceTimer !== -1) {
+        this.cancelSearchDebounce();
+        this.filterHistory();
       }
-      this.getUIContext().getPromptAction().showToast({ message: '已删除' });
     }
+    if (!this.selectableKeys().size) return;
+    this.isEditMode = true;
   }
 
-  async clearAll() {
+  private selectableKeys(): Set<string> {
+    return new Set<string>(this.historyDataSource.getRawItems().map(item => item.historyKey).filter(key => !!key));
+  }
+
+  private toggleSelect(item: WatchHistoryItem): void {
+    if (!item.historyKey || this.busy) return;
+    this.enterEdit();
+    if (!this.isEditMode || !this.historyDataSource.getRawItems().some(row => row.historyKey === item.historyKey)) return;
     this.triggerHaptic();
-    const success = await this.helper.clearAll();
-    if (success) {
-      this.historyList = [];
-      this.filteredItems = []; // 清空过滤列表
-      this.isEmpty = true;
-      this.getUIContext().getPromptAction().showToast({ message: '已清空观看历史' });
-    }
+    const next = new Set<string>(this.selectedIds);
+    if (next.has(item.historyKey)) next.delete(item.historyKey);
+    else next.add(item.historyKey);
+    this.selectedIds = next;
   }
 
-  // 进入/退出编辑模式
-  toggleEditMode() {
-    this.isEditMode = !this.isEditMode;
-    if (!this.isEditMode) {
-      this.selectedIds.clear();
-    }
+  private allSelected(): boolean {
+    return this.selectedIds.size > 0 && this.selectedIds.size === this.selectableKeys().size;
   }
 
-  // 切换选中状态
-  toggleSelect(id: number) {
-    if (this.selectedIds.has(id)) {
-      this.selectedIds.delete(id);
-    } else {
-      this.selectedIds.add(id);
-    }
-    // 通过创建新 Set 引用来触发状态刷新（比全量重设快，因为 WaterFlow 只有少量 FlowItem 需要重布）
-    this.selectedIds = new Set(this.selectedIds);
+  private selectAll(): void {
+    if (!this.isEditMode || this.busy) return;
+    this.selectedIds = this.allSelected() ? new Set<string>() : this.selectableKeys();
   }
 
-  // 全选/取消全选
-  toggleSelectAll() {
-    if (this.selectedIds.size === this.historyList.length) {
-      this.selectedIds.clear();
-    } else {
-      this.selectedIds = new Set(this.historyList.map(item => item.id));
-    }
-  }
-
-  // 删除选中的视频
-  async deleteSelected() {
-    if (this.selectedIds.size === 0) {
-      this.getUIContext().getPromptAction().showToast({ message: '请先选择视频' });
+  private async confirmDelete(rows: WatchHistoryItem[]): Promise<void> {
+    if (!rows.length || this.busy) return;
+    if (this.isLoading) {
+      this.getUIContext().getPromptAction().showToast({ message: '正在刷新，请稍后再试' });
       return;
     }
-    this.triggerHaptic();
-
-    // 收集选中视频的aid
-    const aidsToDelete: number[] = [];
-    this.selectedIds.forEach(id => {
-      const item = this.historyList.find(h => h.id === id);
-      if (item && item.aid) {
-        aidsToDelete.push(item.aid);
-      }
-    });
-
-    // 批量删除
-    const success = await this.helper.deleteRecords(aidsToDelete);
-    if (success) {
-      const deleteCount = aidsToDelete.length;
-      this.historyList = this.historyList.filter(item => !this.selectedIds.has(item.id));
-      this.filterHistory(); // 更新过滤列表
-      this.selectedIds.clear();
-      this.isEditMode = false;
-      if (this.historyList.length === 0) {
-        this.isEmpty = true;
-      }
-      this.getUIContext().getPromptAction().showToast({ message: `已删除 ${deleteCount} 条记录` });
+    const request = this.historyRequestVersion;
+    const cookie = this.loadedHistoryCookie;
+    const current = (): boolean => this.historyPageActive && request === this.historyRequestVersion &&
+      !!cookie && cookie === AppStorage.get<string>('biliCookie');
+    this.busy = true;
+    try { this.historyScroller.closeAllSwipeActions(); } catch (_) {}
+    try {
+      const removed = await removeWatchEntries(this.getUIContext(), rows, true, current,
+        (key: string) => this.helper.deleteRecord(key, cookie));
+      if (!current() || !removed.size) return;
+      this.selectedIds = new Set<string>(Array.from(this.selectedIds).filter(key => !removed.has(key)));
+      this.historyList = this.historyList.filter(item => !removed.has(item.historyKey));
+      this.isEmpty = this.historyList.length === 0;
+      this.filterHistory();
+      if (this.isEditMode && !this.selectedIds.size) this.finishEdit();
+    } finally {
+      if (request === this.historyRequestVersion) this.busy = false;
     }
   }
 
@@ -477,16 +447,19 @@ export struct WatchHistoryPage {
 
   goBack(): void {
     this.triggerHaptic();
-    AppNavigation.back();
+    if (!this.consumeBack()) AppNavigation.back();
   }
 
-  // 搜索文本变化处理（带防抖，避免每次按键都触发 WaterFlow 重排）
+  private cancelSearchDebounce(): void {
+    if (this.searchDebounceTimer !== -1) clearTimeout(this.searchDebounceTimer);
+    this.searchDebounceTimer = -1;
+  }
+
+  // 搜索文本变化处理（带防抖，避免每次按键都触发列表重排）
   onSearchTextChange(value: string) {
     this.searchText = value;
     this.showClearButton = value.length > 0;
-    if (this.searchDebounceTimer !== -1) {
-      clearTimeout(this.searchDebounceTimer);
-    }
+    this.cancelSearchDebounce();
     this.searchDebounceTimer = setTimeout(() => {
       this.searchDebounceTimer = -1;
       this.filterHistory();
@@ -495,6 +468,7 @@ export struct WatchHistoryPage {
 
   // 清空搜索文本
   clearSearchText() {
+    this.cancelSearchDebounce();
     this.searchText = '';
     this.showClearButton = false;
     this.filteredItems = [...this.historyList];
@@ -536,35 +510,17 @@ export struct WatchHistoryPage {
     return this.globalStatusBarHeight;
   }
 
-  // Keep the compact content layout; the native blur ends at the title.
   private getHistoryContentTop(): number {
-    return this.getSearchBarTopOffset() + (this.isEditMode ? 94 : (this.showSearchBar ? 120 : 56));
+    return this.getSearchBarTopOffset() + (this.showSearchBar ? 112 : 56);
   }
 
-  // 获取顶部区域的总高度（包括状态栏、间距、按钮栏）
-  private getTopAreaTotalHeight(): number {
-    return this.getSearchBarTopOffset() + 8 + 56 + 16;
-  }
-
-  // 下拉刷新方法
-  private onRefresh() {
-    this.loadHistory().finally(() => {
+  private onRefresh(): void {
+    this.refreshReady = false;
+    if (this.busy || this.isEditMode) {
       this.isRefreshing = false;
-    });
-  }
-
-  // 显示搜索栏（带动画），结束后自动弹出输入法
-  private showSearchBarWithAnimation() {
-    if (this.showSearchBar) return;
-    this.showSearchBar = true;
-    animateTo({ expectedFrameRateRange: { min: 60, max: 120, expected: 120 }, duration: this.da ? 0 : 250, curve: Curve.FastOutSlowIn }, () => {
-      this.searchBarOpacity = 1;
-      this.searchBarTranslateY = 0;
-    });
-    // 动画结束后自动聚焦输入框（弹出输入法）
-    setTimeout(() => {
-      focusControl.requestFocus(this.SEARCH_INPUT_ID);
-    }, 280);
+      return;
+    }
+    this.loadHistory().finally(() => { this.isRefreshing = false; });
   }
 
   // ────────── Builder：搜索输入栏（HdsTabs 承载沉浸光感，对齐 SearchPage）──────────
@@ -578,7 +534,7 @@ export struct WatchHistoryPage {
 
       TextInput({ placeholder: '搜索历史记录', text: this.searchText, controller: this.searchInputController })
         .id(this.SEARCH_INPUT_ID)
-        .focusable(true)
+        .defaultFocus(true)
         .layoutWeight(1)
         .backgroundColor(Color.Transparent)
         .placeholderColor(this.isDarkMode ? '#FFFFFF' : '#000000')
@@ -609,110 +565,78 @@ export struct WatchHistoryPage {
     .backgroundColor(Color.Transparent)
   }
 
-  // 自定义刷新组件
   @Builder
   customRefreshComponent() {
-    Stack() {
-      Column() {
-        if (this.showSearchIcon) {
-          Image($r('app.media.ic_public_search_filled'))
-            .width(32)
-            .height(32)
-            .fillColor(this.customThemeColor)
-        } else {
-          LoadingProgress()
-            .width(32)
-            .height(32)
-            .color(this.customThemeColor)
-        }
-        Text(this.refreshBuilderText)
-          .fontSize(12)
-          .fontColor(this.isDarkMode ? '#FFFFFF' : '#000000')
-          .margin({ top: 4 })
-      }
-      .alignItems(HorizontalAlign.Center)
-    }
-    .width('100%')
-    .height(80)
+    HomeRefreshIndicator({ topInset: this.getHistoryContentTop(), refreshing: this.isRefreshing,
+      ready: this.refreshReady, color: this.customThemeColor })
   }
 
-  // 骨架屏卡片 - 加载时显示
-
-
-  // 历史记录卡片 - 使用普通卡片样式（系统级沉浸光感由 HdsNavigation 提供）
   @Builder
-  HistoryItemBuilder(item: WatchHistoryItem, index: number) {
+  swipeDelete(item: WatchHistoryItem) {
+    SwipeDelete({ onConfirm: () => { if (!this.isEditMode) this.confirmDelete([item]); } })
+  }
+
+  @Builder
+  HistoryItemBuilder(item: WatchHistoryItem) {
     VideoListItem({
       title: item.title, cover: resizeImageUrl(item.coverUrl, 640), duration: item.totalDuration,
       videoId: item.isPgc ? '' : item.bvid, ownerMid: String(item.ownerMid),
       owner: item.ownerName, dateText: item.watchedAtText,
       progress: item.totalDuration > 0 ? item.playProgress / item.totalDuration * 100 : -1,
-      selectable: this.isEditMode, selected: this.selectedIds.has(item.id),
+      managed: true, selectable: this.isEditMode, selected: this.selectedIds.has(item.historyKey),
       primaryActionText: this.isEditMode ? '选择记录' : '播放视频',
       onActivate: () => {
-        this.triggerHaptic();
-        if (this.isEditMode) this.toggleSelect(item.id);
+        if (this.busy) return;
+        if (this.isEditMode) this.toggleSelect(item);
         else this.playVideo(item);
       },
-      onHold: () => {
-        if (!this.isEditMode) { this.isEditMode = true; this.toggleSelect(item.id); }
-      }
+      onHold: () => { if (!this.isEditMode) this.toggleSelect(item); }
     })
   }
 
   private toggleHeaderSearch(): void {
-    if (!this.isEditMode) {
-      this.triggerHaptic();
-      if (!this.showSearchBar) {
-        // 显示搜索栏：先设置显示，再执行入场动画
-        this.showSearchBar = true;
-        animateTo({ expectedFrameRateRange: { min: 60, max: 120, expected: 120 }, duration: this.da ? 0 : 250, curve: Curve.FastOutSlowIn }, () => {
-          this.searchBarOpacity = 1;
-          this.searchBarTranslateY = 0;
-        });
-        // 动画结束后自动聚焦输入框（弹出输入法）
-        setTimeout(() => {
-          focusControl.requestFocus(this.SEARCH_INPUT_ID);
-        }, 280);
-      } else {
-        // 隐藏搜索栏：先执行退场动画，再设置隐藏
-        animateTo({ expectedFrameRateRange: { min: 60, max: 120, expected: 120 }, duration: this.da ? 0 : 200, curve: Curve.FastOutSlowIn }, () => {
-          this.searchBarOpacity = 0;
-          this.searchBarTranslateY = -20;
-        });
-        setTimeout(() => {
-          this.showSearchBar = false;
-          this.clearSearchText();
-        }, 200);
-      }
+    if (this.isEditMode || this.busy) return;
+    this.triggerHaptic();
+    if (this.showSearchBar) {
+      this.searchInputController.stopEditing();
+      this.clearSearchText();
     }
-
+    this.showSearchBar = !this.showSearchBar;
   }
 
   @Builder
   HeaderBackControl() {
-    Row() {
-      HeaderBackButton({ onBack: () => this.goBack() })
-      Blank()
-      Column() {
-        HeaderGlassControl({ label: '搜索', controlId: 'history-header-search', actionEnabled: !this.isEditMode,
-          onActivate: () => this.toggleHeaderSearch() }) {
-          Image($r('app.media.ic_public_search_filled')).width(22).height(22)
-            .fillColor(this.isDarkMode ? '#F2F4F8' : '#18191C').hitTestBehavior(HitTestMode.None)
+    PageHeader({ withTabs: false }) {
+      Row({ space: 10 }) {
+        HeaderBackButton({ onBack: () => this.goBack() })
+        Text(this.isEditMode ? '已选择 ' + this.selectedIds.size + ' 项' : '观看历史')
+          .fontSize(18).fontWeight(FontWeight.Medium).layoutWeight(1)
+          .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+          .fontColor(this.isDarkMode ? '#F2F4F8' : '#18191C')
+        if (!this.isEditMode && !this.isEmpty) {
+          HeaderGlassControl({ label: this.showSearchBar ? '收起搜索' : '搜索', controlId: 'history-header-search',
+            actionEnabled: !this.busy, onActivate: () => this.toggleHeaderSearch() }) {
+            Image($r('app.media.ref_search')).width(20).height(20)
+              .fillColor(this.isDarkMode ? '#F2F4F8' : '#18191C').hitTestBehavior(HitTestMode.None)
+          }
         }
-      }.width(40).height(40)
-    }.width('100%').height('100%').padding({ left: 16, right: 16 })
-      .hitTestBehavior(HitTestMode.Transparent)
+        if (this.isEditMode || this.filteredItems.length > 0) {
+          HeaderGlassControl({ label: this.isEditMode ? '完成' : '管理', controlWidth: 60, controlId: 'history-manage',
+            actionEnabled: !this.busy, onActivate: () => { if (this.isEditMode) this.finishEdit(); else this.enterEdit(); } }) {
+            Text(this.isEditMode ? '完成' : '管理').fontSize(14).maxFontScale(1.35)
+              .fontColor(this.isEditMode ? (this.isDarkMode ? '#FF94B3' : '#C03664') : (this.isDarkMode ? '#F2F4F8' : '#18191C'))
+              .hitTestBehavior(HitTestMode.None)
+          }
+        }
+      }.width('100%').height(56 + this.globalStatusBarHeight)
+        .padding({ left: 12, right: 12, top: this.globalStatusBarHeight })
+    }
   }
 
   build() {
-    Stack() {
+    Stack({ alignContent: Alignment.Bottom }) {
       PageWallpaper()
-    Stack() {
-      // PageWallpaper owns image and neutral backgrounds.
-      // ── 使用 HdsNavigation 包裹内容 ──
-      HdsNavigation() {
-        Column() {
+      Column() {
           // ── 列表内容 ──
           if (this.isLoading && this.historyList.length === 0) {
             Column({ space: 10 }) {
@@ -739,145 +663,45 @@ export struct WatchHistoryPage {
             .layoutWeight(1)
             .justifyContent(FlexAlign.Center)
           } else {
-            // 下拉刷新组件
             Refresh({ refreshing: $$this.isRefreshing, builder: this.customRefreshComponent() }) {
-              WaterFlow({ scroller: this.waterFlowScroller }) {
-                LazyForEach(this.historyDataSource, (item: WatchHistoryItem, index: number) => {
-                  FlowItem() {
-                    this.HistoryItemBuilder(item, index)
+              List({ scroller: this.historyScroller }) {
+                if (!this.filteredItems.length && this.searchText.trim()) {
+                  ListItem() {
+                    Text('没有匹配的观看记录').fontSize(14).textAlign(TextAlign.Center).width('100%').padding(24)
+                      .fontColor(this.isDarkMode ? '#BBC0C5' : '#696F77')
                   }
-                  .width('100%')
-                  .margin({ top: index < this.columnCount ? this.getHistoryContentTop() : 0 })
-                  .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.95 })
-                }, (item: WatchHistoryItem, source: number) => `${item.id}_${item.bvid}_${source}`)
-              }
-              .columnsTemplate(this.columnCount === 3 ? '1fr 1fr 1fr' : (this.columnCount === 2 ? '1fr 1fr' : '1fr'))
-              .columnsGap(20)
-              .rowsGap(0)
-              .width('100%')
-              .layoutWeight(1)
-              .scrollBar(BarState.Off)
-              .cachedCount(0)
-              .edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true }) // 触底反弹效果
-              .padding({
-                left: 12,
-                right: 12,
-                bottom: 0
-              })
-              .backgroundColor('transparent')
-              .onScrollIndex((firstIndex: number) => {
-                // 滚动时检测是否超出阈值 → 显示/隐藏回到顶部按钮
-                const scrollOffset: number = this.waterFlowScroller.currentOffset().yOffset;
-                this.showBackToTop = Math.abs(scrollOffset) > 300;
-              })
-            }
-            .onStateChange((refreshStatus: RefreshStatus) => {
-              if (refreshStatus === RefreshStatus.OverDrag) {
-                // 过度拖拽时启动定时器
-                if (this.longPullTimer !== -1) clearTimeout(this.longPullTimer);
-                this.longPullTimer = setTimeout(() => {
-                  this.showSearchIcon = true;
-                  this.refreshBuilderText = '释放打开搜索';
-                  this.longPullTriggered = true;
-                  // 触发震动反馈
-                  try {
-                    VibrateUtils.vibrateTime(25);
-                  } catch (err) { }
-                }, 800);
-              } else if (refreshStatus === RefreshStatus.Drag) {
-                // 正常拖拽时重置状态
-                if (this.longPullTimer !== -1) clearTimeout(this.longPullTimer);
-                if (this.longPullTriggered) {
-                  try {
-                    VibrateUtils.vibrateTime(15);
-                  } catch (err) { }
                 }
-                this.showSearchIcon = false;
-                this.refreshBuilderText = '下拉刷新';
-                this.longPullTriggered = false;
-              } else if (refreshStatus === RefreshStatus.Refresh) {
-                if (this.longPullTimer !== -1) clearTimeout(this.longPullTimer);
-              } else {
-                if (this.longPullTimer !== -1) clearTimeout(this.longPullTimer);
-                this.showSearchIcon = false;
-                this.refreshBuilderText = '下拉刷新';
-                this.longPullTriggered = false;
+                LazyForEach(this.historyDataSource, (item: WatchHistoryItem) => {
+                  ListItem() {
+                    this.HistoryItemBuilder(item)
+                  }.swipeAction({ end: this.isEditMode || this.busy || !item.historyKey ? undefined : () => {
+                    this.swipeDelete(item);
+                  } })
+                }, (item: WatchHistoryItem) => (item.historyKey || 'local_' + item.id) + ':' + item.cid + ':' +
+                  item.watchedAt + ':' + item.playProgress)
               }
-            })
-            .onRefreshing(() => {
-              if (this.longPullTriggered) {
-                // 长按触发：弹出搜索框
-                this.isRefreshing = false;
-                this.showSearchIcon = false;
-                this.refreshBuilderText = '下拉刷新';
-                this.longPullTriggered = false;
-                setTimeout(() => {
-                  this.showSearchBarWithAnimation();
-                }, 100);
-                return;
-              }
-              // 正常刷新
-              this.onRefresh();
-            })
-            .width('100%')
-            .layoutWeight(1)
-            .backgroundColor('transparent')
+              .id('history-list').width('100%').height('100%').lanes(this.columnCount, 20)
+              .contentStartOffset(this.getHistoryContentTop()).contentEndOffset(this.navIndicatorHeight + 72)
+              .scrollBar(BarState.Off).edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true })
+              .padding({ left: 12, right: 12 })
+              .onScrollIndex(() => { this.showBackToTop = this.historyScroller.currentOffset().yOffset > 300; })
+            }
+            .pullToRefresh(!this.isEditMode && !this.busy)
+            .onStateChange((state: RefreshStatus) => { this.refreshReady = state === RefreshStatus.OverDrag; })
+            .onRefreshing(() => this.onRefresh())
+            .width('100%').layoutWeight(1)
           }
-        }
-        .width('100%')
-        .height('100%')
-        .justifyContent(FlexAlign.Start)
+      }.width('100%').height('100%')
+      Column() {
+        this.HeaderBackControl()
+      }.width('100%').position({ x: 0, y: 0 })
+      if (this.isEditMode) {
+        SelectionDock({ allSelected: this.allSelected(), selectedCount: this.selectedIds.size, busy: this.busy,
+          onSelectAll: () => this.selectAll(),
+          onConfirm: () => this.confirmDelete(this.historyDataSource.getRawItems().filter(item => this.selectedIds.has(item.historyKey))) })
       }
-      // ── HdsNavigation 配置：系统级沉浸光感 ──
-      .titleBar({
-        avoidLayoutSafeArea: true,
-        padding: { start: LengthMetrics.vp(64), end: LengthMetrics.vp(64) },
-        style: gradientTitleBarStyle(this.isDarkMode),
-        content: {
-          stackBuilder: () => { this.HeaderBackControl(); },
-          divider: { showType: DividerShowType.OFF },
-          title: {
-            mainTitle: '观看历史',
-            mainTitleSize: TitleSize.TITLE_S
-          },
-
-        }
-      })
-      .titleMode(HdsNavigationTitleMode.MINI)
-      .hideBackButton(true)
-      .mode(NavigationMode.Stack) // ★★★ 强制单栏模式，避免横屏分栏 ★★★
-      .backgroundColor(Color.Transparent)
-      .width('100%')
-      .height('100%')
-      .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
-
-      // ── 编辑模式操作栏 ──
-      if (this.isEditMode && !this.isEmpty) {
-        Row() {
-          Text('取消')
-            .fontSize(16)
-            .fontColor(this.isDarkMode ? '#FFFFFF' : '#000000')
-            .onClick(() => this.toggleEditMode())
-
-          Blank()
-
-          Text('删除')
-            .fontSize(16)
-            .fontColor(this.selectedIds.size > 0 ? '#FB7299' : (this.isDarkMode ? '#666666' : '#999999'))
-            .onClick(() => {
-              if (this.selectedIds.size > 0) {
-                this.deleteSelected();
-              }
-            })
-        }
-        .width('100%')
-        .height(40)
-        .position({ x: 0, y: this.getSearchBarTopOffset() + 56 })
-        .padding({ left: 16, right: 16 })
-      }
-
       // ── 搜索栏（固定在标题栏正下方，HdsTabs 承载沉浸光感，结构对齐 SearchPage）──
-      if (this.showSearchBar && !this.isEditMode && !this.isEmpty) {
+      if (this.showSearchBar && !this.isEmpty) {
         Row() {
           HdsTabs() {
             TabContent()
@@ -908,13 +732,24 @@ export struct WatchHistoryPage {
         }
         .width('100%')
         .justifyContent(FlexAlign.Center)
-        // Stack 子组件默认垂直居中，用 position 钉到标题栏正下方（与内容首行 top 预留 120+offset 对齐）
         .position({ x: 0, y: this.getSearchBarTopOffset() + 60 })
+        .enabled(!this.isEditMode && !this.busy)
         .hitTestBehavior(HitTestMode.Transparent)
-        .opacity(this.searchBarOpacity)
-        .translate({ y: this.searchBarTranslateY })
+        .transition(TransitionEffect.opacity(0).combine(TransitionEffect.translate({ y: -12 }))
+          .animation({ duration: this.da ? 0 : 200, curve: Curve.FastOutSlowIn,
+            expectedFrameRateRange: { min: 60, max: 120, expected: 120 } }))
       }
-      // ⭐ 回到顶部悬浮按钮
+      if (!this.isEditMode) {
+        this.backToTopControls()
+      }
+    }.width('100%').height('100%')
+      .onSizeChange((_old: SizeOptions, next: SizeOptions) => { this.columnCount = Number(next.width) >= 720 ? 2 : 1; })
+      .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
+  }
+
+  // ⭐ 回到顶部悬浮按钮
+  @Builder
+  backToTopControls() {
       if (this.smartGripEnabled && !this.isLandscape) {
         // ⭐ 左侧按钮（左手握持时显示）
         Stack() {
@@ -963,7 +798,7 @@ export struct WatchHistoryPage {
                       this.btnScale = 1;
                     });
                   }, 100);
-                  this.waterFlowScroller.scrollTo({ xOffset: 0, yOffset: 0, animation: { duration: this.da ? 0 : 300, curve: Curve.EaseOut } });
+                  this.historyScroller.scrollTo({ xOffset: 0, yOffset: 0, animation: { duration: this.da ? 0 : 300, curve: Curve.EaseOut } });
                 }
               }
             })
@@ -976,7 +811,7 @@ export struct WatchHistoryPage {
         .hitTestBehavior(this.hand === 1 && this.showBackToTop ? HitTestMode.Default : HitTestMode.None)
         .animation(this.da || this.isDragging ? { duration: 0 } : {
           duration: 300,
-          curve: curves.springMotion(0.3, 0.4)
+          curve: curves.springMotion(0.3, 0.4), expectedFrameRateRange: { min: 60, max: 120, expected: 120 }
         })
         // ⭐ 右侧按钮（右手/默认握持时显示）
         Stack() {
@@ -1025,7 +860,7 @@ export struct WatchHistoryPage {
                       this.btnScale = 1;
                     });
                   }, 100);
-                  this.waterFlowScroller.scrollTo({ xOffset: 0, yOffset: 0, animation: { duration: this.da ? 0 : 300, curve: Curve.EaseOut } });
+                  this.historyScroller.scrollTo({ xOffset: 0, yOffset: 0, animation: { duration: this.da ? 0 : 300, curve: Curve.EaseOut } });
                 }
               }
             })
@@ -1038,7 +873,7 @@ export struct WatchHistoryPage {
         .hitTestBehavior(this.hand !== 1 && this.showBackToTop ? HitTestMode.Default : HitTestMode.None)
         .animation(this.da || this.isDragging ? { duration: 0 } : {
           duration: 300,
-          curve: curves.springMotion(0.3, 0.4)
+          curve: curves.springMotion(0.3, 0.4), expectedFrameRateRange: { min: 60, max: 120, expected: 120 }
         })
       } else {
         // ⭐ 智感握姿关闭：单个可拖拽按钮
@@ -1114,7 +949,7 @@ export struct WatchHistoryPage {
                         this.btnScale = 1;
                       });
                     }, 100);
-                    this.waterFlowScroller.scrollTo({ xOffset: 0, yOffset: 0, animation: { duration: this.da ? 0 : 300, curve: Curve.EaseOut } });
+                    this.historyScroller.scrollTo({ xOffset: 0, yOffset: 0, animation: { duration: this.da ? 0 : 300, curve: Curve.EaseOut } });
                   }
                 }
               }
@@ -1127,17 +962,10 @@ export struct WatchHistoryPage {
         .opacity(this.showBackToTop ? 1 : 0)
         .scale({ x: this.showBackToTop ? this.btnScale : 0, y: this.showBackToTop ? this.btnScale : 0 })
         .hitTestBehavior(this.showBackToTop ? HitTestMode.Default : HitTestMode.None)
-        .animation(this.da || this.isDragging ? { duration: 0 } : { duration: 300, curve: Curve.Ease })
+        .animation(this.da || this.isDragging ? { duration: 0 } : { duration: 300, curve: Curve.Ease, expectedFrameRateRange: { min: 60, max: 120, expected: 120 } })
         .translate({ x: this.dragOffsetX })
       }
 
-    }
-    .width('100%')
-    .height('100%')
-    .align(Alignment.Top)  // 设置顶部对齐，让搜索栏从顶部定位
-    .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
-    }.width('100%').height('100%')
-      .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
   }
 
   private async saveFloatBtnPrefs(): Promise<void> {

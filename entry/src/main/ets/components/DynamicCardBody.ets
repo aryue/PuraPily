@@ -6,7 +6,7 @@ import { DynamicTextContent } from './DynamicTextContent';
 import { fmtCount } from '../utils/NumberFormat';
 import { VideoCardMoreButton } from './VideoCardMoreButton';
 import { VideoCardFeedback } from '../services/VideoCardFeedback';
-import { resizeImageUrl } from '../utils/ImageUrl';
+import { originalImageUrl, previewThumbnailUrl, resizeImageUrl } from '../utils/ImageUrl';
 import { cardItemBg, cardItemBorder } from '../utils/CardStyle';
 import { secondaryTextColor } from '../utils/SurfaceColors';
 import { AppNavigation } from '../services/AppNavigation';
@@ -51,12 +51,13 @@ export struct DynamicCardBody {
    * ⭐ 图片预览**必须交回页面**：全屏预览浮层（FullImagePreview）要靠 `expandSafeArea` 铺满整屏，
    *    放进卡片组件里会被滚动容器限制尺寸与层级 ⇒ 缩略图"一镜到底"飞入会飞错位置。
    *    组件只负责：算出预览 URL/缩略图 id/点击索引 + 读取缩略图矩形，全部回调给页面。
-   * @param urls     预览图地址（压缩图，1600w）
+   * @param urls     原图地址（预览与保存、分享同源）
+   * @param thumbnails 已展示的缩略图，和原图索引一一对应
    * @param thumbIds 每张图对应的缩略图组件 id（与 urls 对齐，关闭时飞回当前位置）
    * @param index    初始索引
    * @param ox/oy/ow/oh 缩略图相对窗口的 vp 矩形（全 0 = 预览浮层退化为中心缩放）
    */
-  onPreview?: (urls: string[], thumbIds: string[], index: number,
+  onPreview?: (urls: string[], thumbnails: string[], thumbIds: string[], index: number,
     ox: number, oy: number, ow: number, oh: number) => void;
 
   @StorageLink('pageWallpaperEnabled') pageWallpaperEnabled: boolean = false;
@@ -390,7 +391,7 @@ export struct DynamicCardBody {
     }
   }
 
-  /** 点击图文图片：打开全屏预览（压缩图，左右滑动切换；预览 UI 由通用 FullImagePreview 组件渲染） */
+  /** 点击图文图片：打开全屏预览（先缩略图，后原图；预览 UI 由通用 FullImagePreview 组件渲染） */
   private openImagePreview(images: DynImageInfo[], src: string, thumbId: string): void {
     if (images.length === 0) return;
     // ⭐ 先用原图匹配点击索引（压缩后 URL 与原图不同，indexOf 会失效）
@@ -401,11 +402,12 @@ export struct DynamicCardBody {
         break;
       }
     }
-    // ⭐ 预览图用压缩图（1600w）：原图 10MB+ 每次滑动重新下载近 1 秒（日志实证），压缩后秒开
     const urls: string[] = [];
+    const thumbnails: string[] = [];
     const thumbIds: string[] = [];
     for (const img of images) {
-      urls.push(resizeImageUrl(img.src, 1600));
+      urls.push(originalImageUrl(img.src));
+      thumbnails.push(previewThumbnailUrl(img.src, images.length === 1 ? 800 : 400));
       thumbIds.push(`dyn_thumb_${img.src}`);
     }
     // ⭐ 一镜到底：读缩略图矩形（相对窗口 px → vp）后交给页面；读取失败全 0（页面会退化为中心缩放）
@@ -426,7 +428,7 @@ export struct DynamicCardBody {
       oh = 0;
     }
     if (this.onPreview) {
-      this.onPreview(urls, thumbIds, idx >= 0 ? idx : 0, ox, oy, ow, oh);
+      this.onPreview(urls, thumbnails, thumbIds, idx >= 0 ? idx : 0, ox, oy, ow, oh);
     }
   }
 
@@ -444,7 +446,7 @@ export struct DynamicCardBody {
         // ⚠️ onClick 必须挂在外层 Stack（内层 Image 会被胶囊 overlay/子组件覆盖拦截点击）；
         //    胶囊用 Stack 子组件 + hitTestBehavior(None)，不能用 .overlay()（空 builder 也拦截点击）
         Stack() {
-          Image(resizeImageUrl(item.images[0].src, 800))
+          Image(previewThumbnailUrl(item.images[0].src, 800))
             .width('100%')
             .aspectRatio(this.originalImageAspectRatio(item.images[0]))
             .objectFit(ImageFit.Cover)
@@ -479,7 +481,7 @@ export struct DynamicCardBody {
           ForEach(this.chunkImages(item.images), (row: DynImageInfo[], rowIndex: number) => {
             Row({ space: 6 }) {
               ForEach(row, (img: DynImageInfo, colIndex: number) => {
-                Image(resizeImageUrl(img.src, 400))
+                Image(previewThumbnailUrl(img.src, 400))
                   // ⭐ layoutWeight 均分行宽：消除固定百分比（49%/31%）+ 固定间距导致的左右不对称
                   .layoutWeight(1)
                   .aspectRatio(1)

@@ -14,11 +14,11 @@ export function gradientTitleBarStyle(dark: boolean): TitleBarStyleOptions {
       blurEffectiveEndOffset: LengthMetrics.vp(20)
     },
     originalStyle: {
-      backgroundStyle: { backgroundColor: Color.Transparent, blurRadius: 24, maskExtraHeight: HEADER_GRADIENT_EXTRA_HEIGHT },
+      backgroundStyle: { backgroundColor: Color.Transparent, blurRadius: 20, maskExtraHeight: HEADER_GRADIENT_EXTRA_HEIGHT },
       contentStyle: { titleStyle: { mainTitleColor: dark ? '#F2F4F8' : '#18191C' } }
     },
     scrollEffectStyle: {
-      backgroundStyle: { backgroundColor: Color.Transparent, blurRadius: 24, maskExtraHeight: HEADER_GRADIENT_EXTRA_HEIGHT },
+      backgroundStyle: { backgroundColor: Color.Transparent, blurRadius: 20, maskExtraHeight: HEADER_GRADIENT_EXTRA_HEIGHT },
       contentStyle: { titleStyle: { mainTitleColor: dark ? '#F2F4F8' : '#18191C' } }
     }
   };

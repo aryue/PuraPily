@@ -1,16 +1,17 @@
+import { PreviewImageActions } from './PreviewImageActions';
 import { StatusBarUtils } from '../utils/StatusBarUtils';
 // FullImagePreview.ets — 通用全屏图片预览组件（抽取自 CommentContentRenderer）
 // 未缩放：Swiper 左右滑动 + PinchGesture 双指缩放 + TapGesture 单击关闭
 // 缩放中：Tap(Exclusive) 关闭 + Pan/Pinch(Parallel) 平移/缩放，左上角 minimap 缩略图导航 + 视口指示器
 // 用法：
-//   FullImagePreview({ isShow: $$this.showPreview, previewUrls: this.previewImageUrls, initialIndex: this.previewIndex })
+//   FullImagePreview({ isShow: $showPreview, previewUrls: this.previewImageUrls, initialIndex: this.previewIndex })
 import { curves, window, display } from '@kit.ArkUI';
 import { common } from '@kit.AbilityKit';
 import { logWarn } from '../utils/Logger';
 
 /**
  * 通用全屏图片预览
- * @param isShow 是否显示（@Link 双向绑定，父组件用 $$this.xxx 传入）
+ * @param isShow 是否显示（@Link 双向绑定，父组件用 $xxx 传入）
  * @param previewUrls 预览图片 URL 列表（原图）
  * @param initialIndex 打开时初始显示第几张（0 起）
  */
@@ -19,6 +20,14 @@ export struct FullImagePreview {
   /** @Watch 必须叠加在状态变量上（不能装饰方法）：打开时回调 onShowChange 重置状态 */
   @Link @Watch('onShowChange') isShow: boolean;
   @Prop previewUrls: string[];
+  /** 与原图按索引对齐；未传缩略图的入口（如私聊）仍为纯浏览。 */
+  @Prop thumbnailUrls: string[] = [];
+  onPreviewDisappear?: () => void;
+  @State private actionsUrl: string = '';
+  @State private decodedOriginals: number[] = [];
+  @State private failedIndex: number = -1;
+  @State private gallerySession: number = 0;
+  private readonly swiperController: SwiperController = new SwiperController();
   /** ⭐ 每张预览图对应的缩略图组件 id（与 previewUrls 对齐）：滑动切图后关闭时按当前 previewIndex 重新捕获飞回矩形 */
   @Prop thumbIds: string[] = [];
   /** ⭐ initialIndex 变化时回调 onInitialIndexChange：预览已开（isShow=true）时同步索引，避免快速连续点击显示旧图 */
@@ -46,14 +55,16 @@ export struct FullImagePreview {
   /** 手势开始时保存的偏移量 */
   private panStartX: number = 0;
   private panStartY: number = 0;
-  /** 当前手势累积位移（用于方向判断） */
-  private gestureDeltaX: number = 0;
-  private gestureDeltaY: number = 0;
+  // 预加载会先回调相邻图，按 URL 缓存宽高比，只有当前图参与边界计算。
+  private readonly imageAspects: Map<string, number> = new Map<string, number>();
+  @State private imageAspect: number = 0;
+  private pinching: boolean = false;
+  private rebasePan: boolean = false;
+  private pinchAnchorX: number = 0;
+  private pinchAnchorY: number = 0;
   /** 预览区域实际尺寸（用于计算拖动边界） */
   @State viewWidth: number = 360;
   @State viewHeight: number = 780;
-  /** 图片入场/退场缩放（一镜到底：打开时从起点矩形飞到全屏，收起时飞回；背景保持全屏不缩放） */
-  @State previewImgScale: number = 1.0;
   /** 一镜到底：飞入/飞回 X 偏移（起点矩形中心 → 全屏中心） */
   @State flyOffsetX: number = 0;
   /** 一镜到底：飞入/飞回 Y 偏移 */
@@ -100,18 +111,28 @@ export struct FullImagePreview {
 
   /** 打开时重置状态（同步初始索引；由 @Link @Watch 在 isShow 变化时调用） */
   onShowChange(_propName: string): void {
+    this.actionsUrl = '';
     if (this.isShow) {
+      this.gallerySession++;
+      this.decodedOriginals = [];
+      this.failedIndex = -1;
       // ⭐ 预览打开：隐藏状态栏（沉浸式全屏），关闭时恢复
       this.setSystemBarsVisible(false);
+      this.imageAspects.clear();
       this.previewIndex = this.initialIndex;
-      this.zoomScale = 1.0;
-      this.offsetX = 0;
-      this.offsetY = 0;
+      this.resetPose();
       // ⭐ 一镜到底飞入动画在图片 onComplete（解码完成、可显示）时启动：
       //   原图解码可能慢于动画（日志实证 ~400ms vs 动画 ~300ms），若动画先跑完，
       //   图片解码完成后以全屏突然出现；onComplete 保证图片可见时才开始飞入
       this.flyInStarted = false;
       this.previewImgLoaded = false;
+      // @Link 先于 @Prop 通知，等本帧的新图列表/初始索引到齐后同步复用的 Swiper。
+      const session = this.gallerySession;
+      setTimeout(() => {
+        if (this.isShow && session === this.gallerySession && this.previewUrls.length > 0) {
+          this.swiperController.changeIndex(this.initialIndex, false);
+        }
+      }, 0);
     } else {
       // ⭐ 预览关闭：沉浸式页面重新隐藏状态栏（setSystemBarsVisible(false)——防旋转/系统重置后状态栏显示，
       //   ⚠️ 仅"不恢复"不够，旋转后系统会把状态栏重置为显示）；非沉浸式恢复状态栏
@@ -193,27 +214,85 @@ export struct FullImagePreview {
   onInitialIndexChange(_propName: string): void {
     if (this.isShow) {
       this.previewIndex = this.initialIndex;
-      this.zoomScale = 1.0;
-      this.offsetX = 0;
-      this.offsetY = 0;
+      this.resetPose();
     }
   }
 
-  // 缩略图导航参数
-  get miniW(): number { return 50; }
-  get miniH(): number { return 50; }
-  get miniVw(): number { return this.viewWidth - 32; }
-  get miniVh(): number { return this.viewHeight - 32; }
-  get miniRectW(): number { return this.miniW / this.zoomScale; }
-  get miniRectH(): number { return this.miniH / this.zoomScale; }
-  get miniRectX(): number {
-    let raw = this.miniW * (0.5 - 0.5 / this.zoomScale - this.offsetX / (this.miniVw * this.zoomScale));
-    return Math.max(0, Math.min(this.miniW - this.miniRectW, raw));
+  private resetPose(): void {
+    this.pinching = false;
+    this.zoomScale = 1;
+    this.offsetX = 0;
+    this.offsetY = 0;
+    this.imageAspect = this.imageAspects.get(this.previewUrls[this.previewIndex]) ?? 0;
   }
-  get miniRectY(): number {
-    let raw = this.miniH * (0.5 - 0.5 / this.zoomScale - this.offsetY / (this.miniVh * this.zoomScale));
-    return Math.max(0, Math.min(this.miniH - this.miniRectH, raw));
+
+  private onImageReady(session: number, index: number, url: string, original: boolean,
+    width: number, height: number): void {
+    if (!this.isShow || session !== this.gallerySession || this.previewUrls[index] !== url ||
+      this.decodedOriginals.includes(index)) return;
+    if (original) {
+      // 当前页才发起大图请求；切走后到达的旧回调不能改变当前图，也不能再次挂载旧原图。
+      if (this.thumbnailUrls.length > 0 && index !== this.previewIndex) return;
+      this.decodedOriginals = this.decodedOriginals.concat(index);
+      if (index === this.previewIndex) this.failedIndex = -1;
+    }
+    if (width > 0 && height > 0) this.imageAspects.set(url, width / height);
+    if (index !== this.previewIndex) return;
+    this.imageAspect = this.imageAspects.get(url) ?? 0;
+    this.clampPan(this.offsetX, this.offsetY);
+    this.playFlyIn();
   }
+
+  private showActions(index: number): void {
+    if (!this.isShow || this.actionsUrl || index !== this.previewIndex || !this.thumbnailUrls[index]) return;
+    // 保存/分享只使用长按时的原图，不跟随之后的 Swiper 事件，也不等缩略图替换。
+    this.actionsUrl = this.previewUrls[index];
+  }
+
+  // 图片 Contain 在带 16vp 内边距的视口里。只有实际画面超出屏幕才可移动，黑边不算。
+  private fittedWidth(): number {
+    const w = Math.max(1, this.viewWidth - 32);
+    return this.imageAspect > 0 ? Math.min(w, Math.max(1, this.viewHeight - 32) * this.imageAspect) : w;
+  }
+
+  private fittedHeight(): number {
+    return this.imageAspect > 0 ? this.fittedWidth() / this.imageAspect : Math.max(1, this.viewHeight - 32);
+  }
+
+  private clampPan(x: number, y: number): void {
+    const maxX = Math.max(0, (this.fittedWidth() * this.zoomScale - this.viewWidth) / 2);
+    const maxY = Math.max(0, (this.fittedHeight() * this.zoomScale - this.viewHeight) / 2);
+    this.offsetX = maxX === 0 ? 0 : Math.max(-maxX, Math.min(maxX, x));
+    this.offsetY = maxY === 0 ? 0 : Math.max(-maxY, Math.min(maxY, y));
+  }
+
+  private beginPinch(event: PinchGestureEvent): void {
+    this.pinching = true;
+    this.rebasePan = true;
+    this.zoomScaleStart = this.zoomScale;
+    this.pinchAnchorX = (event.pinchCenterX - this.viewWidth / 2 - this.offsetX) / this.zoomScale;
+    this.pinchAnchorY = (event.pinchCenterY - this.viewHeight / 2 - this.offsetY) / this.zoomScale;
+  }
+
+  private updatePinch(event: PinchGestureEvent): void {
+    if (!this.pinching) return;
+    this.zoomScale = Math.min(8, Math.max(1, this.zoomScaleStart * event.scale));
+    this.clampPan(event.pinchCenterX - this.viewWidth / 2 - this.pinchAnchorX * this.zoomScale,
+      event.pinchCenterY - this.viewHeight / 2 - this.pinchAnchorY * this.zoomScale);
+  }
+
+  private finishPinch(): void {
+    this.pinching = false;
+    if (this.zoomScale <= 1.05) this.resetPose();
+  }
+
+  // 100vp 的缩略图与白色视口框使用相同的 Contain 比例。
+  private miniScale(): number {
+    return 100 / (Math.max(this.fittedWidth(), this.fittedHeight()) * this.zoomScale);
+  }
+
+  private miniRectW(): number { return Math.min(this.viewWidth, this.fittedWidth() * this.zoomScale) * this.miniScale(); }
+  private miniRectH(): number { return Math.min(this.viewHeight, this.fittedHeight() * this.zoomScale) * this.miniScale(); }
 
   build() {
     // ⚠️ 主体必须是零尺寸且不拦截触摸（HitTestMode.None）：
@@ -228,8 +307,11 @@ export struct FullImagePreview {
     .width(0)
     .height(0)
     .hitTestBehavior(HitTestMode.None)
-    // ⭐ 背景保持全屏静止（transition 仅 opacity 淡入淡出），图片缩放由 previewImgScale 单独驱动
+    // ⭐ 背景保持全屏静止（transition 仅 opacity 淡入淡出），图片层单独缩放
     .bindContentCover($$this.isShow, this.previewBuilder(), {
+      onDisappear: () => {
+        if (!this.isShow) this.onPreviewDisappear?.();
+      },
       transition: TransitionEffect.asymmetric(
         TransitionEffect.opacity(0)
           .animation({ expectedFrameRateRange: { min: 60, max: 120, expected: 120 }, curve: curves.interpolatingSpring(0, 1, 228, 22) }),
@@ -240,6 +322,52 @@ export struct FullImagePreview {
   }
 
 
+
+  /** 当前页同时挂缩略图和原图。0 只表示数据已到，1 才是已解码：不能提前撤掉底图。
+   * 预热相邻缩略图，保留刚离开的已解码原图；不为九宫格每张图同时发起大图请求。 */
+  @Builder
+  imageLayers(url: string, index: number, session: number) {
+    Stack() {
+      if (!this.decodedOriginals.includes(index) && this.thumbnailUrls[index] &&
+        this.thumbnailUrls[index] !== url && Math.abs(index - this.previewIndex) <= 1) {
+        Image(this.thumbnailUrls[index])
+          .id('preview-thumb-' + index)
+          .width('100%').height('100%').objectFit(ImageFit.Contain).padding(16)
+          .draggable(false)
+          .onComplete((event) => {
+            if (event?.loadingStatus !== 1) return;
+            const w = event.width;
+            const h = event.height;
+            // 图片命中缓存时可能正在 build，不能在该帧直接更改 @State。
+            setTimeout(() => this.onImageReady(session, index, url, false, w, h), 0);
+          })
+      }
+      if (this.thumbnailUrls.length === 0 || index === this.previewIndex || this.decodedOriginals.includes(index)) {
+        Image(url)
+          .id('preview-original-' + index)
+          .width('100%').height('100%').objectFit(ImageFit.Contain).padding(16)
+          .draggable(false)
+          .onComplete((event) => {
+            if (event?.loadingStatus !== 1) return;
+            const w = event.width;
+            const h = event.height;
+            setTimeout(() => this.onImageReady(session, index, url, true, w, h), 0);
+          })
+          .onError(() => {
+            setTimeout(() => {
+              if (this.isShow && session === this.gallerySession && this.previewUrls[index] === url &&
+                this.previewIndex === index && !this.decodedOriginals.includes(index)) {
+                this.failedIndex = index;
+              }
+            }, 0);
+          })
+      }
+    }
+    .width('100%').height('100%').clip(true).borderRadius(12)
+    .scale({ x: this.zoomScale * this.flyScale, y: this.zoomScale * this.flyScale })
+    .offset({ x: this.offsetX + this.flyOffsetX, y: this.offsetY + this.flyOffsetY })
+    .hitTestBehavior(HitTestMode.None)
+  }
 
   @Builder
   previewBuilder() {
@@ -252,7 +380,7 @@ export struct FullImagePreview {
         .backdropBlur(20)
 
       // ⭐ 图片解码期间显示加载指示器（避免空白像卡住；解码完成 onComplete → playFlyIn 隐藏）
-      if (!this.previewImgLoaded) {
+      if (!this.previewImgLoaded && this.failedIndex !== this.previewIndex) {
         LoadingProgress()
           .width(36)
           .height(36)
@@ -260,132 +388,72 @@ export struct FullImagePreview {
           .align(Alignment.Center)
       }
 
-      // ========== 未缩放：Swiper + PinchGesture + TapGesture ==========
-      // ⚠️ Swiper/单 Image 两个节点常驻，用 visibility 切显隐而非 if/else 切换子树：
-      //    if/else 会在缩放跨越 1.0 阈值时销毁重建 Image 节点导致重新解码（闪烁）
-      Swiper() {
-        ForEach(this.previewUrls, (url: string) => {
-          Image(url)
-            .width('100%')
-            .height('100%')
-            .objectFit(ImageFit.Contain)
-            .padding(16)
-            .clip(true)
-            .borderRadius(12)
-            .scale({ x: this.previewImgScale * this.flyScale, y: this.previewImgScale * this.flyScale })
-            .offset({ x: this.flyOffsetX, y: this.flyOffsetY })
-            // ⭐ 图片解码完成（可显示）才启动飞入动画，避免动画跑完后图片突然出现
-            //   ⚠️ setTimeout 延迟：onComplete 可能在 build 渲染期间触发，直接改 @State 会被 ArkUI 拒绝
-            //     （日志 FIX THIS APPLICATION ERROR: State variable has changed during render → 动画/指示器错乱）
-            .onComplete(() => {
-              setTimeout(() => {
-                this.playFlyIn();
-              }, 0);
-            })
+      // 图片层始终常驻：放大时只变换这一个容器，不再复制原图请求或切换解码节点。
+      Swiper(this.swiperController) {
+        ForEach(this.previewUrls, (url: string, index: number) => {
+          Stack() {
+            this.imageLayers(url, index, this.gallerySession)
+          }.width('100%').height('100%')
             .priorityGesture(
               GestureGroup(GestureMode.Exclusive,
                 TapGesture({ count: 1 }).onAction(() => {
-                  this.isShow = false
+                  if (!this.actionsUrl) this.isShow = false;
                 }),
+                LongPressGesture({ repeat: false }).onAction(() => { this.showActions(index); }),
                 PinchGesture({ fingers: 2 })
-                  .onActionStart(() => {
-                    this.zoomScaleStart = this.zoomScale
-                  })
-                  .onActionUpdate((event: PinchGestureEvent) => {
-                    this.zoomScale = Math.max(1.0, Math.min(8.0,
-                      this.zoomScaleStart * event.scale))
-                  })
+                  .onActionStart((event: PinchGestureEvent) => { this.beginPinch(event); })
+                  .onActionUpdate((event: PinchGestureEvent) => { this.updatePinch(event); })
+                  .onActionEnd(() => { this.finishPinch(); })
+                  .onActionCancel(() => { this.finishPinch(); })
               )
             )
-        }, (url: string) => url)
+        }, (url: string, index: number) => this.gallerySession + ':' + index + ':' + url)
       }
       .index(this.previewIndex)
-      // ⭐ 预加载相邻页图片（切图时不用重新下载，减少空白闪烁；cachedCount API 实证可用）
       .cachedCount(1)
+      .loop(this.thumbnailUrls.length === 0)
+      .disableSwipe(this.zoomScale > 1 || !!this.actionsUrl)
       .onChange((index: number) => {
-        this.previewIndex = index
-        this.zoomScale = 1.0
-        this.offsetX = 0
-        this.offsetY = 0
+        if (!this.isShow || index === this.previewIndex || this.zoomScale > 1 || this.actionsUrl ||
+          index < 0 || index >= this.previewUrls.length) return;
+        this.failedIndex = -1;
+        this.decodedOriginals = this.decodedOriginals.filter(i => Math.abs(i - index) <= 1);
+        this.previewIndex = index;
+        this.resetPose();
+        if (!this.previewImgLoaded && this.imageAspect > 0) this.playFlyIn();
       })
       .indicator(false)
       .width('100%')
       .height('100%')
-      .visibility(this.zoomScale <= 1.0 ? Visibility.Visible : Visibility.Hidden)
 
-      // ========== 缩放中：Tap(Exclusive) + Pan/Pinch(Parallel) ==========
-      Image(this.previewUrls[this.previewIndex])
-        .width('100%')
-        .height('100%')
-        .objectFit(ImageFit.Contain)
-        .padding(16)
-        .clip(true)
-        .borderRadius(12)
-        .scale({ x: this.zoomScale * this.previewImgScale * this.flyScale, y: this.zoomScale * this.previewImgScale * this.flyScale })
-        .offset({ x: this.offsetX + this.flyOffsetX, y: this.offsetY + this.flyOffsetY })
-        // ⭐ 图片解码完成（可显示）才启动飞入动画，避免动画跑完后图片突然出现
-        //   ⚠️ setTimeout 延迟：onComplete 可能在 build 渲染期间触发，直接改 @State 会被 ArkUI 拒绝
-        //     （日志 FIX THIS APPLICATION ERROR: State variable has changed during render → 动画/指示器错乱）
-        .onComplete(() => {
-          setTimeout(() => {
-            this.playFlyIn();
-          }, 0);
-        })
+      // 手势固定在未变换的视口；平移量已经是 vp，不再乘缩放倍数。松手不切图、不重置。
+      Stack().width('100%').height('100%')
         .priorityGesture(
           GestureGroup(GestureMode.Exclusive,
-            TapGesture({ count: 1 }).onAction(() => {
-              this.isShow = false
-            }),
+            TapGesture({ count: 1 }).onAction(() => { if (!this.actionsUrl) this.isShow = false; }),
+            LongPressGesture({ repeat: false }).onAction(() => { this.showActions(this.previewIndex); }),
             GestureGroup(GestureMode.Parallel,
-              PanGesture({ distance: 1 })
+              PanGesture({ fingers: 1, distance: 1 })
                 .onActionStart(() => {
-                  this.panStartX = this.offsetX
-                  this.panStartY = this.offsetY
-                  this.gestureDeltaX = 0
-                  this.gestureDeltaY = 0
+                  this.rebasePan = this.pinching;
+                  this.panStartX = this.offsetX;
+                  this.panStartY = this.offsetY;
                 })
                 .onActionUpdate((event: GestureEvent) => {
-                  this.gestureDeltaX = event.offsetX
-                  this.gestureDeltaY = event.offsetY
-                  const viewW = this.viewWidth - 32
-                  const viewH = this.viewHeight - 32
-                  const maxOffsetX = (this.zoomScale - 1) * viewW / 2
-                  const maxOffsetY = (this.zoomScale - 1) * viewH / 2
-                  let newX = this.panStartX + this.gestureDeltaX * this.zoomScale
-                  let newY = this.panStartY + this.gestureDeltaY * this.zoomScale
-                  newX = Math.max(-maxOffsetX, Math.min(maxOffsetX, newX))
-                  newY = Math.max(-maxOffsetY, Math.min(maxOffsetY, newY))
-                  this.offsetX = newX
-                  this.offsetY = newY
-                })
-                .onActionEnd(() => {
-                  if (Math.abs(this.gestureDeltaX) > Math.abs(this.gestureDeltaY) * 1.5
-                      && Math.abs(this.gestureDeltaX) > 60) {
-                    if (this.gestureDeltaX < 0 && this.previewIndex < this.previewUrls.length - 1) {
-                      this.previewIndex++
-                    } else if (this.gestureDeltaX > 0 && this.previewIndex > 0) {
-                      this.previewIndex--
-                    }
-                    this.offsetX = 0
-                    this.offsetY = 0
-                    this.zoomScale = 1.0
-                  } else {
-                    this.offsetX = 0
+                  if (this.pinching) return;
+                  // 双指变单指时，仍在识别中的 Pan 累计量属于上一次缩放前，先重设原点。
+                  if (this.rebasePan) {
+                    this.panStartX = this.offsetX - event.offsetX;
+                    this.panStartY = this.offsetY - event.offsetY;
+                    this.rebasePan = false;
                   }
+                  this.clampPan(this.panStartX + event.offsetX, this.panStartY + event.offsetY);
                 }),
               PinchGesture({ fingers: 2 })
-                .onActionStart(() => {
-                  this.zoomScaleStart = this.zoomScale
-                })
-                .onActionUpdate((event: PinchGestureEvent) => {
-                  this.zoomScale = Math.max(1.0, Math.min(8.0,
-                    this.zoomScaleStart * event.scale))
-                  if (this.zoomScale <= 1.05) {
-                    this.zoomScale = 1.0
-                    this.offsetX = 0
-                    this.offsetY = 0
-                  }
-                })
+                .onActionStart((event: PinchGestureEvent) => { this.beginPinch(event); })
+                .onActionUpdate((event: PinchGestureEvent) => { this.updatePinch(event); })
+                .onActionEnd(() => { this.finishPinch(); })
+                .onActionCancel(() => { this.finishPinch(); })
             )
           )
         )
@@ -394,19 +462,18 @@ export struct FullImagePreview {
       // 放大时左上角显示缩略图导航 + 视口指示器（出现/隐藏带淡入缩放过渡）
       if (this.zoomScale > 1.0) {
         Stack() {
-          Image(this.previewUrls[this.previewIndex])
+          Image(this.thumbnailUrls[this.previewIndex] || this.previewUrls[this.previewIndex])
+            .draggable(false)
             .width(100)
             .height(100)
             .objectFit(ImageFit.Contain)
           // 视口指示器（白色边框）
           Stack()
-            .width(100 / this.zoomScale)
-            .height(100 / this.zoomScale)
+            .width(this.miniRectW())
+            .height(this.miniRectH())
             .position({
-              x: Math.max(0, Math.min(100 - 100 / this.zoomScale,
-                100 * (0.5 - 0.5 / this.zoomScale - this.offsetX / ((this.viewWidth - 32) * this.zoomScale)))),
-              y: Math.max(0, Math.min(100 - 100 / this.zoomScale,
-                100 * (0.5 - 0.5 / this.zoomScale - this.offsetY / ((this.viewHeight - 32) * this.zoomScale))))
+              x: (100 - this.miniRectW()) / 2 - this.offsetX * this.miniScale(),
+              y: (100 - this.miniRectH()) / 2 - this.offsetY * this.miniScale()
             })
             .border({ width: 1, color: Color.White })
             .backgroundColor('rgba(255,255,255,0.08)')
@@ -417,6 +484,7 @@ export struct FullImagePreview {
         .borderRadius(6)
         .clip(true)
         .position({ top: 60, left: 10 })
+        .hitTestBehavior(HitTestMode.None)
         .border({ width: 0.5, color: 'rgba(255,255,255,0.25)' })
         // ⭐ 出现/隐藏过渡：淡入 + 轻微放大（消失时反向）
         .transition(
@@ -459,12 +527,29 @@ export struct FullImagePreview {
         .justifyContent(FlexAlign.Center)
         .position({ top: 44 })
       }
+
+      if (this.failedIndex === this.previewIndex) {
+        Text('原图加载失败').fontSize(13).fontColor(Color.White)
+          .padding({ top: 6, bottom: 6, left: 12, right: 12 }).borderRadius(16)
+          .backgroundColor('#99000000').position({ bottom: 48 }).hitTestBehavior(HitTestMode.None)
+      }
+
+      if (this.actionsUrl) {
+        PreviewImageActions({
+          url: this.actionsUrl,
+          onClose: () => { this.actionsUrl = ''; }
+        })
+      }
     }
     .width('100%')
     .height('100%')
     .onAreaChange((_oldValue: Area, newValue: Area) => {
-      this.viewWidth = newValue.width as number
-      this.viewHeight = newValue.height as number
+      const w = Number(newValue.width);
+      const h = Number(newValue.height);
+      if (!(w > 0 && h > 0)) return;
+      this.viewWidth = w;
+      this.viewHeight = h;
+      this.clampPan(this.offsetX, this.offsetY);
     })
   }
 }

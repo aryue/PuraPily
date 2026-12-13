@@ -153,6 +153,8 @@ export struct DynamicDetailPage {
   // ── 图片预览 ──
   @State @Watch('onPreviewToggle') showPreview: boolean = false;
   @State previewUrls: string[] = [];
+  @State previewThumbnails: string[] = [];
+  @State previewThumbIds: string[] = [];
   @State previewIndex: number = 0;
   @State previewOriginX: number = 0;
   @State previewOriginY: number = 0;
@@ -1258,9 +1260,11 @@ export struct DynamicDetailPage {
         like: this.likeState_,
         onToggleLike: () => { this.toggleLike(); },
         // 详情页不传 onTapSelf：卡片本体点了不做事（这里就是详情页）
-        onPreview: (urls: string[], thumbIds: string[], index: number,
+        onPreview: (urls: string[], thumbnails: string[], thumbIds: string[], index: number,
           ox: number, oy: number, ow: number, oh: number) => {
           this.previewUrls = urls;
+          this.previewThumbnails = thumbnails;
+          this.previewThumbIds = thumbIds;
           this.previewIndex = index;
           this.previewOriginX = ox;
           this.previewOriginY = oy;
@@ -1604,11 +1608,12 @@ export struct DynamicDetailPage {
         }.width('100%').height('100%').zIndex(50).id('dynamic-comment-composer')
       }
 
-      // 图片预览（起点矩形传 0 → 组件内部退化为中心缩放）
+      // 与动态流共用预览；滑动后按当前缩略图退出。
       FullImagePreview({
         isShow: $showPreview,
         previewUrls: this.previewUrls,
-        thumbIds: [],
+        thumbnailUrls: this.previewThumbnails,
+        thumbIds: this.previewThumbIds,
         initialIndex: this.previewIndex,
         originX: $previewOriginX,
         originY: $previewOriginY,

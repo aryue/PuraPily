@@ -84,6 +84,7 @@ import { audio } from '@kit.AudioKit';
 import { PlaybackSystemVolume } from '../services/PlaybackSystemVolume';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { VibrateUtils } from '../utils/VibrateUtils';
+import { FavoriteFolderPicker } from '../components/FavoriteFolderPicker';
 import { MaterialUtil } from '../utils/MaterialUtil';
 import { window } from '@kit.ArkUI';
 import { FullscreenDeviceOrientation } from '../utils/FullscreenDeviceOrientation';
@@ -190,6 +191,7 @@ class PlayerDrawerLayoutCallback extends FrameCallback {
   }
 }
 
+interface PlayerFavoriteTarget { aid: number; bvid: string; generation: number; cookie: string; }
 interface PlayerCommentTarget extends PlaybackCommentTarget { bvid: string; generation: number }
 interface QI { qn: number; label: string }
 interface SO { label: string; mode: string }
@@ -3826,13 +3828,62 @@ export struct VideoPlayerPage {
     await this.runVideoInteraction('coin', 'add', multiply);
   }
 
-  private async toggleFavorite(): Promise<void> {
-    await this.runVideoInteraction('favorite', this.isFavorited ? 'cancel' : 'add');
+  @State private showFavoriteSheet: boolean = false;
+  private favoriteSheetBusy: boolean = false;
+  private favoriteTarget?: PlayerFavoriteTarget;
+
+  private toggleFavorite(): void {
+    if (this.showFavoriteSheet || this.favoriteSheetBusy || this.interactionPending.has(this.vi.bvid)) return;
+    const cookie = AppStorage.get<string>('biliCookie') ?? '';
+    if (!cookie.includes('SESSDATA=')) {
+      this.getUIContext().getPromptAction().showToast({ message: '请先登录' });
+      return;
+    }
+    const aid = this.vd && this.detailIsCurrentVideo() ? this.vd.aid :
+      (this.routeAidBvid_ === this.vi.bvid ? this.routeAid_ : 0);
+    if (!aid || aid <= 0) {
+      this.getUIContext().getPromptAction().showToast({ message: '视频信息加载中，请稍后重试' });
+      return;
+    }
+    this.favoriteTarget = { aid: aid, bvid: this.vi.bvid, generation: this.referenceSwitchGeneration, cookie: cookie };
+    this.showFavoriteSheet = true;
   }
 
-  private async runVideoInteraction(type: 'like' | 'dislike' | 'coin' | 'favorite' | 'triple',
+  private favoriteTargetCurrent(): boolean {
+    const target = this.favoriteTarget;
+    return !!target && this.referenceAlive && this.showFavoriteSheet && target.bvid === this.vi.bvid &&
+      target.generation === this.referenceSwitchGeneration && target.cookie === AppStorage.get<string>('biliCookie') &&
+      (!this.vd || !this.detailIsCurrentVideo() || this.vd.aid === target.aid);
+  }
+
+  private favoriteSaved(previous: boolean, current: boolean): void {
+    if (!this.favoriteTargetCurrent()) return;
+    this.interactionRevision++;
+    this.isFavorited = current;
+    this.favoriteCount = Math.max(0, this.favoriteCount + (current ? 1 : 0) - (previous ? 1 : 0));
+    this.showFavoriteSheet = false;
+    this.getUIContext().getPromptAction().showToast({
+      message: current ? (previous ? '收藏夹已更新' : '收藏成功') : '已取消收藏'
+    });
+  }
+
+  @Builder
+  private favoriteSheetContent() {
+    Column() {
+      FavoriteFolderPicker({
+        aid: this.favoriteTarget?.aid ?? 0,
+        canSubmit: () => this.favoriteTargetCurrent(),
+        onBusy: (busy: boolean) => { this.favoriteSheetBusy = busy; },
+        onClose: () => { this.showFavoriteSheet = false; },
+        onSaved: (previous: boolean, current: boolean) => this.favoriteSaved(previous, current)
+      })
+    }.width('100%').height(this.selectionSheetHeight(410) - 16)
+    .backgroundColor(this.sheetRootBg($r('app.color.color_comment_background')))
+  }
+
+  private async runVideoInteraction(type: 'like' | 'dislike' | 'coin' | 'triple',
     action: 'add' | 'cancel', multiply: number = 1): Promise<void> {
-    if (!this.vd || this.interactionPending.has(this.vi.bvid)) return;
+    if (!this.vd || this.showFavoriteSheet || this.interactionPending.has(this.vi.bvid)) return;
     const bvid = this.vi.bvid;
     const detailAid: number = this.vd.aid;
     const generation = this.referenceSwitchGeneration;
@@ -3855,12 +3906,10 @@ export struct VideoPlayerPage {
       if (adding && prevLiked) { this.isLiked = false; this.likeCount = Math.max(0, prevLikes - 1); }
     } else if (type === 'coin') {
       this.isCoined = true; this.coinCount += multiply;
-    } else if (type === 'favorite') {
-      this.isFavorited = adding; this.favoriteCount = Math.max(0, prevFavorites + (adding ? 1 : -1));
     }
     if (type === 'like' || type === 'triple') this.likeScale = 0.8;
     if (type === 'coin' || type === 'triple') this.coinScale = 0.8;
-    if (type === 'favorite' || type === 'triple') this.favoriteScale = 0.8;
+    if (type === 'triple') this.favoriteScale = 0.8;
     setTimeout(() => { this.likeScale = 1; this.coinScale = 1; this.favoriteScale = 1; }, 160);
     this.interactionPending.add(bvid);
     let result: VideoInteractionResult;
@@ -3884,6 +3933,9 @@ export struct VideoPlayerPage {
       if (outcome.like) this.isDisliked = false;
       this.isCoined = prevCoined || outcome.coin;
       this.isFavorited = prevFavorited || outcome.fav;
+      if (outcome.fav) {
+        AppStorage.setOrCreate<number>('favoritesDataRevision', (AppStorage.get<number>('favoritesDataRevision') ?? 0) + 1);
+      }
       this.likeCount = prevLikes + (!prevLiked && outcome.like ? 1 : 0);
       this.coinCount = prevCoins + (outcome.coin ? outcome.multiply : 0);
       this.favoriteCount = prevFavorites + (!prevFavorited && outcome.fav ? 1 : 0);
@@ -3891,7 +3943,6 @@ export struct VideoPlayerPage {
       if (type === 'like') message = adding ? '点赞成功' : '取消点赞';
       else if (type === 'dislike') message = adding ? '已标记不喜欢' : '已取消不喜欢';
       else if (type === 'coin') message = multiply === 2 ? '投币x2成功' : '投币成功';
-      else if (type === 'favorite') message = adding ? '收藏成功' : '取消收藏';
     }
     try {
       this.getUIContext().getPromptAction().showToast({ message: message, duration: 2000 });
@@ -11904,6 +11955,23 @@ export struct VideoPlayerPage {
           showClose: false,
           onDisappear: () => {
             this.cacheQnPopup = false;
+          }
+        })
+
+      Column().width(1).height(1).opacity(0).hitTestBehavior(HitTestMode.None)
+        .bindSheet($$this.showFavoriteSheet, this.favoriteSheetContent(), {
+          height: this.selectionSheetHeight(410),
+          backgroundColor: Color.Transparent,
+          systemMaterial: MaterialUtil.sheetMaterial(),
+          dragBar: true,
+          showClose: false,
+          onWillDismiss: (action: DismissSheetAction) => {
+            if (!this.favoriteSheetBusy) action.dismiss();
+          },
+          onDisappear: () => {
+            this.showFavoriteSheet = false;
+            this.favoriteSheetBusy = false;
+            this.favoriteTarget = undefined;
           }
         })
 

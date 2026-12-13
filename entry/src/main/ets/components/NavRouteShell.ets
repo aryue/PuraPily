@@ -4,7 +4,7 @@ import { AudioOutputLab } from '../pages/AudioOutputLab';
 import { BilibiliLoginPage } from '../pages/BilibiliLoginPage';
 import { DashPocPage } from '../pages/DashPocPage';
 import { DynamicDetailPage } from '../pages/DynamicDetailPage';
-import { FavoritesPage } from '../pages/FavoritesPage';
+import { FavoriteFolderRoute, FavoritesPage } from '../pages/FavoritesPage';
 import { HotRankingPage } from '../pages/HotRankingPage';
 import { IjkLab } from '../pages/IjkLab';
 import { LevelBarLab } from '../pages/LevelBarLab';
@@ -60,6 +60,8 @@ export struct NavRouteShell {
       })
     } else if (this.routeName === 'FavoritesPage') {
       FavoritesPage({ navHost: this.host })
+    } else if (this.routeName === 'FavoriteFolderPage') {
+      FavoritesPage({ navHost: this.host, navParams: this.routeParam as FavoriteFolderRoute | null })
     } else if (this.routeName === 'HotRankingPage') {
       HotRankingPage({ navParams: this.routeParam as Record<string, Object> | null })
     } else if (this.routeName === 'IjkLab') {
@@ -110,7 +112,7 @@ export struct NavRouteShell {
         })
       }
     } else if (this.routeName === 'WatchLaterPage') {
-      WatchLaterPage()
+      WatchLaterPage({ navHost: this.host })
     } else if (this.routeName === 'WatchHistoryPage') {
       WatchHistoryPage({ navHost: this.host })
     } else if (this.routeName === 'WhisperDetailPage') {

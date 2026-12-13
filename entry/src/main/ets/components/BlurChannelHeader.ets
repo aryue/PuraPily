@@ -17,8 +17,8 @@ export struct BlurChannelHeader {
       }.width('100%').justifyContent(FlexAlign.Center)
         .padding({ top: this.hideStatusBar ? 0 : Math.max(0, this.statusBarHeight) })
         .linearGradient({ direction: GradientDirection.Bottom, colors: [
-          [this.dark ? '#80000000' : '#99FFFFFF', 0],
-          [this.dark ? '#55000000' : '#77FFFFFF', 0.7],
+          [this.dark ? '#55000000' : '#99FFFFFF', 0],
+          [this.dark ? '#33000000' : '#77FFFFFF', 0.7],
           [this.dark ? '#00000000' : '#00FFFFFF', 1]
         ] })
     }

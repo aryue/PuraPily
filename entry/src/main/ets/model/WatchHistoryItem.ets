@@ -150,7 +150,8 @@ export interface HistoryListResponse {
  */
 export class WatchHistoryItem {
   id: number = 0;              // 本地ID（用于UI列表）
-  aid: number = 0;             // 视频aid（用于删除）
+  aid: number = 0;             // 视频aid
+  historyKey: string = '';     // 云端历史按 business_kid 删除，不能用数组下标或一律用 aid
   cid: number = 0;             // 视频cid
   bvid: string = '';           // 视频bvid
   title: string = '';          // 视频标题
@@ -195,7 +196,7 @@ export class WatchHistoryItem {
     //   —— **没有 history 对象**！分集/季都在 bangumi 里，business/type/kid 在顶层。
     //   旧实现只认 history.epid，拿不到就靠 bvid 反查 epId，且**从不解析 seasonId**，
     //   于是 seasonId=0 → PGC 心跳缺 sid → B 站静默丢弃进度（云端 progress 恒为 0）。
-    const biz: string = item.business ?? '';
+    const biz: string = item.business || item.history?.business || '';
     const bangumiEpId: number = item.bangumi?.ep_id ?? 0;
     const bangumiSeasonId: number = item.bangumi?.season?.season_id ?? 0;
     const isPgcRecord: boolean = biz === 'pgc' || bangumiEpId > 0 || (item.type ?? 0) === 4;
@@ -247,6 +248,14 @@ export class WatchHistoryItem {
       }
     }
     
+    // A series has one record per season, not per episode. Never substitute its episode aid.
+    const business = isPgcRecord ? 'pgc' : (biz || 'archive');
+    const kid = item.kid || (isPgcRecord ? historyItem.seasonId :
+      (business === 'archive' ? historyItem.aid : (item.history?.oid || item.oid || 0)));
+    if (/^[a-z][a-z0-9_]*$/.test(business) && Number.isSafeInteger(kid) && kid > 0) {
+      historyItem.historyKey = business + '_' + String(kid);
+    }
+
     // 基本信息
     // ⭐ cid 优先级：顶层 cid（实测历史接口就在顶层）> history.cid > oid
     //   ⚠️ oid 是 avID/epId，**不是 cid**，只能当最后的兜底

@@ -4,7 +4,8 @@
 
 // FavoritesApi.ets - 收藏夹相关 API（独立文件，避免 BilibiliApi.ets 过大导致解析问题）
 import { http } from '@kit.NetworkKit';
-import { logInfo, logWarn, logError } from '../utils/Logger';
+import { logWarn, logError } from '../utils/Logger';
+import { webInteractionCookie, WEB_INTERACTION_UA } from '../services/WebDeviceIdentity';
 import { extractMidFromCookie, extractCsrfFromCookie } from './FeedbackService';
 
 // ========== 收藏夹相关类型定义 ==========
@@ -17,6 +18,9 @@ export interface FavCntInfo {
 
 /** 收藏夹文件夹 */
 export interface FavFolderItem {
+  is_default?: boolean;
+  attr?: number;
+  fav_state?: number;
   type?: number;
   id: number;
   title: string;
@@ -87,20 +91,23 @@ export async function getCreatedFavFolders(upMid: number, page: number = 1, page
     'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8'
   };
 
+  const httpRequest = http.createHttp();
   try {
-    const httpRequest = http.createHttp();
     const response = await httpRequest.request(url, {
       method: http.RequestMethod.GET,
       header: headers,
+      usingCache: false,
       connectTimeout: 10000,
       readTimeout: 10000
     });
-    httpRequest.destroy();
+    if (cookie !== getCookieHeader()) return null;
 
     if (response.responseCode === 200) {
       const json = JSON.parse(response.result as string) as ApiResponse<FavFolderListResponse>;
       if (json.code === 0 && json.data) {
-        return json.data.list || [];
+        const items = json.data.list ?? [];
+        if (page === 1 && items.length > 0) items[0].is_default = true;
+        return items;
       }
       logWarn(`[getCreatedFavFolders] API错误: code=${json.code}, msg=${json.message}`);
     }
@@ -108,6 +115,8 @@ export async function getCreatedFavFolders(upMid: number, page: number = 1, page
   } catch (err) {
     logError(`[getCreatedFavFolders] 异常: ${err}`);
     return null;
+  } finally {
+    httpRequest.destroy();
   }
 }
 
@@ -267,15 +276,16 @@ export async function getFavFolderResources(mediaId: number, page: number = 1, p
     'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8'
   };
 
+  const httpRequest = http.createHttp();
   try {
-    const httpRequest = http.createHttp();
     const response = await httpRequest.request(url, {
       method: http.RequestMethod.GET,
       header: headers,
+      usingCache: false,
       connectTimeout: 10000,
       readTimeout: 15000
     });
-    httpRequest.destroy();
+    if (cookie !== getCookieHeader()) return null;
 
     if (response.responseCode === 200) {
       const json = JSON.parse(response.result as string) as ApiResponse<FavResourceListResponse>;
@@ -291,90 +301,131 @@ export async function getFavFolderResources(mediaId: number, page: number = 1, p
   } catch (err) {
     logError(`[getFavFolderResources] 异常: ${err}`);
     return null;
+  } finally {
+    httpRequest.destroy();
   }
 }
 
-export async function deleteFavoriteFolder(id: number, cookie: string): Promise<boolean> {
-  const csrf = extractCsrfFromCookie(cookie);
-  if (!csrf || cookie !== getCookieHeader() || !Number.isSafeInteger(id) || id <= 0) return false;
+/** 创建列表的首个收藏夹由服务端保留，重命名后仍是默认项。attr 的最低位是私密，不是默认。 */
+export function isDefaultFavoriteFolder(item: FavFolderItem): boolean {
+  return item.is_default === true || item.title === '默认收藏夹';
+}
+
+function checkFavoriteSession(cookie: string): void {
+  if (!cookie.includes('SESSDATA=') || extractMidFromCookie(cookie) === '0' || !extractCsrfFromCookie(cookie)) {
+    throw new Error('登录凭据不完整，请重新登录');
+  }
+  if (cookie !== getCookieHeader()) throw new Error('登录会话已变更，请重试');
+}
+
+function updateFavoritesData(): void {
+  AppStorage.setOrCreate<number>('favoritesDataRevision', (AppStorage.get<number>('favoritesDataRevision') ?? 0) + 1);
+}
+
+/** 只读取当前账号创建的收藏夹。携带 aid 才能拿到每个文件夹的实际勾选状态。 */
+export async function getVideoFavoriteFolders(aid: number, cookie: string): Promise<FavFolderItem[]> {
+  checkFavoriteSession(cookie);
+  if (!Number.isSafeInteger(aid) || aid <= 0) throw new Error('视频编号无效');
+  const mid = extractMidFromCookie(cookie);
+  const headerCookie = await webInteractionCookie(cookie);
+  checkFavoriteSession(cookie);
   const request = http.createHttp();
   try {
-    const response = await request.request('https://api.bilibili.com/x/v3/fav/folder/del', {
-      method: http.RequestMethod.POST,
-      header: { 'Cookie': cookie, 'Referer': 'https://www.bilibili.com/',
-        'Content-Type': 'application/x-www-form-urlencoded' },
-      extraData: `media_ids=${id}&platform=web&csrf=${encodeURIComponent(csrf)}`,
-      connectTimeout: 10000, readTimeout: 10000
-    });
-    const body = JSON.parse(response.result as string) as ApiResponse<null>;
-    if (response.responseCode !== 200 || body.code !== 0) return false;
-    if (cookie === getCookieHeader()) {
-      AppStorage.setOrCreate('favoritesDataRevision', (AppStorage.get<number>('favoritesDataRevision') ?? 0) + 1);
+    const resp = await request.request(
+      `https://api.bilibili.com/x/v3/fav/folder/created/list-all?up_mid=${mid}&type=2&rid=${aid}`, {
+        method: http.RequestMethod.GET,
+        header: { 'Cookie': headerCookie, 'Referer': 'https://www.bilibili.com/', 'User-Agent': WEB_INTERACTION_UA },
+        usingCache: false, connectTimeout: 10000, readTimeout: 10000
+      });
+    checkFavoriteSession(cookie);
+    if (resp.responseCode !== 200) throw new Error('读取收藏夹失败，请重试');
+    const result = JSON.parse(resp.result as string) as ApiResponse<FavFolderListResponse>;
+    if (result.code !== 0 || !result.data) throw new Error(result.message || '读取收藏夹失败');
+    const folders = result.data.list ?? [];
+    const seen = new Set<number>();
+    if (!Array.isArray(folders) || (result.data.count > folders.length)) throw new Error('收藏夹列表不完整，请重试');
+    for (const item of folders) {
+      if (!Number.isSafeInteger(item.id) || item.id <= 0 || seen.has(item.id) || !item.title ||
+        (item.fav_state !== 0 && item.fav_state !== 1)) throw new Error('收藏状态不完整，请重试');
+      seen.add(item.id);
     }
-    return true;
+    return folders;
   } finally {
     request.destroy();
   }
 }
 
-/**
- * 批量操作收藏夹资源（收藏/取消收藏）
- * @param rid 资源 ID（视频为 aid）
- * @param type 资源类型（2=视频）
- * @param addMediaIds 要加入的收藏夹 mlid 列表（多个用逗号分隔）
- * @param delMediaIds 要移除的收藏夹 mlid 列表（多个用逗号分隔）
- */
-export async function batchDealFavResource(rid: number, type: number = 2, addMediaIds?: string, delMediaIds?: string): Promise<boolean> {
-  const cookie = getCookieHeader();
-  const csrf = extractCsrfFromCookie(cookie);
-  const mid = extractMidFromCookie(cookie);
-  if (!csrf || mid === '0') {
-    logWarn('[batchDealFavResource] 未登录');
-    return false;
-  }
-
-  let formData = `resources=${encodeURIComponent(`${rid}:${type}`)}&csrf=${csrf}`;
-  if (addMediaIds) {
-    formData += `&add_media_ids=${addMediaIds}`;
-  }
-  if (delMediaIds) {
-    formData += `&del_media_ids=${delMediaIds}`;
-  }
-
-  const headers: Record<string, string> = {
-    'Content-Type': 'application/x-www-form-urlencoded',
-    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/116.0.0.0 Safari/537.36',
-    'Referer': 'https://www.bilibili.com/',
-    'Cookie': cookie,
-    'X-Bili-Mid': mid
-  };
-
+async function postFavoriteChange<T>(path: string, data: string, cookie: string): Promise<T | undefined> {
+  checkFavoriteSession(cookie);
+  const headerCookie = await webInteractionCookie(cookie);
+  checkFavoriteSession(cookie);
+  const request = http.createHttp();
   try {
-    const httpRequest = http.createHttp();
-    const response = await httpRequest.request('https://api.bilibili.com/x/v3/fav/resource/batch-deal', {
+    const response = await request.request('https://api.bilibili.com/x/v3/fav/' + path, {
       method: http.RequestMethod.POST,
-      header: headers,
-      extraData: formData,
-      connectTimeout: 10000,
-      readTimeout: 10000
+      header: { 'Cookie': headerCookie, 'Referer': 'https://www.bilibili.com/', 'Origin': 'https://www.bilibili.com',
+        'User-Agent': WEB_INTERACTION_UA, 'Content-Type': 'application/x-www-form-urlencoded' },
+      extraData: data + '&platform=web&csrf=' + encodeURIComponent(extractCsrfFromCookie(cookie)),
+      connectTimeout: 10000, readTimeout: 10000
     });
-    httpRequest.destroy();
+    checkFavoriteSession(cookie);
+    if (response.responseCode !== 200) throw new Error('收藏请求未完成，请刷新后重试');
+    const body = JSON.parse(response.result as string) as ApiResponse<T>;
+    if (body.code !== 0) throw new Error(body.message || '收藏操作未完成，请刷新后重试');
+    updateFavoritesData();
+    return body.data;
+  } finally {
+    request.destroy();
+  }
+}
 
-    if (response.responseCode === 200) {
-      const json = JSON.parse(response.result as string) as ApiResponse<null>;
-      if (json.code === 0) {
-        AppStorage.setOrCreate('favoritesDataRevision', (AppStorage.get<number>('favoritesDataRevision') ?? 0) + 1);
-        logInfo(`[batchDealFavResource] 操作成功: rid=${rid}, add=${addMediaIds}, del=${delMediaIds}`);
-        return true;
-      }
-      logWarn(`[batchDealFavResource] API错误: code=${json.code}, msg=${json.message}`);
-    }
-    return false;
-  } catch (err) {
-    logError(`[batchDealFavResource] 异常: ${err}`);
+export async function createFavoriteFolder(title: string, isPrivate: boolean, cookie: string): Promise<FavFolderItem> {
+  const name = title.trim();
+  if (!name || name.length > 20) throw new Error('请输入 1 至 20 个字符的收藏夹名称');
+  const data = await postFavoriteChange<FavFolderItem>('folder/add',
+    `title=${encodeURIComponent(name)}&intro=&cover=&privacy=${isPrivate ? 1 : 0}`, cookie);
+  if (!data || !Number.isSafeInteger(data.id) || data.id <= 0) {
+    throw new Error('收藏夹已创建，请刷新列表查看');
+  }
+  return { id: data.id, title: data.title || name, attr: data.attr ?? (isPrivate ? 1 : 0),
+    media_count: data.media_count ?? 0, cover: data.cover, is_default: false, fav_state: 0 };
+}
+
+export async function deleteFavoriteFolder(id: number, cookie: string): Promise<boolean> {
+  if (!Number.isSafeInteger(id) || id <= 0) return false;
+  try {
+    await postFavoriteChange<null>('folder/del', 'media_ids=' + id, cookie);
+    return true;
+  } catch (_) {
     return false;
   }
 }
+
+/** 在一次请求里提交差异，不默认清空其他收藏夹。 */
+export async function batchDealFavResource(rid: number, type: number = 2, addMediaIds?: string, delMediaIds?: string,
+  cookie: string = getCookieHeader()): Promise<boolean> {
+  if (!Number.isSafeInteger(rid) || rid <= 0 || !Number.isSafeInteger(type) || type <= 0 ||
+    (!addMediaIds && !delMediaIds)) return false;
+  const ids = new Set<number>();
+  for (const value of [addMediaIds ?? '', delMediaIds ?? '']) {
+    if (!value) continue;
+    for (const part of value.split(',')) {
+      const id = Number(part);
+      if (!Number.isSafeInteger(id) || id <= 0 || String(id) !== part || ids.has(id)) return false;
+      ids.add(id);
+    }
+  }
+  let data = 'resources=' + encodeURIComponent(`${rid}:${type}`);
+  if (addMediaIds) data += '&add_media_ids=' + encodeURIComponent(addMediaIds);
+  if (delMediaIds) data += '&del_media_ids=' + encodeURIComponent(delMediaIds);
+  try {
+    await postFavoriteChange<null>('resource/batch-deal', data, cookie);
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
+
 
 /**
  * 格式化的时长（秒→mm:ss）

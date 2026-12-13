@@ -25,6 +25,24 @@ export class FavoritesDataService {
     return this.epoch;
   }
 
+  private async loadAllCreated(mid: number, epoch: number): Promise<FavFolderItem[] | null> {
+    const result: FavFolderItem[] = [];
+    const seen = new Set<number>();
+    for (let page = 1; ; page++) {
+      const items = await getCreatedFavFolders(mid, page, 20);
+      if (!items || epoch !== this.epoch || this.cookie !== (AppStorage.get<string>('biliCookie') ?? '') ||
+        this.revision !== (AppStorage.get<number>('favoritesDataRevision') ?? 0)) return null;
+      const previous = seen.size;
+      for (const item of items) {
+        if (seen.has(item.id)) continue;
+        seen.add(item.id);
+        result.push(item);
+      }
+      if (items.length < 20) return result;
+      if (seen.size === previous) return null;
+    }
+  }
+
   peekFolders(mid: number, index: number): FavFolderItem[] | undefined {
     this.scope(mid);
     return this.folders.get(index)?.items;
@@ -37,7 +55,7 @@ export class FavoritesDataService {
     if (pending) return pending;
     const cached = this.folders.get(index);
     if (!refresh && cached && Date.now() - cached.at < 60000) return Promise.resolve(cached.items);
-    const request = getCreatedFavFolders(mid);
+    const request = this.loadAllCreated(mid, epoch);
     const task = request.then((items: FavFolderItem[] | null) => {
       if (epoch !== this.epoch || this.cookie !== (AppStorage.get<string>('biliCookie') ?? '') ||
         this.revision !== (AppStorage.get<number>('favoritesDataRevision') ?? 0)) return null;
@@ -47,6 +65,7 @@ export class FavoritesDataService {
         const old = previous.find((entry: FavFolderItem) => entry.id === item.id);
         if (!old) return item;
         return { id: item.id, title: item.title, media_count: item.media_count,
+          is_default: item.is_default, attr: item.attr, type: item.type,
           cover: item.cover || old.cover, covers: item.covers?.length ? item.covers : old.covers };
       });
       this.folders.set(index, { items: merged, at: Date.now() });

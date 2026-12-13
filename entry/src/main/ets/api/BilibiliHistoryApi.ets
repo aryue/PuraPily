@@ -153,53 +153,37 @@ export class BilibiliHistoryApi {
     }
   }
 
-  /**
-   * 删除单条历史记录
-   * @param aid 视频aid（不是bvid）
-   * @param cookie 用户Cookie
-   */
-  async deleteHistoryItem(aid: number, cookie: string): Promise<boolean> {
-    const httpRequest = http.createHttp();
-    
-    try {
-      const url = `${this.baseUrl}/x/v2/history/delete`;
-      
-      logInfo('[BilibiliHistory] 删除历史记录, aid:', aid);
+  async deleteHistoryItem(key: string, cookie: string): Promise<boolean> {
+    if (!/^[a-z][a-z0-9_]*_[1-9][0-9]*$/.test(key)) return false;
+    return this.removeItem('/x/v2/history/delete', 'kid=' + encodeURIComponent(key), cookie);
+  }
 
-      const response = await httpRequest.request(url, {
+  async removeWatchLater(aid: number, cookie: string): Promise<boolean> {
+    if (!Number.isSafeInteger(aid) || aid <= 0) return false;
+    return this.removeItem('/x/v2/history/toview/del', 'aid=' + String(aid), cookie);
+  }
+
+  private async removeItem(path: string, target: string, cookie: string): Promise<boolean> {
+    const csrf = extractCsrfFromCookie(cookie);
+    if (!csrf || !cookie.includes('SESSDATA=')) return false;
+    const request = http.createHttp();
+    try {
+      const response = await request.request(this.baseUrl + path, {
         method: http.RequestMethod.POST,
         header: {
-          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
-          'Referer': 'https://www.bilibili.com/',
-          'Cookie': cookie,
+          'Cookie': cookie, 'Referer': 'https://www.bilibili.com/', 'User-Agent': 'Mozilla/5.0',
           'Content-Type': 'application/x-www-form-urlencoded'
         },
-        extraData: `aid=${aid}`,
-        connectTimeout: 10000,
-        readTimeout: 10000
+        extraData: target + '&csrf=' + encodeURIComponent(csrf),
+        connectTimeout: 10000, readTimeout: 10000
       });
-
-      if (response.responseCode !== 200) {
-        logError('[BilibiliHistory] 删除失败:', response.responseCode);
-        return false;
-      }
-
-      const result = JSON.parse(response.result as string) as BiliApiResponse;
-      const success = result.code === 0;
-      
-      if (success) {
-        logInfo('[BilibiliHistory] 删除成功');
-      } else {
-        logError('[BilibiliHistory] 删除失败:', result.message);
-      }
-      
-      return success;
-
-    } catch (error) {
-      logError('[BilibiliHistory] 删除历史记录异常:', JSON.stringify(error));
+      if (response.responseCode !== 200) return false;
+      const body = JSON.parse(response.result as string) as BiliApiResponse;
+      return body.code === 0;
+    } catch (_) {
       return false;
     } finally {
-      httpRequest.destroy();
+      request.destroy();
     }
   }
 

@@ -19,3 +19,28 @@ export function resizeImageUrl(url: string, width: number): string {
   const base: string = hasSuffix ? full.substring(0, at) : full;
   return base + `@${width}w`;
 }
+
+/** 预览与卡片使用相同的缓存键；尺寸指令必须在查询串之前。 */
+export function previewThumbnailUrl(url: string, width: number): string {
+  const base = originalImageUrl(url);
+  if (!isBiliImage(base)) return base;
+  const query = base.search(/[?#]/);
+  if (query < 0) return resizeImageUrl(base, width);
+  return resizeImageUrl(base.substring(0, query), width) + base.substring(query);
+}
+
+function isBiliImage(url: string): boolean {
+  return /^https?:\/\/(?:[a-z0-9-]+\.)*hdslb\.com\//i.test(url);
+}
+
+/** 去掉图床的缩略指令，不动路径中的 @、签名参数或第三方 URL。 */
+export function originalImageUrl(url: string): string {
+  if (!url) return '';
+  const full = url.startsWith('//') ? 'https:' + url : url;
+  if (!isBiliImage(full)) return full;
+  const query = full.search(/[?#]/);
+  const path = query < 0 ? full : full.substring(0, query);
+  const at = path.indexOf('@', path.lastIndexOf('/') + 1);
+  const source = at < 0 ? full : path.substring(0, at) + full.substring(path.length);
+  return source.replace(/^http:\/\//i, 'https://');
+}

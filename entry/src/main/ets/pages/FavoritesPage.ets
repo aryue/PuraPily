@@ -1,4 +1,7 @@
 import { setSeasonFollowed } from '../api/DynamicFollowApi';
+import { FavoriteFolderForm } from '../components/FavoriteFolderForm';
+import { SelectionDock, SwipeDelete } from '../components/SelectionDock';
+import { HomeRefreshIndicator } from '../components/HomeRefreshIndicator';
 import { FavoriteFollowPane } from '../components/FavoriteFollowPane';
 import { FavoritesDataService } from '../services/FavoritesDataService';
 import { extractMidFromCookie } from '../api/FeedbackService';
@@ -21,10 +24,7 @@ import { preferences } from '@kit.ArkData';
 import {
   batchDealFavResource, deleteFavoriteFolder, setCollectionFavorited, FavFolderItem,
   FavResourceItem,
-  getCreatedFavFolders,
-  getFavFolderResources,
-  formatDuration,
-  formatCount
+  isDefaultFavoriteFolder, getFavFolderResources
 } from '../api/FavoritesApi';
 import { getUserInfo, prefetchVideoPlayback } from '../api/BilibiliApi';
 import { hdsMaterial } from '@hms.hds.hdsMaterial';
@@ -33,6 +33,12 @@ import { motion } from '@kit.MultimodalAwarenessKit';
 import { StatusBarUtils } from '../utils/StatusBarUtils';
 import { VibrateUtils } from '../utils/VibrateUtils';
 import { HdsMiniBarButton } from '../components/infra/HdsMiniBarButton';
+
+export interface FavoriteFolderRoute {
+  folderId: number;
+  folderTitle: string;
+  ownerMid: number;
+}
 
 enum PageMode {
   FOLDER_LIST,
@@ -91,11 +97,16 @@ export struct FavoritesPage {
   @State tabPosition: number = 0;
   @State tabStripWidth: number = 0;
   private folderTabs: TabsController = new TabsController();
-  private detailPager: SwiperController = new SwiperController();
+  navParams: FavoriteFolderRoute | null = null;
+  private openingFolder: boolean = false;
+  private lastRevision: number = 0;
+  private disposed: boolean = false;
+  @StorageProp('navIndicatorHeight') bottomInset: number = 0;
+  @State private creating: boolean = false;
+  private savingFolder: boolean = false;
+  @State private refreshReady: boolean = false;
   private folderRequestVersion: number = 0;
-  @State private folderAnimating: boolean = false;
-  private pagerWidth: number = 0;
-  private currentIsCollection: boolean = false;
+  @State private pagerWidth: number = 0;
   @State currentFolderId: number = 0;
   @State currentFolderTitle: string = '';
   private readonly resourceDataSource = new FirstScreenDataSource<FavResourceItem>();
@@ -119,6 +130,7 @@ export struct FavoritesPage {
   private onCardFeedbackChange(): void {
     this.resourceList = this.resourceList.filter(item =>
       !VideoCardFeedback.isDismissed(item.bvid, item.upper ? String(item.upper.mid) : ''));
+    if (this.managing && this.pageMode === PageMode.FOLDER_DETAIL) this.reconcileSelection();
   }
   @State isLoadingResources: boolean = false;
   @State resourcePage: number = 1;
@@ -148,7 +160,7 @@ export struct FavoritesPage {
   @State tabExpandAnimated: boolean = false;
 
   private landscapeListener: mediaquery.MediaQueryListener | null = null;
-  private waterFlowScroller: Scroller = new Scroller();
+  private resourceScroller: ListScroller = new ListScroller();
   private folderScrollers: Scroller[] = [new Scroller(), new Scroller()];
 
   private folderScroller(index: number = this.activeTabIndex): Scroller {
@@ -167,20 +179,45 @@ export struct FavoritesPage {
   private bottomSafeHeight: number = 0;
   navHost: NavPageHost | null = null;
 
-  async aboutToAppear(): Promise<void> {
-    if (this.navHost) {
-      this.navHost.attach((): void => {}, (): void => {}, (): boolean => this.onBackPress());
+  aboutToAppear(): void {
+    this.disposed = false;
+    if (this.navParams) {
+      this.pageMode = PageMode.FOLDER_DETAIL;
+      this.currentFolderId = this.navParams.folderId;
+      this.currentFolderTitle = this.navParams.folderTitle;
     }
+    this.lastRevision = AppStorage.get<number>('favoritesDataRevision') ?? 0;
+    if (this.navHost) this.navHost.attach(() => this.onPageShown(), (): void => {}, (): boolean => this.onBackPress());
     this.initOrientation();
     this.checkImmersiveSupport();
-    await this.checkLoginState();
     this.initSmartGrip();
     this.setStatusBarTransparent();
     this.initBottomSafeHeight();
+    this.checkLoginState();
+  }
+
+  // 列表和详情各自保留滚动位置；只有后续页面真正改过收藏时才刷新。
+  private onPageShown(): void {
+    this.openingFolder = false;
+    const revision = AppStorage.get<number>('favoritesDataRevision') ?? 0;
+    if (this.lastRevision === revision || !this.isLoggedIn || !this.loginResolved || this.removing) return;
+    this.lastRevision = revision;
+    if (this.navParams) {
+      this.loadFolderResources(true);
+    } else {
+      this.loadFolders(0, true);
+    }
   }
 
   aboutToDisappear(): void {
+    this.disposed = true;
+    this.folderRequestVersion++;
+    this.folderPages[0].generation++;
     if (this.navHost) this.navHost.detach();
+    if (this.gripListenersInitialized) {
+      try { motion.off('holdingHandChanged', this.onGrip); } catch (_) {}
+      this.gripListenersInitialized = false;
+    }
     if (this.landscapeListener) {
       this.landscapeListener.off('change');
       this.landscapeListener = null;
@@ -249,15 +286,17 @@ export struct FavoritesPage {
     }
   }
 
+  private readonly onGrip = (data: number): void => {
+    if (data !== this.hand && (data === 1 || data === 2)) {
+      this.hand = data;
+      this.recalcSmartGripPosition();
+    }
+  };
+
   private initSmartGrip(): void {
     if (this.gripListenersInitialized) return;
     try {
-      motion.on('holdingHandChanged', (data: number) => {
-        if (data !== this.hand && (data === 1 || data === 2)) {
-          this.hand = data;
-          this.recalcSmartGripPosition();
-        }
-      });
+      motion.on('holdingHandChanged', this.onGrip);
       this.gripListenersInitialized = true;
     } catch (err) {
       logWarn('[Favorites] 初始化智感握持失败:', err);
@@ -284,11 +323,23 @@ export struct FavoritesPage {
     this.userMid = Number(extractMidFromCookie(cookie));
     if (this.userMid <= 0) {
       const user = await getUserInfo();
-      if (cookie !== (AppStorage.get<string>('biliCookie') ?? '')) return;
+      if (this.disposed || cookie !== (AppStorage.get<string>('biliCookie') ?? '')) return;
       if (!user?.isLogin) { this.isLoggedIn = false; this.loginResolved = true; return; }
       this.userMid = user.mid;
     }
     const cache = FavoritesDataService.getInstance();
+    if (this.navParams) {
+      this.loginResolved = true;
+      if (this.navParams.ownerMid !== this.userMid || !(this.currentFolderId > 0)) {
+        this.resourceError = '请返回收藏夹列表后重新打开';
+        return;
+      }
+      const cached = cache.peekResources(this.userMid, this.currentFolderId);
+      this.resourceList = cached?.items ?? [];
+      this.resourceHasMore = cached?.hasMore ?? true;
+      await this.loadFolderResources(true);
+      return;
+    }
     const items = cache.peekFolders(this.userMid, 0);
     if (items !== undefined) { this.folderPages[0].folders = items; this.folderPages[0].loaded = true; }
     this.folderPages = [...this.folderPages];
@@ -303,15 +354,21 @@ export struct FavoritesPage {
     this.folderPages = [new FavoriteFolderState(), new FavoriteFolderState()];
     this.resourceList = [];
     this.userMid = 0;
-    this.pageMode = PageMode.FOLDER_LIST;
+    this.creating = false;
+    this.savingFolder = false;
+    this.followKeys = [];
+    this.openingFolder = false;
+    this.isRefreshing = false;
+    this.isLoadingResources = false;
+    this.isLoadingMore = false;
     this.loginResolved = false;
-    this.detailPager.changeIndex(0, false);
     this.checkLoginState();
   }
 
   private async loadFolders(index: number = this.activeTabIndex, refresh: boolean = false): Promise<void> {
     const state = this.folderPages[index];
-    if (state.loading) return;
+    if (state.loading && !refresh) return;
+    const revision = AppStorage.get<number>('favoritesDataRevision') ?? 0;
     const generation = ++state.generation;
     state.loading = true;
     state.error = '';
@@ -320,7 +377,9 @@ export struct FavoritesPage {
       const folders = await FavoritesDataService.getInstance().loadFolders(this.userMid, index, refresh);
       if (state !== this.folderPages[index] || generation !== state.generation ||
         this.sessionCookie !== (AppStorage.get<string>('biliCookie') ?? '')) return;
+      if (revision !== (AppStorage.get<number>('favoritesDataRevision') ?? 0)) return;
       if (folders) {
+        this.lastRevision = revision;
         state.folders = folders;
         state.loaded = true;
       } else {
@@ -335,11 +394,15 @@ export struct FavoritesPage {
       state.refreshing = false;
       this.folderPages = [...this.folderPages];
     }
-    if (state.loaded) this.loadAllFolderCovers(index, generation);
+    if (state.loaded && !state.error) {
+      if (this.managing && this.activeTabIndex === index) this.reconcileSelection();
+      this.loadAllFolderCovers(index, generation);
+    }
   }
 
   private async loadAllFolderCovers(index: number, generation: number): Promise<void> {
     const state = this.folderPages[index];
+    const revision = AppStorage.get<number>('favoritesDataRevision') ?? 0;
     const folders = state.folders.slice(0, 6);
     for (const folder of folders) {
       if (generation !== state.generation || state !== this.folderPages[index]) return;
@@ -347,14 +410,15 @@ export struct FavoritesPage {
       try {
         const result = await getFavFolderResources(folder.id, 1, 3);
         if (generation !== state.generation || state !== this.folderPages[index] ||
+          revision !== (AppStorage.get<number>('favoritesDataRevision') ?? 0) ||
           this.sessionCookie !== (AppStorage.get<string>('biliCookie') ?? '')) return;
         if (result && result.medias) {
           const covers = result.medias.map(item => item.cover).filter(cover => cover.length > 0);
           while (covers.length > 0 && covers.length < 3) covers.push(covers[0]);
           if (covers.length > 0) {
-            state.folders = state.folders.map(item => item.id === folder.id ? {
-              id: item.id, title: item.title, cover: item.cover, covers: covers, media_count: item.media_count
-            } : item);
+            // 保留默认夹标记等元数据，不能只重建显示字段。
+            folder.covers = covers;
+            state.folders = state.folders.slice();
             FavoritesDataService.getInstance().rememberFolders(this.userMid, index, state.folders);
             this.folderPages = [...this.folderPages];
           }
@@ -376,57 +440,65 @@ export struct FavoritesPage {
   }
 
   private async onFolderClick(folder: FavFolderItem): Promise<void> {
-    if (this.folderAnimating) return;
-    this.folderRequestVersion++;
-    this.currentIsCollection = folder.type === 21;
-    this.currentFolderId = folder.id;
-    this.currentFolderTitle = folder.title;
-    const cached = this.currentIsCollection ? undefined : FavoritesDataService.getInstance().peekResources(this.userMid, folder.id);
-    this.resourceList = cached?.items ?? [];
-    this.resourcePage = 1;
-    this.resourceHasMore = cached?.hasMore ?? true;
-    this.resourceError = '';
-    this.pageMode = PageMode.FOLDER_DETAIL;
-    this.showBackToTop = false;
-    this.detailPager.changeIndex(1, true);
-    await this.loadFolderResources(true);
+    if (this.openingFolder || this.managing || this.removing || !this.isLoggedIn || !(folder.id > 0)) return;
+    this.openingFolder = true;
+    const params: FavoriteFolderRoute = { folderId: folder.id, folderTitle: folder.title, ownerMid: this.userMid };
+    try {
+      await AppNavigation.pushUrl({ url: 'pages/FavoriteFolderPage', params: params });
+    } catch (_) {
+      this.openingFolder = false;
+      this.getUIContext().getPromptAction().showToast({ message: '无法打开收藏夹' });
+    }
+  }
+
+  private folderCreated(folder: FavFolderItem): void {
+    this.creating = false;
+    if (this.disposed || this.sessionCookie !== (AppStorage.get<string>('biliCookie') ?? '')) return;
+    const state = this.folderPages[0];
+    if (!state.folders.some(item => item.id === folder.id)) {
+      state.folders = [...state.folders, folder];
+      state.loaded = true;
+      this.folderPages = [...this.folderPages];
+    }
+    this.loadFolders(0, true);
   }
 
   private async loadFolderResources(isRefresh: boolean): Promise<void> {
-    if (this.currentFolderId === 0) return;
-    const version = this.folderRequestVersion;
+    if (this.disposed || !this.isLoggedIn || !(this.currentFolderId > 0) || this.navParams?.ownerMid !== this.userMid ||
+      this.sessionCookie !== (AppStorage.get<string>('biliCookie') ?? '')) return;
+    const revision = AppStorage.get<number>('favoritesDataRevision') ?? 0;
+    const page = isRefresh ? 1 : this.resourcePage + 1;
     if (!isRefresh) {
       if (!this.resourceHasMore || this.isLoadingMore || this.isLoadingResources) return;
       this.isLoadingMore = true;
     } else {
       this.isLoadingResources = true;
       this.resourceError = '';
-      this.resourcePage = 1;
+      this.isLoadingMore = false;
     }
+    const version = ++this.folderRequestVersion;
     try {
       const result = await getFavFolderResources(
         this.currentFolderId,
-        this.resourcePage,
+        page,
         20,
-        'mtime',
-        '', this.currentIsCollection
+        'mtime'
       );
       if (version !== this.folderRequestVersion || this.pageMode !== PageMode.FOLDER_DETAIL ||
         this.sessionCookie !== (AppStorage.get<string>('biliCookie') ?? '')) return;
+      if (revision !== (AppStorage.get<number>('favoritesDataRevision') ?? 0)) return;
       if (result) {
+        this.lastRevision = revision;
+        this.resourcePage = page;
         const medias = result.medias || [];
         if (isRefresh) {
           this.resourceList = medias;
-          if (!this.currentIsCollection) FavoritesDataService.getInstance().rememberResources(this.userMid, this.currentFolderId, medias, result.has_more || false);
+          FavoritesDataService.getInstance().rememberResources(this.userMid, this.currentFolderId, medias, result.has_more || false);
+          if (this.managing) this.reconcileSelection();
         } else {
-          const merged: FavResourceItem[] = [];
-          for (let i = 0; i < this.resourceList.length; i++) {
-            merged.push(this.resourceList[i]);
-          }
-          for (let i = 0; i < medias.length; i++) {
-            merged.push(medias[i]);
-          }
-          this.resourceList = merged;
+          // 删除会改变下一页的起点；回读边界页时按资源类型和 ID 去重。
+          const existing = new Set<string>(this.resourceList.map(item => this.resourceKey(item)));
+          this.resourceList = this.resourceList.concat(medias.filter(item => !existing.has(this.resourceKey(item))));
         }
         this.resourceHasMore = result.has_more || false;
       } else {
@@ -439,23 +511,19 @@ export struct FavoritesPage {
       let error = err as Error;
       this.resourceError = '加载失败，点击重试';
       logError(`[FavoritesPage] loadFolderResources异常: ${error.message}`);
+    } finally {
+      if (version === this.folderRequestVersion) {
+        this.isLoadingResources = false;
+        this.isLoadingMore = false;
+        this.isRefreshing = false;
+      }
     }
-    if (version !== this.folderRequestVersion) return;
-    this.isLoadingResources = false;
-    this.isLoadingMore = false;
   }
 
   private async onLoadMore(): Promise<void> {
     if (this.isLoadingResources || this.isLoadingMore || !this.resourceHasMore ||
       this.pageMode !== PageMode.FOLDER_DETAIL) return;
-    this.resourcePage++;
-    await this.loadFolderResources(false);
-  }
-
-  private goBackToFolderList(): void {
-    if (this.folderAnimating) return;
-    this.folderRequestVersion++;
-    this.detailPager.changeIndex(0, true);
+    if (!this.removing) await this.loadFolderResources(false);
   }
 
   private goToVideo(video: FavResourceItem): void {
@@ -480,7 +548,15 @@ export struct FavoritesPage {
   @State private removing: boolean = false;
   @State private selectedKeys: string[] = [];
   @State private followRefresh: number = 0;
-  private followKeys: string[] = [];
+  @State private followKeys: string[] = [];
+
+  private enterManagement(): void {
+    if (this.removing || this.managing) return;
+    if (this.pageMode === PageMode.FOLDER_DETAIL) {
+      try { this.resourceScroller.closeAllSwipeActions(); } catch (_) {}
+    }
+    this.managing = true;
+  }
 
   private endManagement(): void {
     this.managing = false;
@@ -488,7 +564,7 @@ export struct FavoritesPage {
   }
 
   private folderKey(folder: FavFolderItem): string {
-    return folder.title === '默认收藏夹' ? '' : `folder:${folder.id}`;
+    return !(folder.id > 0) || isDefaultFavoriteFolder(folder) ? '' : `folder:${folder.id}`;
   }
 
   private resourceKey(item: FavResourceItem): string {
@@ -497,40 +573,70 @@ export struct FavoritesPage {
 
   private toggleKey(key: string): void {
     if (!key || this.removing) return;
-    this.managing = true;
+    this.enterManagement();
     this.selectedKeys = this.selectedKeys.includes(key) ? this.selectedKeys.filter(value => value !== key) :
       [...this.selectedKeys, key];
   }
 
-  private selectAll(): void {
-    const keys = this.pageMode === PageMode.FOLDER_DETAIL ? this.resourceList.map(item => this.resourceKey(item)) :
-      this.activeTabIndex === 1 ? this.followKeys : this.folderPages[0].folders.map(item => this.folderKey(item)).filter(key => !!key);
-    this.selectedKeys = keys.every(key => this.selectedKeys.includes(key)) ? [] : [...keys];
+  private selectableKeys(): string[] {
+    if (this.pageMode === PageMode.FOLDER_DETAIL) {
+      // VideoListItem 隐藏的反馈项不应被全选后误删。
+      return this.resourceList.filter(item => item.id > 0 &&
+        !VideoCardFeedback.isDismissed(item.bvid, item.upper ? String(item.upper.mid) : ''))
+        .map(item => this.resourceKey(item));
+    }
+    if (this.activeTabIndex === 1) return this.followKeys;
+    return this.folderPages[0].folders.map(item => this.folderKey(item)).filter(key => !!key);
   }
 
-  private async confirmRemoval(): Promise<void> {
-    if (this.removing || this.selectedKeys.length === 0) return;
-    const keys = this.selectedKeys.slice();
+  private reconcileSelection(): void {
+    if (!this.managing || this.removing) return;
+    const keys = new Set<string>(this.selectableKeys());
+    if (keys.size === 0) this.endManagement();
+    else this.selectedKeys = this.selectedKeys.filter(key => keys.has(key));
+  }
+
+  private selectAll(): void {
+    if (this.removing) return;
+    const keys = this.selectableKeys();
+    this.selectedKeys = this.selectedKeys.length === keys.length ? [] : keys.slice();
+  }
+
+  private async confirmRemoval(singleKey: string = ''): Promise<void> {
+    if (this.removing || this.disposed || !this.isLoggedIn || (singleKey && this.managing)) return;
+    const available = new Set<string>(this.selectableKeys());
+    const keys = (singleKey ? [singleKey] : this.selectedKeys).filter(key => available.has(key));
+    if (keys.length === 0) return;
     const folderId = this.currentFolderId;
     const cookie = this.sessionCookie;
+    const resources = keys[0].startsWith('resource:');
+    const folders = keys[0].startsWith('folder:');
+    if (resources) {
+      try { this.resourceScroller.closeAllSwipeActions(); } catch (_) {}
+    }
     this.removing = true;
+    let reloadFollow = false;
     try {
-      const message = keys[0].startsWith('folder:') ? '删除收藏夹会同时移除夹内收藏。' :
-        keys[0].startsWith('resource:') ? '从当前收藏夹移除所选内容。' : '取消所选作品的追更。';
+      const message = folders ? '删除收藏夹会同时移除夹内收藏，此操作无法撤销。' :
+        resources ? '仅从「' + this.currentFolderTitle + '」移除，其他收藏夹不受影响。' : '取消所选作品的追更。';
+      const action = folders ? '删除' : resources ? '移除' : '取消追更';
       const answer = await this.getUIContext().getPromptAction().showDialog({
-        title: `移除选中的 ${keys.length} 项？`, message: message,
-        buttons: [{ text: '取消', color: this.isDarkMode ? '#FFFFFF' : '#18191C' }, { text: '确定', color: '#E24757' }]
+        title: action + ' ' + keys.length + ' 项？', message: message,
+        buttons: [{ text: '取消', color: this.isDarkMode ? '#FFFFFF' : '#18191C' }, { text: action, color: '#E24757' }]
       });
       if (answer.index !== 1) return;
-      const removed: string[] = [];
+      const removed = new Set<string>();
+      const valid = new Set<string>(this.selectableKeys());
       for (const key of keys) {
-        if (cookie !== (AppStorage.get<string>('biliCookie') ?? '')) return;
+        if (this.disposed || cookie !== (AppStorage.get<string>('biliCookie') ?? '') || cookie !== this.sessionCookie) return;
+        if (!valid.has(key)) continue;
         const fields = key.split(':');
         const id = Number(fields[1]);
+        if (!(id > 0)) continue;
         let success = false;
         try {
           if (fields[0] === 'resource') {
-            success = await batchDealFavResource(id, Number(fields[2]), undefined, String(folderId));
+            success = await batchDealFavResource(id, Number(fields[2]), undefined, String(folderId), cookie);
           } else if (fields[0] === 'show') {
             await setSeasonFollowed(id, false, cookie);
             success = true;
@@ -541,40 +647,47 @@ export struct FavoritesPage {
             success = await deleteFavoriteFolder(id, cookie);
           }
         } catch (_) {}
-        if (success) removed.push(key);
+        if (success) removed.add(key);
       }
-      if (cookie !== this.sessionCookie) return;
-      this.selectedKeys = keys.filter(key => !removed.includes(key));
-      if (removed.length > 0) {
-        if (keys[0].startsWith('resource:')) {
-          this.resourceList = this.resourceList.filter(item => !removed.includes(this.resourceKey(item)));
-          await this.loadFolderResources(true);
-          await this.loadFolders(0, true);
-        } else if (keys[0].startsWith('folder:')) {
-          this.folderPages[0].folders = this.folderPages[0].folders.filter(item => !removed.includes(this.folderKey(item)));
+      if (this.disposed || cookie !== this.sessionCookie || cookie !== (AppStorage.get<string>('biliCookie') ?? '')) return;
+      const failed = keys.filter(key => !removed.has(key));
+      if (!singleKey) this.selectedKeys = failed;
+      if (removed.size > 0) {
+        if (resources) {
+          this.folderRequestVersion++;
+          this.isLoadingResources = false;
+          this.isLoadingMore = false;
+          this.isRefreshing = false;
+          this.lastRevision = AppStorage.get<number>('favoritesDataRevision') ?? 0;
+          this.resourceList = this.resourceList.filter(item => !removed.has(this.resourceKey(item)));
+          if (this.resourceHasMore) {
+            this.resourcePage = Math.floor(this.resourceList.length / 20);
+            if (!this.resourceList.length) this.loadFolderResources(true);
+          }
+        } else if (folders) {
+          this.folderPages[0].folders = this.folderPages[0].folders.filter(item => !removed.has(this.folderKey(item)));
           this.folderPages = [...this.folderPages];
-          await this.loadFolders(0, true);
+          this.loadFolders(0, true);
         } else {
-          this.followRefresh++;
+          reloadFollow = true;
         }
       }
-      if (this.selectedKeys.length === 0) this.endManagement();
-      this.getUIContext().getPromptAction().showToast({ message: this.selectedKeys.length > 0 ?
-        `已移除 ${removed.length} 项，${this.selectedKeys.length} 项失败` : `已移除 ${removed.length} 项` });
+      if (failed.length === 0) this.endManagement();
+      this.getUIContext().getPromptAction().showToast({ message: failed.length > 0 ?
+        '已' + action + ' ' + removed.size + ' 项，' + failed.length + ' 项失败' : '已' + action + ' ' + removed.size + ' 项' });
     } catch (_) {
       // The system back action can dismiss the confirmation dialog.
     } finally {
       this.removing = false;
+      if (reloadFollow) this.followRefresh++;
+      else if (!this.disposed && this.managing) this.reconcileSelection();
     }
   }
 
   onBackPress(): boolean {
-    if (this.removing) return true;
+    if (this.removing || this.savingFolder) return true;
+    if (this.creating) { this.creating = false; return true; }
     if (this.managing) { this.endManagement(); return true; }
-    if (this.pageMode === PageMode.FOLDER_DETAIL) {
-      this.goBackToFolderList();
-      return true;
-    }
     return false;
   }
 
@@ -645,30 +758,59 @@ export struct FavoritesPage {
 
   // ==================== Build ====================
 
+  @Builder
+  private createFolderSheet() {
+    FavoriteFolderForm({
+      canSubmit: () => this.creating && !this.disposed && this.isLoggedIn &&
+        this.sessionCookie === (AppStorage.get<string>('biliCookie') ?? ''),
+      onBusy: (busy: boolean) => { this.savingFolder = busy; },
+      onCreated: (folder: FavFolderItem) => this.folderCreated(folder),
+      onCancel: () => { this.creating = false; }
+    })
+  }
+
   build() {
-    Stack() {
-      Swiper(this.detailPager) {
-        Column() { this.FolderScene(false) }.width('100%').height('100%')
-        Column() { this.FolderScene(true) }.width('100%').height('100%')
-      }.width('100%').height('100%').loop(false).indicator(false).cachedCount(1)
-        .duration(300).curve(Curve.Friction).disableSwipe(this.managing || this.pageMode === PageMode.FOLDER_LIST)
-        .onAnimationStart(() => { this.folderAnimating = true; })
-        .onAnimationEnd((index: number) => {
-          this.folderAnimating = false;
-          if (index === 0) {
-            this.folderRequestVersion++;
-            this.pageMode = PageMode.FOLDER_LIST;
-            this.showBackToTop = Math.abs(this.folderScroller().currentOffset()?.yOffset ?? 0) > 300;
-            this.currentFolderId = 0;
-            this.currentFolderTitle = '';
-            this.resourceList = [];
-            this.isLoadingResources = false;
-            this.isLoadingMore = false;
-          }
+    Stack({ alignContent: Alignment.Bottom }) {
+      this.FolderScene(this.pageMode === PageMode.FOLDER_DETAIL)
+      if (this.managing) {
+        SelectionDock({
+          allSelected: this.selectedKeys.length > 0 && this.selectedKeys.length === this.selectableKeys().length,
+          selectedCount: this.selectedKeys.length, busy: this.removing,
+          label: this.pageMode === PageMode.FOLDER_DETAIL ? '移除' : this.activeTabIndex === 1 ? '取消追更' : '删除',
+          onSelectAll: () => this.selectAll(), onConfirm: () => { this.confirmRemoval(); }
         })
-      if (!this.managing) { this.FloatButtonLayer() }
+      } else {
+        this.FloatButtonLayer()
+      }
     }.width('100%').height('100%')
       .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
+      .bindSheet($$this.creating, this.createFolderSheet(), {
+        height: SheetSize.FIT_CONTENT, showClose: false, preferType: SheetType.BOTTOM,
+        shouldDismiss: (action: SheetDismiss) => { if (!this.savingFolder) action.dismiss(); }
+      })
+  }
+
+  // 两侧均为固定槽位，不依赖当前 tab、登录状态或列表加载结果。窄窗先收紧管理按钮，
+  // 再缩短返回键后的留白。320vp 时两侧各 88，两个标签各 52，保留 16fp 字号。
+  private folderActionsWidth(): number {
+    return Math.min(108, Math.max(88, (this.pagerWidth - 24 - 16 - 104) / 2));
+  }
+
+  private folderBackWidth(): number {
+    return Math.min(this.folderActionsWidth(), Math.max(40, this.pagerWidth - 24 - 16 - 104 - this.folderActionsWidth()));
+  }
+
+  @Builder
+  private ManageButton(controlWidth: number) {
+    if (this.managing || this.selectableKeys().length > 0) {
+      HeaderGlassControl({ label: this.managing ? '完成' : '管理', controlWidth: controlWidth, controlId: 'favorites-manage',
+        actionEnabled: !this.removing,
+        onActivate: () => { if (this.managing) this.endManagement(); else this.enterManagement(); } }) {
+        Text(this.managing ? '完成' : '管理').fontSize(14).maxFontScale(controlWidth < 48 ? 1.15 : 1.35)
+          .fontColor(this.managing ? (this.isDarkMode ? '#FF94B3' : '#C03664') : (this.isDarkMode ? '#F2F4F8' : '#18191C'))
+          .hitTestBehavior(HitTestMode.None)
+      }
+    }
   }
 
   @Builder
@@ -677,7 +819,13 @@ export struct FavoritesPage {
       PageWallpaper()
       Column() {
         if (detail) {
-          this.FolderDetailView()
+          if (!this.loginResolved) {
+            this.InitialLoadingView()
+          } else if (!this.isLoggedIn) {
+            this.NotLoggedInView()
+          } else {
+            this.FolderDetailView()
+          }
         } else {
             Tabs({ controller: this.folderTabs, index: this.activeTabIndex }) {
               TabContent() { this.FolderPane(0) }
@@ -688,9 +836,12 @@ export struct FavoritesPage {
                   this.NotLoggedInView()
                 } else {
                   FavoriteFollowPane({ cookie: this.favoriteSession, scroller: this.folderScroller(1),
-                    columns: this.columnCount, managing: this.managing, selectedKeys: this.selectedKeys, refreshToken: this.followRefresh,
+                    columns: this.columnCount, managing: this.managing, removing: this.removing, selectedKeys: this.selectedKeys, refreshToken: this.followRefresh,
                     onSelect: (key: string) => this.toggleKey(key),
-                    onKeys: (keys: string[]) => { this.followKeys = keys; },
+                    onKeys: (keys: string[]) => {
+                      this.followKeys = keys;
+                      if (this.activeTabIndex === 1) this.reconcileSelection();
+                    },
                     active: this.activeTabIndex === 1,
                     onScrollTopChange: (visible: boolean) => {
                       if (this.activeTabIndex === 1) this.showBackToTop = visible;
@@ -714,32 +865,40 @@ export struct FavoritesPage {
       Column() {
         PageHeader({ withTabs: !detail, scopeId: 'favorites-header-native-scope' }) {
           Column() {
-            Row({ space: 12 }) {
-              HeaderBackButton({ onBack: () => {
-                this.triggerHaptic();
-                if (this.removing) return;
-                if (this.managing) this.endManagement();
-                else if (detail) this.goBackToFolderList();
-                else AppNavigation.back();
-              } })
+            Row({ space: 8 }) {
+              Row() {
+                HeaderBackButton({ onBack: () => {
+                  this.triggerHaptic();
+                  if (!this.onBackPress()) AppNavigation.back();
+                } })
+              }.width(detail || this.managing ? 40 : this.folderBackWidth())
               if (this.managing) {
-                Text(`已选 ${this.selectedKeys.length} 项`).layoutWeight(1).fontColor(this.isDarkMode ? Color.White : Color.Black)
-                Button('全选').backgroundColor(Color.Transparent)
-                  .fontColor(this.isDarkMode ? Color.White : Color.Black)
-                  .onClick(() => this.selectAll()).enabled(!this.removing)
-                Button(this.activeTabIndex === 1 && !detail ? '取消追更' : '删除')
-                  .backgroundColor(Color.Transparent).fontColor('#FB7299')
-                  .enabled(!this.removing && this.selectedKeys.length > 0).onClick(() => this.confirmRemoval())
+                Text('已选择 ' + this.selectedKeys.length + ' 项').layoutWeight(1).fontSize(18).fontWeight(FontWeight.Bold)
+                  .fontColor(this.isDarkMode ? '#F2F4F8' : '#18191C').maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
               } else if (!detail) {
                 this.TabBar()
               } else {
-              Text(this.currentFolderTitle)
-                .fontSize(20).fontWeight(FontWeight.Medium).maxLines(1)
-                .textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
-                .fontColor(this.isDarkMode ? '#F2F4F8' : '#18191C')
+                Text(this.currentFolderTitle)
+                  .fontSize(20).fontWeight(FontWeight.Medium).maxLines(1)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
+                  .fontColor(this.isDarkMode ? '#F2F4F8' : '#18191C')
+              }
+              if (!detail && !this.managing) {
+                Row({ space: 8 }) {
+                  if (this.activeTabIndex === 0 && this.isLoggedIn && this.loginResolved) {
+                    HeaderGlassControl({ label: '新建收藏夹', controlId: 'favorites-create',
+                      onActivate: () => { this.creating = true; } }) {
+                      Text('+').fontSize(24).maxFontScale(1.2).fontColor(this.isDarkMode ? '#F2F4F8' : '#18191C')
+                        .hitTestBehavior(HitTestMode.None)
+                    }
+                  }
+                  this.ManageButton(this.folderActionsWidth() - 48)
+                }.width(this.folderActionsWidth()).justifyContent(FlexAlign.End)
+              } else {
+                this.ManageButton(60)
               }
             }.width('100%').height(48 + this.globalStatusBarHeight)
-              .padding({ left: 16, right: 16, top: this.globalStatusBarHeight })
+              .padding({ left: 12, right: 12, top: this.globalStatusBarHeight })
           }.width('100%')
         }
       }.width('100%').position({ x: 0, y: 0 }).zIndex(3)
@@ -822,9 +981,17 @@ export struct FavoritesPage {
   // ==================== 收藏夹列表内容 ====================
 
   @Builder
+  private refreshIndicator() {
+    HomeRefreshIndicator({
+      topInset: this.globalStatusBarHeight + 56, ready: this.refreshReady, color: this.customThemeColor,
+      refreshing: this.pageMode === PageMode.FOLDER_DETAIL ? this.isRefreshing : this.folderPages[0].refreshing
+    })
+  }
+
+  @Builder
   FolderContent(index: number) {
     Column() {
-      Refresh({ refreshing: $$this.folderPages[index].refreshing }) {
+      Refresh({ refreshing: $$this.folderPages[index].refreshing, builder: this.refreshIndicator() }) {
         WaterFlow({ scroller: this.folderScroller(index) }) {
           LazyForEach(this.folderSources[index], (item: FavFolderItem) => {
             FlowItem() {
@@ -832,10 +999,11 @@ export struct FavoritesPage {
             }
             .width('100%')
             .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
-          }, (item: FavFolderItem) => `${item.id}:${item.cover || ''}:${item.covers?.join(',') || ''}`)
+          }, (item: FavFolderItem) => `${item.id}:${item.title}:${item.media_count}:${this.folderKey(item)}:${item.cover || ''}:${item.covers?.join(',') || ''}`)
         }
         .columnsTemplate(this.columnCount === 2 ? '1fr 1fr' : '1fr')
         .contentStartOffset(this.globalStatusBarHeight + 48)
+        .contentEndOffset(this.bottomInset + 72)
         .columnsGap(this.cardListMargin)
         .rowsGap(this.cardListMargin + 8)
         .width('100%')
@@ -852,11 +1020,9 @@ export struct FavoritesPage {
           }
         })
       }
-      .onRefreshing(() => {
-        this.loadFolders(index, true).finally(() => {
-          this.folderPages[index].refreshing = false;
-        });
-      })
+      .pullToRefresh(!this.managing && !this.removing)
+      .onStateChange((status: RefreshStatus) => { this.refreshReady = status === RefreshStatus.OverDrag; })
+      .onRefreshing(() => { this.loadFolders(index, true); })
       .width('100%')
       .layoutWeight(1)
       .backgroundColor('transparent')
@@ -884,116 +1050,150 @@ export struct FavoritesPage {
 
   @Builder
   TabBar() {
-    Stack({ alignContent: Alignment.BottomStart }) {
-      Row() {
-        ForEach(['收藏夹', '追更'], (title: string, index: number) => {
-          Column() {
-            Text(title).fontSize(16).maxLines(1)
-              .fontWeight(Math.round(this.tabPosition) === index ? FontWeight.Bold : FontWeight.Medium)
-              .fontColor(Math.round(this.tabPosition) === index ? '#FB7299' : (this.isDarkMode ? '#F2F3F5' : '#30343B'))
-          }.layoutWeight(1).height(40).justifyContent(FlexAlign.End).padding({ bottom: 10 })
-            .onClick(() => { this.triggerHaptic(); this.folderTabs.changeIndex(index); })
-        }, (title: string) => title)
-      }.width('100%')
-      Row().width(16).height(3).borderRadius(2).backgroundColor('#FB7299')
-        .translate({ x: this.tabStripWidth * (this.tabPosition + 0.5) / 2 - 8, y: -3 })
-        .hitTestBehavior(HitTestMode.None)
-    }.height(40).layoutWeight(1)
-      .onSizeChange((_old: SizeOptions, size: SizeOptions) => { this.tabStripWidth = Number(size.width); })
+    Row() {
+      Stack({ alignContent: Alignment.BottomStart }) {
+        Row() {
+          ForEach(['收藏夹', '追更'], (title: string, index: number) => {
+            Column() {
+              Text(title).fontSize(16).maxLines(1).minFontSize(12).maxFontSize(16)
+                .width('100%').textAlign(TextAlign.Center).id('favorites-tab-' + index)
+                .fontWeight(Math.round(this.tabPosition) === index ? FontWeight.Bold : FontWeight.Medium)
+                .fontColor(Math.round(this.tabPosition) === index ? '#FB7299' : (this.isDarkMode ? '#F2F3F5' : '#30343B'))
+            }.layoutWeight(1).height(40).justifyContent(FlexAlign.End).padding({ bottom: 10 })
+              .onClick(() => { this.triggerHaptic(); this.folderTabs.changeIndex(index); })
+          }, (title: string) => title)
+        }.width('100%')
+        Row().width(16).height(3).borderRadius(2).backgroundColor('#FB7299')
+          .translate({ x: this.tabStripWidth * (this.tabPosition + 0.5) / 2 - 8, y: -3 })
+          .hitTestBehavior(HitTestMode.None)
+      }.height(40).width('100%').constraintSize({ maxWidth: 160 })
+        .onSizeChange((_old: SizeOptions, size: SizeOptions) => { this.tabStripWidth = Number(size.width); })
+    }.height(40).layoutWeight(1).justifyContent(FlexAlign.Center)
   }
 
   // ==================== 收藏夹卡片 ====================
 
   @Builder
+  private folderSelection(folder: FavFolderItem) {
+    Stack() {
+      if (!this.folderKey(folder)) {
+        Row().width(14).height(1.5).borderRadius(1).rotate({ angle: -45 })
+          .backgroundColor(this.isDarkMode ? '#A2A7AF' : '#838990').id('favorites-protected-' + folder.id)
+      } else if (this.selectedKeys.includes(this.folderKey(folder))) {
+        Image($r('app.media.ref_check')).width(15).height(15).fillColor(Color.White)
+      }
+    }.width(21).height(21).borderRadius(11)
+      .position({ x: 6, y: (144 - 21) / 2 })
+      .border({ width: 1, color: this.selectedKeys.includes(this.folderKey(folder)) ? '#FB7299' :
+        (this.isDarkMode ? '#C0C6CE' : '#777D85') })
+      .backgroundColor(this.selectedKeys.includes(this.folderKey(folder)) ? '#FB7299' : Color.Transparent)
+      .translate({ x: this.managing ? 0 : -32 }).opacity(this.managing ? 1 : 0)
+      .animation({ duration: this.da ? 0 : 220, curve: Curve.FastOutSlowIn,
+        expectedFrameRateRange: { min: 60, max: 120, expected: 120 } })
+      .id('favorites-check-' + folder.id)
+      .hitTestBehavior(HitTestMode.None).accessibilityLevel('no-hide-descendants')
+  }
+
+  @Builder
   FolderCard(folder: FavFolderItem) {
     PageSurface({ radius: this.cardListBorderRadius }) {
-
-    Row() {
-      if (this.managing && this.folderKey(folder)) {
-        Text(this.selectedKeys.includes(this.folderKey(folder)) ? '☑' : '○').fontColor(this.customThemeColor)
-      }
-      Stack() {
-        if (folder.cover) {
-          Image(resizeImageUrl(this.getCoverByIndex(folder, 2), 640)).autoResize(true)
-            .width(160)
-            .height(120)
-            .borderRadius(this.cardListBorderRadius)
-            .objectFit(ImageFit.Cover)
-            .border({ width: 1, color: this.isDarkMode ? '#33FFFFFF' : '#33000000' })
-            .offset({ x: 24, y: 18 })
-            .opacity(0.20)
-
-          Image(resizeImageUrl(this.getCoverByIndex(folder, 1), 640)).autoResize(true)
-            .width(160)
-            .height(120)
-            .borderRadius(this.cardListBorderRadius)
-            .objectFit(ImageFit.Cover)
-            .border({ width: 1, color: this.isDarkMode ? '#55FFFFFF' : '#55000000' })
-            .offset({ x: 12, y: 9 })
-            .opacity(0.50)
-
-          Image(resizeImageUrl(this.getCoverByIndex(folder, 0), 640)).autoResize(true)
-            .width(160)
-            .height(120)
-            .borderRadius(this.cardListBorderRadius)
-            .objectFit(ImageFit.Cover)
-        } else {
-          Text('📁')
-            .fontSize(36)
-            .opacity(0.5)
-        }
-      }
-      .width(160)
-      .height(120)
-      .margin({ right: 24 })
-
-      Column() {
-        Blank()
-          .layoutWeight(1)
-        Text(folder.title)
-          .fontSize(16)
-          .fontWeight(FontWeight.Medium)
-          .fontColor(this.isDarkMode ? '#E5E5E5' : '#333333')
-          .maxLines(2)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
-          .lineHeight(22)
-          .width('100%')
-
+      Stack({ alignContent: Alignment.TopStart }) {
         Row() {
-          Text(String(folder.media_count) + ' 个内容')
-            .fontSize(13)
-            .fontColor(this.isDarkMode ? '#999999' : '#999999')
+          Stack() {
+            if (this.getCoverByIndex(folder, 0)) {
+              Image(resizeImageUrl(this.getCoverByIndex(folder, 2), 640)).autoResize(true)
+                .width('100%')
+                .height('100%')
+                .borderRadius(this.cardListBorderRadius)
+                .objectFit(ImageFit.Cover)
+                .border({ width: 1, color: this.isDarkMode ? '#33FFFFFF' : '#33000000' })
+                .offset({ x: 24, y: 18 })
+                .opacity(0.20)
+
+              Image(resizeImageUrl(this.getCoverByIndex(folder, 1), 640)).autoResize(true)
+                .width('100%')
+                .height('100%')
+                .borderRadius(this.cardListBorderRadius)
+                .objectFit(ImageFit.Cover)
+                .border({ width: 1, color: this.isDarkMode ? '#55FFFFFF' : '#55000000' })
+                .offset({ x: 12, y: 9 })
+                .opacity(0.50)
+
+              Image(resizeImageUrl(this.getCoverByIndex(folder, 0), 640)).autoResize(true)
+                .width('100%')
+                .height('100%')
+                .borderRadius(this.cardListBorderRadius)
+                .objectFit(ImageFit.Cover)
+            } else {
+              Text('📁')
+                .fontSize(36)
+                .opacity(0.5)
+            }
+          }
+          .width('42%')
+          .height(100)
+          .margin({ right: 32 })
+
+          Column() {
+            Text(folder.title)
+              .fontSize(16)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.isDarkMode ? '#E5E5E5' : '#333333')
+              .maxLines(2)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .lineHeight(22)
+              .width('100%')
+
+            Row() {
+              Text(String(folder.media_count) + ' 个内容')
+                .fontSize(13)
+                .fontColor(this.isDarkMode ? '#999999' : '#999999')
+            }
+            .width('100%')
+            .margin({ top: 6 })
+          }
+          .layoutWeight(1)
+          .alignItems(HorizontalAlign.Start)
         }
         .width('100%')
-        .margin({ top: 6 })
-      }
-      .layoutWeight(1)
-      .alignItems(HorizontalAlign.Start)
-      .margin({ top: 100 })
-    }
-    .width('100%')
-    .height(168)
-    .padding({ left: 18, right: 20, top: 15, bottom: 33 })
-    .borderRadius(this.cardListBorderRadius)
-    .clip(true)
-    .shadow({
-      radius: this.otherCardGlassEnabled ? 16 : 0,
-      color: this.isDarkMode ? 'rgba(0, 0, 0, 0.3)' : 'rgba(0, 0, 0, 0.08)',
-      offsetX: 0,
-      offsetY: 2
-    })
-    .gesture(LongPressGesture({ repeat: false }).onAction(() => { if (!this.managing) this.toggleKey(this.folderKey(folder)); }))
-    .onClick(() => {
-      this.triggerHaptic();
-      if (this.managing) this.toggleKey(this.folderKey(folder));
-      else this.onFolderClick(folder);
-    })
-    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
-
+        .height(144)
+        .padding({ left: 12, right: 44, top: 12, bottom: 32 })
+        .opacity(this.managing && !this.folderKey(folder) ? 0.5 : 1)
+        .translate({ x: this.managing ? 32 : 0 })
+        .animation({ duration: this.da ? 0 : 220, curve: Curve.FastOutSlowIn,
+          expectedFrameRateRange: { min: 60, max: 120, expected: 120 } })
+        this.folderSelection(folder)
+      }.width('100%').height(144)
+      .borderRadius(this.cardListBorderRadius)
+      .clip(true)
+      .shadow({
+        radius: this.otherCardGlassEnabled ? 16 : 0,
+        color: this.isDarkMode ? 'rgba(0, 0, 0, 0.3)' : 'rgba(0, 0, 0, 0.08)',
+        offsetX: 0,
+        offsetY: 2
+      })
+      .id('favorites-folder-' + folder.id)
+      .enabled(!this.managing || !!this.folderKey(folder))
+      .accessibilitySelected(this.managing && this.selectedKeys.includes(this.folderKey(folder)))
+      .gesture(LongPressGesture({ repeat: false }).onAction(() => { if (!this.managing) this.toggleKey(this.folderKey(folder)); }))
+      .onClick(() => {
+        if (this.managing && !this.folderKey(folder)) return;
+        this.triggerHaptic();
+        if (this.managing) this.toggleKey(this.folderKey(folder));
+        else this.onFolderClick(folder);
+      })
+      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
     }
   }
 
   // ==================== 收藏夹详情（视频列表） ====================
+
+  @Builder
+  private swipeDelete(item: FavResourceItem) {
+    SwipeDelete({ label: '从当前收藏夹移除', onConfirm: () => {
+      if (!this.managing) this.confirmRemoval(this.resourceKey(item));
+    } })
+  }
 
   @Builder
   FolderDetailView() {
@@ -1007,18 +1207,18 @@ export struct FavoritesPage {
           .margin({ top: this.globalStatusBarHeight + 56 })
           .onClick(() => { if (this.resourceError) this.loadFolderResources(true); })
       } else {
-        Refresh({ refreshing: $$this.isRefreshing }) {
-          WaterFlow({ scroller: this.waterFlowScroller }) {
+        Refresh({ refreshing: $$this.isRefreshing, builder: this.refreshIndicator() }) {
+          List({ scroller: this.resourceScroller }) {
             LazyForEach(this.resourceDataSource, (item: FavResourceItem) => {
-              FlowItem() {
+              ListItem() {
                 this.VideoCard(item)
               }
               .width('100%')
-              .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.95 })
-            }, (item: FavResourceItem) => String(item.id))
+              .swipeAction({ end: this.managing || this.removing ? undefined : () => { this.swipeDelete(item); } })
+            }, (item: FavResourceItem) => this.resourceKey(item))
 
             if (this.resourceHasMore) {
-              FlowItem() {
+              ListItem() {
                 if (this.isLoadingMore) {
                   Row() {
                     LoadingProgress()
@@ -1045,10 +1245,10 @@ export struct FavoritesPage {
               }
             }
           }
-          .columnsTemplate(this.columnCount === 2 ? '1fr 1fr' : '1fr')
+          .lanes(this.columnCount, 20)
+          .id('favorites-resources')
           .contentStartOffset(this.globalStatusBarHeight + 48)
-        .columnsGap(20)
-          .rowsGap(0)
+          .contentEndOffset(this.bottomInset + 72)
           .width('100%')
           .layoutWeight(1)
           .scrollBar(BarState.Off)
@@ -1058,16 +1258,14 @@ export struct FavoritesPage {
           .backgroundColor('transparent')
           .onScrollIndex((firstIndex: number) => {
             if (this.pageMode === PageMode.FOLDER_DETAIL) {
-              const scrollOffset = this.waterFlowScroller.currentOffset()?.yOffset ?? 0;
+              const scrollOffset = this.resourceScroller.currentOffset()?.yOffset ?? 0;
               this.showBackToTop = Math.abs(scrollOffset) > 300;
             }
           })
         }
-        .onRefreshing(() => {
-          this.loadFolderResources(true).finally(() => {
-            this.isRefreshing = false;
-          });
-        })
+        .pullToRefresh(!this.managing && !this.removing)
+        .onStateChange((status: RefreshStatus) => { this.refreshReady = status === RefreshStatus.OverDrag; })
+        .onRefreshing(() => { this.loadFolderResources(true); })
         .width('100%')
         .layoutWeight(1)
         .backgroundColor('transparent')
@@ -1086,10 +1284,10 @@ export struct FavoritesPage {
       videoId: video.bvid, ownerMid: video.upper ? String(video.upper.mid) : '',
       playCount: video.cnt_info ? video.cnt_info.play : -1,
       tag: video.title === '已失效视频' ? '已失效' : '',
-      selectable: this.managing && !this.currentIsCollection, selected: this.selectedKeys.includes(this.resourceKey(video)),
+      managed: true, selectable: this.managing, selected: this.selectedKeys.includes(this.resourceKey(video)),
       primaryActionText: this.managing ? '选择视频' : '播放视频',
-      onHold: () => { if (!this.currentIsCollection && !this.managing) this.toggleKey(this.resourceKey(video)); },
-      onActivate: () => { if (this.managing) this.toggleKey(this.resourceKey(video)); else { this.triggerHaptic(); this.goToVideo(video); } }
+      onHold: () => { if (!this.managing) this.toggleKey(this.resourceKey(video)); },
+      onActivate: () => { if (this.removing) return; if (this.managing) this.toggleKey(this.resourceKey(video)); else { this.triggerHaptic(); this.goToVideo(video); } }
     })
   }
 
@@ -1140,7 +1338,7 @@ export struct FavoritesPage {
                 if (this.pageMode === PageMode.FOLDER_LIST) {
                   this.folderScroller().scrollTo({ xOffset: 0, yOffset: 0, animation: { duration: this.da ? 0 : 300, curve: Curve.EaseOut } });
                 } else {
-                  this.waterFlowScroller.scrollTo({ xOffset: 0, yOffset: 0, animation: { duration: this.da ? 0 : 300, curve: Curve.EaseOut } });
+                  this.resourceScroller.scrollTo({ xOffset: 0, yOffset: 0, animation: { duration: this.da ? 0 : 300, curve: Curve.EaseOut } });
                 }
               }
             }
@@ -1194,7 +1392,7 @@ export struct FavoritesPage {
                 if (this.pageMode === PageMode.FOLDER_LIST) {
                   this.folderScroller().scrollTo({ xOffset: 0, yOffset: 0, animation: { duration: this.da ? 0 : 300, curve: Curve.EaseOut } });
                 } else {
-                  this.waterFlowScroller.scrollTo({ xOffset: 0, yOffset: 0, animation: { duration: this.da ? 0 : 300, curve: Curve.EaseOut } });
+                  this.resourceScroller.scrollTo({ xOffset: 0, yOffset: 0, animation: { duration: this.da ? 0 : 300, curve: Curve.EaseOut } });
                 }
               }
             }
@@ -1275,7 +1473,7 @@ export struct FavoritesPage {
                 if (this.pageMode === PageMode.FOLDER_LIST) {
                   this.folderScroller().scrollTo({ xOffset: 0, yOffset: 0, animation: { duration: this.da ? 0 : 300, curve: Curve.EaseOut } });
                 } else {
-                  this.waterFlowScroller.scrollTo({ xOffset: 0, yOffset: 0, animation: { duration: this.da ? 0 : 300, curve: Curve.EaseOut } });
+                  this.resourceScroller.scrollTo({ xOffset: 0, yOffset: 0, animation: { duration: this.da ? 0 : 300, curve: Curve.EaseOut } });
                 }
               }
             }

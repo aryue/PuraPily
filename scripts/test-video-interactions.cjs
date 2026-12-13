@@ -127,6 +127,91 @@ function reset(key = '') {
   assert.equal(await favorites.batchDealFavResource(123, 2, '10', ''), true);
   assert.equal(form(calls[0]).resources, '123:2', 'shared favorites API must use batch-deal resources too');
 
+  // Run the compiled picker and form against the real FavoritesApi with an in-memory transport.
+  function favoriteComponent(name, names) {
+    const ast = ts.createSourceFile(name + '.ts', fs.readFileSync(base + 'components/' + name + '.ts', 'utf8'),
+      ts.ScriptTarget.Latest, true);
+    const methods = [];
+    function visit(n) {
+      if (ts.isMethodDeclaration(n) && names.includes(n.name?.getText(ast))) methods.push(n.getText(ast));
+      else ts.forEachChild(n, visit);
+    }
+    visit(ast); assert.equal(methods.length, names.length, name);
+    const ctx = { exports: {}, AppStorage: shared, ...favorites };
+    evaluate('exports.Component = class { ' + methods.join('\n') + ' };', ctx);
+    return new ctx.exports.Component();
+  }
+  reset();
+  const events = [], busy = [], results = [];
+  const picker = Object.assign(favoriteComponent('FavoriteFolderPicker', ['aboutToAppear', 'aboutToDisappear',
+    'current', 'load', 'toggle', 'created', 'changed', 'save']), {
+    aid: 123, folders: [], selected: [], canSubmit: () => true, onClose: () => events.push('close'),
+    onBusy: value => busy.push(value), onSaved: (before, after) => results.push([before, after]) });
+  const list = [{ id: 10, title: '初始文件夹', fav_state: 0 }, { id: 20, title: 'A', fav_state: 1 },
+    { id: 30, title: 'B', fav_state: 1 }];
+  reply = async () => ({ code: 0, data: { count: 3, list } });
+  picker.aboutToAppear(); await new Promise(r => setImmediate(r));
+  assert.match(calls[0].url, /folder\/created\/list-all\?up_mid=123&type=2&rid=123$/);
+  assert.equal(calls[0].options.usingCache, false);
+  assert.deepEqual(Array.from(picker.selected), [20, 30], 'preselect actual memberships, not default folder');
+  assert.equal(picker.changed(), false); await picker.save(); assert.equal(calls.length, 1);
+  picker.toggle(20); picker.toggle(10); picker.creating = true;
+  const create = Object.assign(favoriteComponent('FavoriteFolderForm', ['aboutToAppear', 'aboutToDisappear', 'submit']),
+    { title: '  ', isPrivate: true, canSubmit: () => picker.current(), onBusy: value => busy.push(value),
+      onCreated: folder => picker.created(folder) });
+  create.aboutToAppear(); await create.submit(); assert.equal(calls.length, 1);
+  create.title = '  新 & 私密  ';
+  reply = async () => ({ code: -1, message: '名称已存在' });
+  await create.submit(); assert.equal(create.errorText, '名称已存在'); assert.equal(picker.creating, true);
+  assert.equal(store.get('favoritesDataRevision'), undefined);
+  reply = async () => ({ code: 0, data: { id: 40 } });
+  await Promise.all([create.submit(), create.submit()]); assert.equal(calls.length, 3);
+  assert.match(calls[2].url, /folder\/add$/); assert.equal(form(calls[2]).title, '新 & 私密');
+  assert.equal(form(calls[2]).privacy, '1'); assert.equal(form(calls[2]).csrf, '012abc');
+  assert.equal(store.get('favoritesDataRevision'), 1);
+  assert.equal(picker.creating, false); assert.deepEqual(Array.from(picker.selected), [30, 10, 40]);
+  assert.equal(picker.folders[0].id, 40);
+  reply = async () => ({ code: -111 });
+  await picker.save(); assert.ok(picker.errorText); assert.equal(results.length, 0);
+  assert.equal(store.get('favoritesDataRevision'), 1); assert.equal(picker.changed(), true);
+  reply = async () => ({ code: 0 });
+  await Promise.all([picker.save(), picker.save()]); assert.equal(calls.length, 5);
+  const changed = form(calls.at(-1));
+  assert.equal(changed.resources, '123:2'); assert.equal(changed.del_media_ids, '20');
+  assert.equal(changed.add_media_ids.split(',').sort().join(','), '10,40', 'leave unchanged folder 30 alone');
+  assert.deepEqual(results, [[true, true]]); assert.equal(store.get('favoritesDataRevision'), 2);
+  assert.equal(busy.at(-1), false); assert.equal(events.length, 0);
+  picker.selected = []; await picker.save(); assert.equal(form(calls.at(-1)).del_media_ids, '20,30');
+  assert.equal(form(calls.at(-1)).add_media_ids, undefined); assert.deepEqual(results.at(-1), [true, false]);
+  assert.equal(store.get('favoritesDataRevision'), 3);
+  create.aboutToDisappear(); picker.aboutToDisappear();
+  reply = async () => ({ code: 0, data: { list } });
+  const firstPage = await favorites.getCreatedFavFolders(123);
+  assert.equal(favorites.isDefaultFavoriteFolder(firstPage[0]), true, 'renamed default protected');
+  assert.equal(favorites.isDefaultFavoriteFolder(firstPage[1]), false);
+  assert.equal(favorites.isDefaultFavoriteFolder((await favorites.getCreatedFavFolders(123, 2))[0]), false);
+  assert.equal(await favorites.deleteFavoriteFolder(20, cookie), true);
+  assert.match(calls.at(-1).url, /folder\/del$/); assert.equal(form(calls.at(-1)).media_ids, '20');
+  assert.equal(store.get('favoritesDataRevision'), 4);
+  reply = async () => ({ code: -101 }); assert.equal(await favorites.deleteFavoriteFolder(20, cookie), false);
+  assert.equal(store.get('favoritesDataRevision'), 4);
+  const count = calls.length;
+  assert.equal(await favorites.batchDealFavResource(123, 2, '10', '10'), false);
+  assert.equal(await favorites.batchDealFavResource(123, 2, '10&other=foo'), false);
+  await assert.rejects(favorites.createFavoriteFolder(' ', true, cookie));
+  await assert.rejects(favorites.createFavoriteFolder('1'.repeat(21), true, cookie));
+  assert.equal(calls.length, count);
+  reply = async () => ({ code: 0, data: { list: [{ id: 5, title: '未标明状态' }] } });
+  await assert.rejects(favorites.getVideoFavoriteFolders(123, cookie), /状态不完整/);
+  reply = async () => { throw Error('timeout'); };
+  assert.equal(await favorites.batchDealFavResource(123, 2, '20', ''), false);
+  reply = async () => { store.set('biliCookie', 'other-session'); return { code: 0 }; };
+  assert.equal(await favorites.batchDealFavResource(123, 2, '20', ''), false);
+  assert.equal(await favorites.deleteFavoriteFolder(20, cookie), false);
+  assert.equal(store.get('favoritesDataRevision'), 4, 'stale session must not invalidate new profile');
+  assert.equal(destroys, calls.length, 'load, create, delete, move and failure all release HTTP handles');
+  reset();
+
   const apiText = fs.readFileSync(base + 'api/BilibiliApi.ts', 'utf8');
   const apiAst = ts.createSourceFile('api.ts', apiText, ts.ScriptTarget.Latest, true);
   const stateFunction = apiAst.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === 'getVideoUserStatus');
@@ -179,27 +264,14 @@ function reset(key = '') {
 
   const source = fs.readFileSync(base + 'pages/VideoPlayerPage.ts', 'utf8');
   const ast = ts.createSourceFile('page.ts', source, ts.ScriptTarget.Latest, true);
-  let restoreBranch;
-  function findRestore(node) {
-    if (ts.isIfStatement(node) && node.expression.getText(ast) === 'interactionRevision === this.interactionRevision' &&
-        node.getText(ast).includes('if (d.req_user')) restoreBranch = node;
-    ts.forEachChild(node, findRestore);
-  }
-  findRestore(ast); assert.ok(restoreBranch);
+  // The restore path now lives in PlaybackIntro, with the revision guard supplied by VideoPlayerPage.
   let stateReads = 0;
-  const restoreCtx = { exports: {}, interactionRevision: 2, requestedBvid: params.bvid, requestedGeneration: 1,
-    d: { aid: 123, req_user: { like: 0, coin: 0, favorite: 0 } },
+  const restoreCtx = { exports: {}, require: name => name.includes('BilibiliApi') ? {
     getVideoUserStatus: async () => { stateReads++; return { like: false, dislike: true, coin: 0, favorite: false }; }
-  };
-  evaluate('exports.restore = async function() { ' + restoreBranch.getText(ast) + ' };', restoreCtx);
-  const restoring = { referenceAlive: true, vi: { bvid: params.bvid }, referenceSwitchGeneration: 1, interactionRevision: 2 };
-  await restoreCtx.exports.restore.call(restoring);
-  assert.equal(restoring.isDisliked, true, 'Web req_user without dislike must fetch App state'); assert.equal(stateReads, 1);
-  restoreCtx.d.req_user.dislike = false;
-  await restoreCtx.exports.restore.call(restoring); assert.equal(restoring.isDisliked, false); assert.equal(stateReads, 1);
-  restoring.interactionRevision++;
-  await restoreCtx.exports.restore.call(restoring); assert.equal(stateReads, 1, 'late initial state cannot replace new interaction');
-  const wanted = new Set(['toggleLike', 'toggleCoin', 'toggleFavorite', 'tripleAction', 'runVideoInteraction', 'referenceDislike', 'toggleFollow']);
+  } : logger };
+  evaluate(fs.readFileSync(base + 'services/PlaybackIntro.ts', 'utf8'), restoreCtx);
+  const detail = { aid: 123, owner: { mid: 0 }, req_user: { like: 0, coin: 0, favorite: 0 } };
+  const wanted = new Set(['loadInitialVideoInteractions', 'toggleLike', 'toggleCoin', 'toggleFavorite', 'favoriteTargetCurrent', 'favoriteSaved', 'tripleAction', 'runVideoInteraction', 'referenceDislike', 'toggleFollow']);
   const methods = [];
   function visit(node) {
     if (ts.isMethodDeclaration(node) && wanted.has(node.name?.getText(ast))) methods.push(node.getText(ast));
@@ -213,10 +285,21 @@ function reset(key = '') {
     VibrateUtils: { vibrateTime() {} }, ...logger };
   evaluate('exports.Player = class { ' + methods.join('\n') + ' };', playerCtx);
   const p = new playerCtx.exports.Player();
-  Object.assign(p, { vd: { aid: 123 }, vi: { bvid: params.bvid }, interactionPending: new Set(),
+  Object.assign(p, { detailIsCurrentVideo: () => true, vd: { aid: 123 }, vi: { bvid: params.bvid }, interactionPending: new Set(),
     referenceSwitchGeneration: 1, referenceAlive: true, interactionRevision: 0, isLiked: false, isDisliked: false, likeCount: 10,
     isCoined: false, coinCount: 20, isFavorited: false, favoriteCount: 30,
     getUIContext: () => ({ getPromptAction: () => ({ showToast: m => messages.push(m.message) }) }) });
+  p.playbackIntro_ = new restoreCtx.exports.PlaybackIntro();
+  p.loadInitialVideoInteractions(detail, params.bvid, 1, 0);
+  await new Promise(r => setImmediate(r));
+  assert.equal(p.isDisliked, true, 'Web req_user without dislike must fetch App state'); assert.equal(stateReads, 1);
+  detail.req_user.dislike = false;
+  p.loadInitialVideoInteractions(detail, params.bvid, 1, 0);
+  assert.equal(p.isDisliked, false); assert.equal(stateReads, 1);
+  p.interactionRevision++;
+  delete detail.req_user.dislike;
+  p.loadInitialVideoInteractions(detail, params.bvid, 1, 0);
+  assert.equal(stateReads, 1, 'late initial state cannot replace new interaction');
   const first = p.toggleLike(); await p.toggleLike(); await p.toggleFavorite();
   assert.equal(requests, 1); resolve({ success: false, message: 'error' }); await first;
   assert.equal(p.likeCount, 10); assert.equal(p.isLiked, false);
@@ -224,13 +307,29 @@ function reset(key = '') {
   const dislike = p.referenceDislike(); assert.equal(p.isDisliked, true); assert.equal(p.isLiked, false);
   resolve({ success: false, message: 'TV' }); await dislike;
   assert.equal(p.isDisliked, false); assert.equal(p.isLiked, true); assert.equal(p.likeCount, 10);
-  const favorite = p.toggleFavorite(); resolve({ success: false, message: '收藏失败' }); await favorite;
-  assert.equal(p.isFavorited, false); assert.equal(p.favoriteCount, 30); assert.equal(messages.at(-1), '收藏失败');
+  const before = requests;
+  p.toggleFavorite(); assert.equal(p.showFavoriteSheet, true); assert.equal(p.favoriteTarget.aid, 123);
+  assert.equal(p.isFavorited, false); assert.equal(p.favoriteCount, 30);
+  await p.tripleAction(); assert.equal(requests, before, 'opening the chooser never writes or races a triple action');
+  store.set('biliCookie', 'other-session'); p.favoriteSaved(false, true);
+  assert.equal(p.isFavorited, false); assert.equal(p.favoriteCount, 30, 'stale credentials');
+  store.set('biliCookie', cookie); p.referenceSwitchGeneration++;
+  p.favoriteSaved(false, true); assert.equal(p.isFavorited, false, 'stale generation');
+  p.showFavoriteSheet = false; p.toggleFavorite(); p.favoriteSaved(false, true);
+  assert.equal(p.isFavorited, true); assert.equal(p.favoriteCount, 31);
+  p.toggleFavorite(); p.favoriteSaved(true, true);
+  assert.equal(p.isFavorited, true); assert.equal(p.favoriteCount, 31, 'move between folders leaves total unchanged');
+  p.toggleFavorite(); p.favoriteSaved(true, false);
+  assert.equal(p.isFavorited, false); assert.equal(p.favoriteCount, 30);
+  p.detailIsCurrentVideo = () => false; p.routeAid_ = 321; p.routeAidBvid_ = 'other';
+  p.toggleFavorite(); assert.equal(p.showFavoriteSheet, false, 'cannot reuse previous video aid');
+  p.routeAidBvid_ = p.vi.bvid; p.toggleFavorite(); assert.equal(p.favoriteTarget.aid, 321);
+  p.showFavoriteSheet = false; p.detailIsCurrentVideo = () => true;
   const partial = p.tripleAction(); resolve(triple); await partial;
   assert.equal(p.likeCount, 10, 'already liked does not increment');
   assert.equal(p.coinCount, 20, 'failed coin stays unchanged'); assert.equal(p.favoriteCount, 31);
   const second = p.toggleCoin(); p.vi = { bvid: 'BV0987654321' }; p.referenceSwitchGeneration++; p.coinCount = 99;
   resolve({ success: false, message: 'old error' }); await second;
   assert.equal(p.coinCount, 99); assert.equal(p.interactionPending.size, 0);
-  console.log('PASS: compiled interactions, App/Web values, dislike toggles, credential and account guards, feedback AV/BV/cache, favorite rollback, partial triple and timeout safety.');
+  console.log('PASS: compiled interactions, App/Web values, dislike toggles, credential and account guards, feedback AV/BV/cache, favorite picker/form/API, partial triple and timeout safety.');
 })().catch(error => { console.error(error); process.exitCode = 1; });
