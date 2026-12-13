@@ -26,7 +26,7 @@
         "orientation": "auto_rotation_restricted",
         "supportWindowMode": ["fullscreen", "split", "floating"],
         "preferMultiWindowOrientation": "landscape_auto",
-        "backgroundModes": ["audioPlayback"],
+        "backgroundModes": ["audioPlayback", "dataTransfer"],
         "skills": [
           {
             "entities": [

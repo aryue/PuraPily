@@ -22,6 +22,7 @@ import FormUtils from '../utils/FormUtils';
 import { PlayerService } from '../services/PlayerService';
 import { FloatingPiP } from '../services/FloatingPiP';
 import { AppScaleService } from '../services/AppScaleService';
+import { OfflineCacheService } from '../services/OfflineCacheService';
 import { HighRefreshService } from '../services/HighRefreshService';
 import { QualityPreferenceService } from '../services/QualityPreferenceService';
 import { errMsg, setVerboseLog } from '../utils/Logger';
@@ -288,6 +289,7 @@ export default class EntryAbility extends UIAbility {
       AppNavigation.unsubscribeTopChanged(this.continuationRouteChanged);
       this.continuationObserverRegistered = false;
     }
+    OfflineCacheService.getInstance().onAbilityDestroy();
     HighRefreshService.getInstance().destroy();
     // 应用退出前更新卡片为"无播放"状态
     this.updateCardsOnExit();
@@ -683,6 +685,7 @@ export default class EntryAbility extends UIAbility {
   }
 
   onForeground(): void {
+    OfflineCacheService.getInstance().onForeground();
     HighRefreshService.getInstance().setForeground(true);
     hilog.info(DOMAIN, TAG, '%{public}s', 'Ability onForeground');
     AppStorage.set('appInBackground', false);

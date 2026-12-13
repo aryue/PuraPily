@@ -19,6 +19,10 @@ export interface OfflineCacheItem {
   bvid: string;
   cid: number;
   title: string;
+  ownerName?: string;      // 旧版条目可缺省
+  duration?: number;       // 当前分 P 时长（秒）
+  freshTracks?: boolean;   // 更换清晰度或重新缓存损坏文件时不追加旧媒体字节
+  finishedVideoBytes?: number; // 续传独立音轨时，不再对完整视频请求越界 Range
   cover: string;
   quality: number;        // 请求的画质 qn
   qualityLabel: string;   // 画质文案，如 1080P

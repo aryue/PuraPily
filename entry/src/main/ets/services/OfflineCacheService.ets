@@ -8,7 +8,9 @@
  *   ├── video.m4s    # DASH 视频轨（无 audioUrl 时即 FLV 完整流）
  *   └── audio.m4s    # DASH 音频轨（仅分离流时存在）
  */
+import { isKnownQuality, qualityLabel } from '../utils/QualityCatalog';
 import { common } from '@kit.AbilityKit';
+import { OfflineTransfer } from './OfflineTransfer';
 import { fileIo as fs } from '@kit.CoreFileKit';
 import { http } from '@kit.NetworkKit';
 import { getVideoPlayUrl, getPgcPlayUrl, PlayUrlResult } from '../api/BilibiliApi';
@@ -31,6 +33,8 @@ function biliStreamHeaders(referer: string): Record<string, string> {
 interface ActiveTask {
   item: OfflineCacheItem;
   request: http.HttpRequest | null;
+  staging?: string;
+  interrupt?: () => void;
 }
 
 export interface OfflineCacheRequest {
@@ -39,6 +43,8 @@ export interface OfflineCacheRequest {
   bvid: string;
   cid: number;
   title: string;
+  ownerName?: string;
+  duration?: number;
   cover: string;
   quality: number;
   qualityLabel: string;
@@ -57,12 +63,47 @@ export class OfflineCacheService {
   private appFilesDir_: string = '';
   // ⭐ 进行中的下载任务（key=bvid_cid → 任务），用于暂停时中断请求
   private activeTasks_: Map<string, ActiveTask> = new Map<string, ActiveTask>();
-  // ⭐ 已请求暂停的 key（download 收尾时据此置 PAUSED 状态）
-  private pausedKeys_: Set<string> = new Set<string>();
+  // 只在存储/任务实际变化时通知列表。页内一个可见期心跳，无需每行重新遍历目录。
+  private revision_: number = 0;
+  private transfer_: OfflineTransfer | null = null;
+
+  get revision(): number { return this.revision_; }
+
+  private validIdentity(bvid: string, cid: number): boolean {
+    return /^[a-zA-Z0-9_-]+$/.test(bvid) && Number.isSafeInteger(cid) && cid > 0;
+  }
 
   /** 初始化（在 Ability 启动时调用一次） */
   init(context: common.Context): void {
     this.appFilesDir_ = context.filesDir;
+    const ui = context as common.UIAbilityContext;
+    if (ui.abilityInfo && !this.transfer_) {
+      this.transfer_ = new OfflineTransfer(ui, () => this.runningItems(), () => this.pauseAll());
+    }
+  }
+
+  private runningItems(): OfflineCacheItem[] {
+    const items: OfflineCacheItem[] = [];
+    this.activeTasks_.forEach((task: ActiveTask) => { items.push(task.item); });
+    return items;
+  }
+
+  private pauseAll(): void {
+    this.runningItems().forEach((item: OfflineCacheItem) => this.pause(item.bvid, item.cid));
+  }
+
+  private finishTask(key: string): void {
+    if (this.activeTasks_.delete(key) && !this.activeTasks_.size) this.transfer_?.sync();
+  }
+
+  onForeground(): void {
+    if (this.activeTasks_.size) this.transfer_?.sync();
+  }
+
+  onAbilityDestroy(): void {
+    this.pauseAll();
+    this.transfer_?.dispose();
+    this.transfer_ = null;
   }
 
   /** 缓存根目录绝对路径 */
@@ -80,11 +121,14 @@ export class OfflineCacheService {
     } catch (error) {
       logWarn(`[OfflineCache] init 异常: ${errMsg(error)}`);
     }
+    if (!this.validIdentity(request.bvid, request.cid)) return CacheStatus.FAILED;
+    if (this.isDownloading(request.bvid, request.cid)) return CacheStatus.DOWNLOADING;
     const quality = request.quality > 0 ? request.quality : 116;
     const cached = this.getCachedItem(request.bvid, request.cid);
     if (cached?.status === CacheStatus.COMPLETED && cached.quality === quality &&
       this.completedFilesMatch(cached)) return CacheStatus.COMPLETED;
     const now = Date.now();
+    const resume = cached && cached.quality === quality && cached.status !== CacheStatus.COMPLETED;
     const item: OfflineCacheItem = {
       epId: request.epId,
       seasonId: request.seasonId,
@@ -92,15 +136,19 @@ export class OfflineCacheService {
       cid: request.cid,
       title: request.title || '未命名视频',
       cover: request.cover || '',
+      ownerName: request.ownerName,
+      duration: request.duration,
       quality: quality,
       qualityLabel: request.qualityLabel,
       status: CacheStatus.WAIT,
-      totalBytes: 0,
-      downloadedBytes: 0,
-      videoPath: '',
-      audioPath: '',
-      createTime: now,
-      updateTime: now
+      totalBytes: resume ? cached.totalBytes : 0,
+      downloadedBytes: resume ? cached.downloadedBytes : 0,
+      videoPath: resume ? cached.videoPath : '',
+      audioPath: resume ? cached.audioPath : '',
+      createTime: resume ? cached.createTime : now,
+      updateTime: now,
+      finishedVideoBytes: resume ? cached.finishedVideoBytes : undefined,
+      freshTracks: resume ? cached.freshTracks : cached !== null
     };
     const ok = await this.download(item, (downloaded: number, total: number) => {
       logInfo(`[缓存] ${item.title} ${downloaded}/${total}`);
@@ -110,11 +158,18 @@ export class OfflineCacheService {
       ? CacheStatus.PAUSED : CacheStatus.FAILED;
   }
 
+  /** 旧版没有总大小的条目仍可播放，但每条预期轨道必须存在且非空。 */
+  playable(item: OfflineCacheItem): boolean {
+    return item.status === CacheStatus.COMPLETED && this.validIdentity(item.bvid, item.cid) &&
+      !this.isDownloading(item.bvid, item.cid) && this.completedFilesMatch(item);
+  }
+
   private completedFilesMatch(item: OfflineCacheItem): boolean {
     try {
       const videoBytes = fs.statSync(item.videoPath).size;
       const audioBytes = item.audioPath ? fs.statSync(item.audioPath).size : 0;
-      return videoBytes > 0 && (!item.audioPath || audioBytes > 0) && videoBytes + audioBytes === item.totalBytes;
+      return videoBytes > 0 && (!item.audioPath || audioBytes > 0) &&
+        (!(item.totalBytes > 0) || videoBytes + audioBytes === item.totalBytes);
     } catch (_) {
       return false;
     }
@@ -128,9 +183,23 @@ export class OfflineCacheService {
    */
   async download(item: OfflineCacheItem, onProgress: (downloaded: number, total: number) => void): Promise<boolean> {
     const taskKey: string = cacheEntryDirName(item.bvid, item.cid);
+    if (!this.validIdentity(item.bvid, item.cid) || this.activeTasks_.has(taskKey)) return false;
     // ⭐ 注册进行中任务（暂停时据此中断请求）；myTask 用于收尾时校验仍是本任务，避免误删/误写续传后的新任务
     const myTask: ActiveTask = { item: item, request: null };
     this.activeTasks_.set(taskKey, myTask);
+    this.revision_++;
+    this.transfer_?.sync();
+    try {
+      return await this.transferMedia(taskKey, myTask, onProgress);
+    } finally {
+      // 即使某个 SDK 同步调用异常，也不能遗留下载占用，或取消同键的新任务。
+      if (this.activeTasks_.get(taskKey) === myTask) this.finishTask(taskKey);
+    }
+  }
+
+  private async transferMedia(taskKey: string, myTask: ActiveTask,
+    onProgress: (downloaded: number, total: number) => void): Promise<boolean> {
+    const item = myTask.item;
     let playUrl: PlayUrlResult | null = null;
     try {
       playUrl = item.epId ? await getPgcPlayUrl(item.epId, item.cid, item.quality, item.seasonId, true) :
@@ -139,18 +208,28 @@ export class OfflineCacheService {
       logError(`[OfflineCache] 获取播放地址失败: ${JSON.stringify(e)}`);
       // ⭐ 仅当仍是本任务时才改写状态（暂停后可能已被续传的新任务接管）
       if (this.activeTasks_.get(taskKey) === myTask) {
-        item.status = CacheStatus.FAILED;
-        item.updateTime = Date.now();
-        this.activeTasks_.delete(taskKey);
+        this.revision_++;
+        // 已有完整缓存换清晰度取流失败时，不要把旧视频改为失败。
+        if (item.videoPath) {
+          item.status = CacheStatus.FAILED;
+          item.updateTime = Date.now();
+          this.saveEntry(item);
+        }
       }
       return false;
     }
+    // 在取流期间暂停/删除，甚至同键已再次继续，旧请求不得重建目录或覆盖新任务。
+    if (this.activeTasks_.get(taskKey) !== myTask) return false;
     if (!playUrl || !playUrl.url) {
       logWarn(`[OfflineCache] 播放地址为空 bvid=${item.bvid}`);
       if (this.activeTasks_.get(taskKey) === myTask) {
-        item.status = CacheStatus.FAILED;
-        item.updateTime = Date.now();
-        this.activeTasks_.delete(taskKey);
+        this.revision_++;
+        // 已有完整缓存换清晰度取流失败时，不要把旧视频改为失败。
+        if (item.videoPath) {
+          item.status = CacheStatus.FAILED;
+          item.updateTime = Date.now();
+          this.saveEntry(item);
+        }
       }
       return false;
     }
@@ -167,7 +246,6 @@ export class OfflineCacheService {
         item.status = CacheStatus.FAILED;
         item.updateTime = Date.now();
         this.saveEntry(item);
-        this.activeTasks_.delete(taskKey);
       }
       return false;
     }
@@ -184,28 +262,36 @@ export class OfflineCacheService {
 
     let videoOk = false;
     try {
-      videoOk = await this.downloadOne(playUrl.url, videoPath, taskKey, (d: number, t: number) => {
-        item.downloadedBytes = d;
-        item.totalBytes = t;
-        item.updateTime = Date.now();
-        onProgress(d, t);
-        const now = Date.now();
-        if (now - lastSaveTs >= 500) {
-          lastSaveTs = now;
-          this.saveEntry(item);
-        }
-      }, playUrl.mediaUserAgent, playUrl.mediaReferer);
+      // 音轨中途暂停时，视频轨已完整；避免从 EOF 发 Range 得到 416。
+      if (item.finishedVideoBytes && fs.accessSync(videoPath) && fs.statSync(videoPath).size === item.finishedVideoBytes) {
+        videoOk = true;
+      } else {
+        videoOk = await this.downloadOne(playUrl.url, videoPath, taskKey, myTask, (d: number, t: number) => {
+          item.downloadedBytes = d;
+          item.totalBytes = t;
+          item.updateTime = Date.now();
+          onProgress(d, t);
+          const now = Date.now();
+          if (now - lastSaveTs >= 500) {
+            lastSaveTs = now;
+            this.saveEntry(item);
+          }
+        }, playUrl.mediaUserAgent, playUrl.mediaReferer);
+      }
     } catch (e) {
       logError(`[OfflineCache] 视频下载异常: ${JSON.stringify(e)}`);
     }
 
     // DASH 分离音频轨
     let audioOk = true;
-    if (playUrl.audioUrl && !this.pausedKeys_.has(taskKey)) {
+    if (this.activeTasks_.get(taskKey) !== myTask) return false;
+    if (playUrl.audioUrl && videoOk) {
       try {
-        audioOk = await this.downloadOne(playUrl.audioUrl, audioPath, taskKey, (d: number, t: number) => {
-          // 音频轨进度并入总量显示（约 +20% 权重，简单估算）
-          const baseTotal = item.totalBytes > 0 ? item.totalBytes : 1;
+        // 只计算一次，不能在每次音频回调里再次累加上次的总量。
+        const baseTotal = fs.statSync(videoPath).size;
+        item.finishedVideoBytes = baseTotal;
+        this.saveEntry(item);
+        audioOk = await this.downloadOne(playUrl.audioUrl, audioPath, taskKey, myTask, (d: number, t: number) => {
           item.downloadedBytes = baseTotal + d;
           item.totalBytes = baseTotal + t;
           item.updateTime = Date.now();
@@ -222,23 +308,12 @@ export class OfflineCacheService {
       }
     }
 
-    // ⭐ 用户暂停：置 PAUSED（可续传），不视为失败
-    if (this.pausedKeys_.has(taskKey)) {
-      this.pausedKeys_.delete(taskKey);
-      // 仅当仍是本任务时才落盘状态（暂停后已被续传的新任务接管时不改写）
-      if (this.activeTasks_.get(taskKey) === myTask) {
-        item.status = CacheStatus.PAUSED;
-        item.updateTime = Date.now();
-        this.saveEntry(item);
-        this.activeTasks_.delete(taskKey);
-      }
-      return false;
-    }
-
-    if (videoOk && audioOk && this.activeTasks_.get(taskKey) === myTask) {
+    if (this.activeTasks_.get(taskKey) !== myTask) return false;
+    if (videoOk && audioOk) {
       item.status = CacheStatus.COMPLETED;
+      item.freshTracks = false;
       item.audioPath = playUrl.audioUrl ? audioPath : '';
-      item.qualityLabel = playUrl.actualQn > 0 ? `${playUrl.actualQn}P` : item.qualityLabel;
+      if (playUrl.actualQn > 0 && isKnownQuality(playUrl.actualQn)) item.qualityLabel = qualityLabel(playUrl.actualQn);
       // ⭐ 完成时用实际文件大小刷新（Content-Length 解析可能缺失/偏差，DASH 双流需相加）
       let realBytes = 0;
       try {
@@ -258,7 +333,6 @@ export class OfflineCacheService {
       item.updateTime = Date.now();
       this.saveEntry(item);
       logInfo(`[OfflineCache] 缓存完成: ${item.title}`);
-      this.activeTasks_.delete(taskKey);
       return true;
     }
     // ⭐ 失败也落盘（仅当仍是本任务，避免旧协程覆盖续传后新任务的状态）
@@ -266,17 +340,16 @@ export class OfflineCacheService {
       item.status = CacheStatus.FAILED;
       item.updateTime = Date.now();
       this.saveEntry(item);
-      this.activeTasks_.delete(taskKey);
     }
     return false;
   }
 
   /**
    * 下载单个 URL 到本地文件，支持断点续传（Range）与暂停中断
-   * @param taskKey bvid_cid（用于注册/查询任务与暂停标志）
+   * @param taskKey bvid_cid（用于校验请求归属）
    * @returns 是否成功
    */
-  private async downloadOne(url: string, destPath: string, taskKey: string, onProgress: (downloaded: number, total: number) => void, userAgent?: string, referer?: string): Promise<boolean> {
+  private async downloadOne(url: string, destPath: string, taskKey: string, owner: ActiveTask, onProgress: (downloaded: number, total: number) => void, userAgent?: string, referer?: string): Promise<boolean> {
     // 已有文件大小（续传起点）
     let existing = 0;
     try {
@@ -290,16 +363,28 @@ export class OfflineCacheService {
 
     const httpRequest = http.createHttp();
     // ⭐ 记录请求引用到任务，pause() 时 destroy 中断
-    const task = this.activeTasks_.get(taskKey);
-    if (task) {
-      task.request = httpRequest;
-    }
-    let received = existing;
+    owner.request = httpRequest;
+    const owned = (): boolean => this.activeTasks_.get(taskKey) === owner && owner.request === httpRequest;
+    const requested = owner.item.freshTracks ? 0 : existing;
+    let received = requested;
+    let range = '';
+    let verifiedRange = false;
+    let totalBytes = 0;
+    let writeFailed = false;
+    let wrote = false;
+    let committed = false;
+    let interrupted = false;
+    let mediaBody = false;
+    let idleTimer = -1;
+    let lastChunk = Date.now();
+    const originalBytes = owner.item.downloadedBytes;
+    const originalTotal = owner.item.totalBytes;
 
     const headers: Record<string, string> = biliStreamHeaders(referer ?? 'https://www.bilibili.com/');
+    headers['Accept-Encoding'] = 'identity';
     if (userAgent) headers['User-Agent'] = userAgent;
-    if (existing > 0) {
-      headers['Range'] = `bytes=${existing}-`;
+    if (requested > 0) {
+      headers['Range'] = `bytes=${requested}-`;
     }
 
     const options: http.HttpRequestOptions = {
@@ -307,86 +392,145 @@ export class OfflineCacheService {
       header: headers,
       expectDataType: http.HttpDataType.ARRAY_BUFFER,
       connectTimeout: 15000,
-      readTimeout: 60000
+      // NetworkKit 将 readTimeout 作用于整笔传输。长片不设总时长上限，下方仅监控无数据超时。
+      readTimeout: 0
     };
 
-    // ⭐ 本次流的总大小：优先由 Content-Length 解析，dataReceive 沿用（不再覆盖为 0）
-    let totalBytes: number = 0;
-
-    // ⭐ 首次响应头：解析 Content-Length 作为总大小（实时进度条需要）
-    httpRequest.on('headersReceive', (header: Object) => {
+    // requestInStream 在内容回调结束后才返回状态码。只有 Content-Range 完全匹配
+    // 才允许原地追加；忽略 Range 的完整响应先写临时文件，成功后再替换旧前缀。
+    const write = (data: ArrayBuffer): void => {
+      if (!owned() || writeFailed || (range && !verifiedRange) || !data.byteLength) return;
       try {
-        const h = header as Record<string, Object>;
-        const lenStr = h['content-length'] as string;
-        if (lenStr) {
-          const len = parseInt(lenStr, 10);
-          if (len > 0) {
-            totalBytes = existing + len;
-            onProgress(received, totalBytes);
-          }
+        if (!wrote && existing > 0 && !(verifiedRange && requested > 0)) {
+          owner.staging = destPath + '.partial';
+          received = 0;
         }
-      } catch (e) {
-        // 头部解析失败不阻塞
-      }
-    });
-
-    // 流式写入：dataReceive 回调逐块落盘；暂停标志存在则中断
-    httpRequest.on('dataReceive', (data: ArrayBuffer) => {
-      // ⭐ 暂停：中断请求，停止写入
-      if (this.pausedKeys_.has(taskKey)) {
-        try { httpRequest.destroy(); } catch (e) { }
-        return;
-      }
-      try {
-        const fd = fs.openSync(destPath, fs.OpenMode.READ_WRITE | fs.OpenMode.CREATE);
-        fs.writeSync(fd.fd, data, { offset: received });
-        fs.closeSync(fd);
+        const flags = fs.OpenMode.READ_WRITE | fs.OpenMode.CREATE;
+        const fd = fs.openSync(owner.staging || destPath, (!wrote && owner.staging) ? flags | fs.OpenMode.TRUNC : flags);
+        try {
+          wrote = true;
+          if (fs.writeSync(fd.fd, data, { offset: received }) !== data.byteLength) throw new Error('缓存写入不完整');
+        } finally {
+          fs.closeSync(fd);
+        }
         received += data.byteLength;
         onProgress(received, totalBytes);
       } catch (e) {
+        writeFailed = true;
         logError(`[OfflineCache] 写盘失败: ${JSON.stringify(e)}`);
       }
+    };
+
+    // 并发流可能先收到首批正文、后收到响应头。续传在确认偏移前只暂存少量数据；
+    // 从零下载可直接落盘，但迟到的长度信息不能重置写入偏移。
+    let gotHeaders = false;
+    const held: ArrayBuffer[] = [];
+    let heldSize = 0;
+    const flushHeld = (): void => {
+      held.forEach((data: ArrayBuffer) => write(data));
+      held.length = 0;
+    };
+    httpRequest.on('headersReceive', (header: Object) => {
+      if (!owned() || (wrote && requested > 0)) return;
+      gotHeaders = true;
+      const h = header as Record<string, string>;
+      mediaBody = /^(video\/|audio\/|application\/octet-stream)/i.test(h['content-type'] || h['Content-Type'] || '');
+      const length = Number(h['content-length'] || h['Content-Length'] || 0);
+      range = h['content-range'] || h['Content-Range'] || '';
+      const parts = /^bytes (\d+)-(\d+)\/(\d+)$/i.exec(range.trim());
+      verifiedRange = !!parts && Number(parts[1]) === requested &&
+        Number(parts[2]) + 1 === Number(parts[3]) && Number(parts[3]) > requested &&
+        (!length || requested + length === Number(parts[3]));
+      if (!wrote) received = verifiedRange ? requested : 0;
+      totalBytes = verifiedRange && parts ? Number(parts[3]) : (length || totalBytes);
+      flushHeld();
     });
 
-    let code = -1;
-    try {
-      code = await httpRequest.requestInStream(url, options);
-    } catch (e) {
-      logError(`[OfflineCache] 请求异常: ${JSON.stringify(e)}`);
-      httpRequest.destroy();
-      return false;
-    }
-
-    // 200 或 206(Partial Content) 均视为成功；暂停中断时返回 false
-    if (code !== http.ResponseCode.OK && code !== 206) {
-      if (!this.pausedKeys_.has(taskKey)) {
-        logWarn(`[OfflineCache] HTTP ${code} for ${url.slice(0, 80)}`);
+    httpRequest.on('dataReceiveProgress', (progress: http.DataReceiveProgressInfo) => {
+      if (owned() && !totalBytes && progress.totalSize > 0 && !requested) totalBytes = progress.totalSize;
+    });
+    httpRequest.on('dataReceive', (data: ArrayBuffer) => {
+      if (!owned()) return;
+      if (data.byteLength > 0) lastChunk = Date.now();
+      if (requested > 0 && !gotHeaders && !wrote) {
+        held.push(data);
+        heldSize += data.byteLength;
+        // 大响应始终没拿到头时按全量候选写临时文件，最终仅 HTTP 200 可替换旧文件。
+        if (heldSize > 512 * 1024) flushHeld();
+        return;
       }
-      httpRequest.destroy();
-      return false;
-    }
+      write(data);
+    });
 
-    // 读取 Content-Length 更新总量
-    let total = 0;
     try {
-      const st = fs.statSync(destPath);
-      total = st.size;
+      const idle = new Promise<number>((resolve) => {
+        owner.interrupt = () => resolve(-1);
+        const check = (): void => {
+          if (!owned()) return;
+          const remaining = 60000 - (Date.now() - lastChunk);
+          if (remaining <= 0) owner.interrupt?.();
+          else idleTimer = setTimeout(check, remaining);
+        };
+        idleTimer = setTimeout(check, 60000);
+      });
+      const code = await Promise.race([httpRequest.requestInStream(url, options), idle]);
+      interrupted = code === -1;
+      if (owned() && code === http.ResponseCode.OK) flushHeld();
+      if (!owned() || writeFailed || !wrote) return false;
+      if (!(code === 206 && verifiedRange) && !(code === http.ResponseCode.OK && !range)) return false;
+      const total = fs.statSync(owner.staging || destPath).size;
+      if (total <= 0 || total !== received || (totalBytes > 0 && total !== totalBytes)) return false;
+      if (owner.staging) {
+        fs.renameSync(owner.staging, destPath);
+        owner.staging = undefined;
+      }
+      committed = true;
+      onProgress(received, total);
+      return true;
     } catch (e) {
-      total = received;
+      interrupted = true;
+      if (owned()) logError(`[OfflineCache] 请求异常: ${JSON.stringify(e)}`);
+      return false;
+    } finally {
+      if (idleTimer >= 0) clearTimeout(idleTimer);
+      if (owned()) {
+        // 仅保留已确认的媒体前缀；明确的 HTTP 错误体、错位范围和短写都必须回滚。
+        const keepPrefix = interrupted && !writeFailed && !owner.staging && wrote &&
+          (verifiedRange || (requested === 0 && mediaBody && !range)) && received < totalBytes;
+        if (!committed && !keepPrefix) {
+          if (wrote && !owner.staging) {
+            try { fs.truncateSync(destPath, existing); } catch (_) {}
+          }
+          owner.item.downloadedBytes = originalBytes;
+          owner.item.totalBytes = originalTotal;
+        }
+        this.stopRequest(owner);
+      }
     }
-    onProgress(received, total);
-    httpRequest.destroy();
-    return true;
+  }
+
+  private stopRequest(task: ActiveTask | undefined): void {
+    if (!task) return;
+    const request = task.request;
+    task.request = null;
+    task.interrupt?.();
+    task.interrupt = undefined;
+    try { request?.destroy(); } catch (_) {}
+    if (task.staging) {
+      try { fs.unlinkSync(task.staging); } catch (_) {}
+      task.staging = undefined;
+    }
   }
 
   /** 保存条目元数据到 entry.json */
   private saveEntry(item: OfflineCacheItem): void {
+    this.revision_++;
+    if (item.status === CacheStatus.DOWNLOADING) this.transfer_?.update();
     try {
       const filePath = this.entryDir(item.bvid, item.cid) + '/' + ENTRY_FILE_NAME;
       const content = JSON.stringify(item);
       const fd = fs.openSync(filePath, fs.OpenMode.READ_WRITE | fs.OpenMode.CREATE | fs.OpenMode.TRUNC);
-      fs.writeSync(fd.fd, content);
-      fs.closeSync(fd);
+      try { fs.writeSync(fd.fd, content); } finally { fs.closeSync(fd); }
     } catch (e) {
       logError(`[OfflineCache] 保存元数据失败: ${JSON.stringify(e)}`);
     }
@@ -400,23 +544,17 @@ export class OfflineCacheService {
   /** 暂停下载（中断当前请求，进度保留，可续传） */
   pause(bvid: string, cid: number): void {
     const taskKey: string = cacheEntryDirName(bvid, cid);
-    this.pausedKeys_.add(taskKey);
     const task = this.activeTasks_.get(taskKey);
-    if (task && task.request) {
-      try { task.request.destroy(); } catch (e) { }
-    }
-    // ⭐ 立即移出进行中任务：requestInStream 在 destroy 后可能迟迟不 settle，
-    // 若等 download() 协程收尾清理会永久残留，导致 resume() 永远命中"已在下载中"→ 只弹"继续下载失败"
-    this.activeTasks_.delete(taskKey);
-    // 同步落盘 PAUSED 状态（即便 dataReceive 中断回调稍后才触发）
-    const items = this.listCached();
-    for (let i = 0; i < items.length; i++) {
-      if (items[i].bvid === bvid && items[i].cid === cid && items[i].status === CacheStatus.DOWNLOADING) {
-        items[i].status = CacheStatus.PAUSED;
-        items[i].updateTime = Date.now();
-        this.saveEntry(items[i]);
-        break;
-      }
+    const item = task?.item ?? this.getCachedItem(bvid, cid);
+    if (!item || (item.status !== CacheStatus.DOWNLOADING && item.status !== CacheStatus.WAIT &&
+      !task)) return;
+    this.finishTask(taskKey);
+    this.revision_++;
+    this.stopRequest(task);
+    if (item.videoPath) {
+      item.status = CacheStatus.PAUSED;
+      item.updateTime = Date.now();
+      this.saveEntry(item);
     }
   }
 
@@ -430,16 +568,8 @@ export class OfflineCacheService {
     if (this.activeTasks_.has(taskKey)) {
       return false; // 已在下载中
     }
-    this.pausedKeys_.delete(taskKey);
-    const items = this.listCached();
-    let target: OfflineCacheItem | null = null;
-    for (let i = 0; i < items.length; i++) {
-      if (items[i].bvid === bvid && items[i].cid === cid) {
-        target = items[i];
-        break;
-      }
-    }
-    if (!target) return false;
+    const target = this.getCachedItem(bvid, cid);
+    if (!target || target.status === CacheStatus.COMPLETED) return false;
     // ⭐ 启动续传（不阻塞等待下载完成），结束后通过 onDone 回调通知调用方
     this.runDownload(target, onDone);
     return true;
@@ -475,83 +605,52 @@ export class OfflineCacheService {
       return result;
     }
     for (let i = 0; i < names.length; i++) {
-      const entryPath = this.getCacheRoot() + '/' + names[i] + '/' + ENTRY_FILE_NAME;
-      try {
-        if (!fs.accessSync(entryPath)) continue;
-        const content = fs.readTextSync(entryPath);
-        const parsed: OfflineCacheItem = JSON.parse(content) as OfflineCacheItem;
-        if (parsed && parsed.bvid) {
-          result.push(parsed);
-        }
-      } catch (e) {
-        // 单个条目损坏不影响其他
-      }
+      const parsed = this.readEntry(names[i]);
+      if (parsed) result.push(parsed);
     }
-    result.sort((a: OfflineCacheItem, b: OfflineCacheItem) => b.updateTime - a.updateTime);
+    // 下载进度会频繁改变 updateTime；按创建时间稳定排序，不让手指下方的行换位。
+    result.sort((a: OfflineCacheItem, b: OfflineCacheItem) => b.createTime - a.createTime);
     return result;
   }
 
-  /** 读取单个缓存条目（不存在返回 null），用于区分「被暂停」与「失败」 */
-  getCachedItem(bvid: string, cid: number): OfflineCacheItem | null {
-    const items = this.listCached();
-    for (let i = 0; i < items.length; i++) {
-      if (items[i].bvid === bvid && items[i].cid === cid) {
-        return items[i];
-      }
-    }
-    return null;
+  private readEntry(name: string): OfflineCacheItem | null {
+    try {
+      const dir = this.getCacheRoot() + '/' + name;
+      const item = JSON.parse(fs.readTextSync(dir + '/' + ENTRY_FILE_NAME)) as OfflineCacheItem;
+      if (!this.validIdentity(item.bvid, item.cid) || cacheEntryDirName(item.bvid, item.cid) !== name) return null;
+      // 进程重启后磁盘上可能留有“下载中”，但并没有对应的活任务。
+      if (this.activeTasks_.has(name)) item.status = CacheStatus.DOWNLOADING;
+      else if (item.status === CacheStatus.DOWNLOADING || item.status === CacheStatus.WAIT) item.status = CacheStatus.PAUSED;
+      return item;
+    } catch (_) { return null; }
   }
 
-  /** 删除缓存条目 */
-  removeCache(bvid: string, cid: number): boolean {
-    const taskKey: string = cacheEntryDirName(bvid, cid);
-    // ⭐ 先中断进行中的下载任务（否则 dataReceive 会用 CREATE 模式复活文件，删除失败）
-    const task = this.activeTasks_.get(taskKey);
-    if (task && task.request) {
-      try { task.request.destroy(); } catch (e) { }
-    }
-    this.activeTasks_.delete(taskKey);
-    this.pausedKeys_.delete(taskKey);
+  getCachedItem(bvid: string, cid: number): OfflineCacheItem | null {
+    if (!this.validIdentity(bvid, cid)) return null;
+    return this.readEntry(cacheEntryDirName(bvid, cid));
+  }
 
+  /** 删除只作用于选中的静态目录；在销毁请求前先摘除所有权。 */
+  removeCache(bvid: string, cid: number): boolean {
+    if (!this.validIdentity(bvid, cid)) return false;
+    const taskKey = cacheEntryDirName(bvid, cid);
+    const task = this.activeTasks_.get(taskKey);
+    this.finishTask(taskKey);
+    this.revision_++;
+    this.stopRequest(task);
     const dir = this.entryDir(bvid, cid);
-    // ⭐ 最多重试 3 轮：删除目录下所有文件后删除目录；有文件删除失败则下轮再试
+    // 最后删元数据：若媒体文件仍被占用，保留可见条目供下次重试。
     for (let attempt = 0; attempt < 3; attempt++) {
       try {
-        let names: string[] = [];
-        try {
-          names = fs.listFileSync(dir);
-        } catch (e) {
-          // 目录已不存在 → 删除成功
-          return true;
+        if (!fs.accessSync(dir)) return true;
+        const names = fs.listFileSync(dir);
+        for (const name of names) {
+          if (name !== ENTRY_FILE_NAME) fs.unlinkSync(dir + '/' + name);
         }
-        if (names.length === 0) {
-          // 已清空，尝试删目录
-          try {
-            fs.rmdirSync(dir);
-          } catch (e) {
-            // 目录删除失败（可能仍有并发残留），下一轮再试
-          }
-          return true;
-        }
-        let allDeleted = true;
-        for (let i = 0; i < names.length; i++) {
-          try {
-            fs.unlinkSync(dir + '/' + names[i]);
-          } catch (e) {
-            allDeleted = false; // 单文件删除失败，下一轮重试
-          }
-        }
-        if (allDeleted) {
-          try {
-            fs.rmdirSync(dir);
-            return true;
-          } catch (e) {
-            // 目录删除失败，下一轮再试
-          }
-        }
-      } catch (e) {
-        // 目录级异常，下一轮再试
-      }
+        if (names.includes(ENTRY_FILE_NAME)) fs.unlinkSync(dir + '/' + ENTRY_FILE_NAME);
+        fs.rmdirSync(dir);
+        return true;
+      } catch (_) {}
     }
     logError(`[OfflineCache] 删除不彻底（重试3轮后仍有残留）: ${bvid}_${cid}`);
     return false;

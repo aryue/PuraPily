@@ -33,6 +33,9 @@ interface MediaControlHandlers {
 export class LiveViewHelper {
   private static session_: avSession.AVSession | null = null;
   private static isActive_: boolean = false;
+  private static audioTaskId_: number = -1;
+  private static audioStarting_: boolean = false;
+  private static lifecycle_: number = 0;
   private static context_: common.BaseContext | null = null;
   /** 媒体控制回调（由 VideoPlayerPage 注册，响应通知栏的播放/暂停等操作） */
   private static onPlay_: (() => void) | null = null;
@@ -69,6 +72,7 @@ export class LiveViewHelper {
     durationSec: number,
     artist: string = '',
   ): Promise<void> {
+    const lifecycle = LiveViewHelper.lifecycle_;
     // 保存 context 供后续使用
     LiveViewHelper.context_ = context;
     // 缓存总时长
@@ -125,7 +129,7 @@ export class LiveViewHelper {
       await LiveViewHelper.session_.setLaunchAbility(agent);
 
       // 7. 启动后台长时任务（保证退出页面后进程不被杀死）
-      await LiveViewHelper.startBackgroundTask_(agent);
+      if (lifecycle === LiveViewHelper.lifecycle_) await LiveViewHelper.startBackgroundTask_(agent);
 
       logInfo('[LiveView] 媒体会话 + 后台任务已启动');
     } catch (err) {
@@ -190,18 +194,29 @@ export class LiveViewHelper {
 
   /** 🚀 启动后台长时任务 */
   private static async startBackgroundTask_(agent: object): Promise<void> {
-    if (!LiveViewHelper.context_) {
-      return;
-    }
+    const context = LiveViewHelper.context_;
+    if (!context || LiveViewHelper.audioTaskId_ >= 0 || LiveViewHelper.audioStarting_) return;
+    LiveViewHelper.audioStarting_ = true;
+    const epoch = LiveViewHelper.lifecycle_;
     try {
-      await backgroundTaskManager.startBackgroundRunning(
-        LiveViewHelper.context_,
-        backgroundTaskManager.BackgroundMode.AUDIO_PLAYBACK,
-        agent,
-      );
+      const request = new backgroundTaskManager.ContinuousTaskRequest();
+      request.backgroundTaskModes = [backgroundTaskManager.BackgroundTaskMode.MODE_AUDIO_PLAYBACK];
+      request.backgroundTaskSubmodes = [backgroundTaskManager.BackgroundTaskSubmode.SUBMODE_NORMAL_NOTIFICATION];
+      request.combinedTaskNotification = false;
+      request.wantAgent = agent;
+      const task = await backgroundTaskManager.startBackgroundRunning(context, request);
+      const id = task.continuousTaskId;
+      if (id === undefined || id < 0) return;
+      if (epoch !== LiveViewHelper.lifecycle_) {
+        await backgroundTaskManager.stopBackgroundRunning(context, id);
+        return;
+      }
+      LiveViewHelper.audioTaskId_ = id;
       logInfo('[LiveView] 后台长时任务已启动');
     } catch (err) {
-      logWarn('[LiveView] 启动后台任务失败:', errMsg(err), 'code:', err.code, 'msg:', err.message);
+      logWarn('[LiveView] 启动后台任务失败:', errMsg(err));
+    } finally {
+      if (epoch === LiveViewHelper.lifecycle_) LiveViewHelper.audioStarting_ = false;
     }
   }
 
@@ -255,15 +270,21 @@ export class LiveViewHelper {
 
   /** 🛑 结束媒体会话 + 停止后台长时任务 */
   static end(): void {
-    // 停止后台长时任务
-    if (LiveViewHelper.context_) {
+    // 无编号的 stop 会取消该 Ability 的全部任务，包括仍在下载的离线缓存。
+    LiveViewHelper.lifecycle_++;
+    LiveViewHelper.audioStarting_ = false;
+    const id = LiveViewHelper.audioTaskId_;
+    LiveViewHelper.audioTaskId_ = -1;
+    const context = LiveViewHelper.context_;
+    LiveViewHelper.context_ = null;
+    if (context && id >= 0) {
       try {
-        backgroundTaskManager.stopBackgroundRunning(LiveViewHelper.context_);
-        logInfo('[LiveView] 后台任务已停止');
+        backgroundTaskManager.stopBackgroundRunning(context, id).catch((err: Error) => {
+          logWarn('[LiveView] 停止后台任务失败:', errMsg(err));
+        });
       } catch (err) {
         logWarn('[LiveView] 停止后台任务失败:', errMsg(err));
       }
-      LiveViewHelper.context_ = null;
     }
 
     // 销毁媒体会话

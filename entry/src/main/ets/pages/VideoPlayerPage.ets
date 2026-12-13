@@ -10845,6 +10845,8 @@ export struct VideoPlayerPage {
       cid: this.vi.cid,
       title: this.vi.title,
       cover: this.vi.cover,
+      ownerName: this.vd?.owner?.name || this.vi.ownerName,
+      duration: this.dur > 0 ? this.dur : this.vi.duration,
       quality: qn,
       qualityLabel: this.getQlLabel(qn)
     };

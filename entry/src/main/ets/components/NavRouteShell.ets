@@ -78,7 +78,7 @@ export struct NavRouteShell {
     } else if (this.routeName === 'MsgNoticePage') {
       MsgNoticePage({ navParams: this.routeParam as Record<string, Object> | null })
     } else if (this.routeName === 'OfflineCachePage') {
-      OfflineCachePage()
+      OfflineCachePage({ navHost: this.host })
     } else if (this.routeName === 'QrCodeLoginPage') {
       QrCodeLoginPage({ navParams: this.routeParam as QrCodeLoginParams | null })
     } else if (this.routeName === 'RecommendDetectionPage') {
