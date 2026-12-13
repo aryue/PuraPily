@@ -245,6 +245,35 @@ export class DanmakuConfig {
   get stdFontSize(): number {
     return Math.round(this.fontSize)
   }
+
+  /** 轨道基线不在行顶。字形下伸 0.25em，另给描边或自发弹幕外框留空间。 */
+  private firstTrackBottom(font: number, step: number): number {
+    const largest = this.varyFontSize ? Math.round(font * 1.1) : font
+    return Math.ceil(4 + 0.8 * step + largest * 0.25 + Math.max(4, this.borderWidth / 2))
+  }
+
+  /** 比例决定请求的轨道数，外层实际可见高度决定最多可容纳的完整行数。 */
+  trackRowsForHeight(height: number, step: number, font: number, area: number): number {
+    const requested = Math.floor(height * Math.min(1, Math.max(0.01, area)) / step)
+    const fitting = 1 + Math.floor((height - this.firstTrackBottom(font, step)) / step)
+    return Math.max(1, Math.min(requested, fitting))
+  }
+
+  private surfaceForFont(height: number, area: number, font: number): number {
+    const step = Math.max(1, Math.round(font * (this.lineHeight > 0 ? this.lineHeight : 1.2)))
+    const rows = this.trackRowsForHeight(height, step, font, area)
+    return this.firstTrackBottom(font, step) + (rows - 1) * step
+  }
+
+  /** 只补末行所缺的下沿，不把额外留白再用于分配轨道。分栏拖动跨宽高比时不重建画布。 */
+  trackSurfaceHeight(height: number, area: number, fullscreen: boolean): number {
+    const font = Math.max(8, this.stdFontSize)
+    const normal = this.surfaceForFont(height, area, font)
+    const scale = this.fullScreenFontScale > 0 ? this.fullScreenFontScale : 1.2
+    const enlarged = fullscreen ? this.surfaceForFont(height, area, Math.max(8, Math.round(font * scale))) : 0
+    return Math.max(1, Math.min(height, Math.max(height * area, normal, enlarged)))
+  }
+
   /**
    * ⭐ 弹幕速度倍率。**与播放倍速联动**（`VideoPlayerPage.setRate` 会同步写入）：
    *   官方/PiliPlus 是 `duration / playbackSpeed` —— 2 倍速时弹幕也走两倍快。

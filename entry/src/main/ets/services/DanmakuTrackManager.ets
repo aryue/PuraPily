@@ -140,10 +140,7 @@ export class DanmakuTrackManager {
     //   想增加行数请先降字号（见 DanmakuTrackManager.SCROLL_GAP 处与 DanmakuConfig.fontSize 的注释）。
     this.trackHeight = Math.max(1, Math.round(this.baseFont * this.lineHeightValue))
     
-    // 计算可用区域高度（夹到 (0, 1]，与 updateGeometry 同口径）
-    const area = Math.min(1, Math.max(0.01, this.config.displayArea))
-    const availableHeight = height * area
-    const trackCount = Math.max(1, Math.floor(availableHeight / this.trackHeight))
+    const trackCount = this.config.trackRowsForHeight(height, this.trackHeight, this.baseFont, this.config.displayArea)
     this.trackCount = trackCount
     
     // 初始化滚动弹幕轨道
@@ -222,10 +219,7 @@ export class DanmakuTrackManager {
     this.baseFont = Math.max(8, Math.round(this.config.stdFontSize * fontScale))
     this.trackHeight = Math.max(1, Math.round(this.baseFont * this.lineHeightValue))
 
-    // 显示区域夹到 (0, 1]：0 会让行数永远只剩 1，负数会把可用高度算成负的
-    const area = Math.min(1, Math.max(0.01, this.config.displayArea))
-    const availableHeight = height * area
-    const trackCount = Math.max(1, Math.floor(availableHeight / this.trackHeight))
+    const trackCount = this.config.trackRowsForHeight(height, this.trackHeight, this.baseFont, this.config.displayArea)
     const old = this.trackCount
     this.trackCount = trackCount
     this.resizeTracks(this.scrollTracks, trackCount)

@@ -85,9 +85,10 @@ export struct ReferenceDanmakuSettings {
   onChanged: () => void = () => {}
   // ⭐ 画布几何（由 DanmakuController 在尺寸/设置变更后写入）：
   //   用来把「显示区域 10%」翻译成实际行数，拖动时即时预览。
-  //   行数 = floor(画布高 × 区域% ÷ 轨道高)，轨道高 = 字号 × 行高；不足一行按一行兜底。
+  //   使用实际字号（含横屏放大），和轨道分配共享完整行数计算。
   @StorageProp('danmakuCanvasHeight') private canvasHeight: number = 0
   @StorageProp('danmakuTrackHeight') private trackHeight: number = 0
+  @StorageProp('danmakuTrackFont') private trackFont: number = 0
   @State areaPercent: number = 100
   @State areaStep: number = 4
   @State opacityPercent: number = 100
@@ -133,14 +134,13 @@ export struct ReferenceDanmakuSettings {
 
   /**
    * 当前几何下「区域 percent%」能排几行（与 TrackManager 完全同口径）：
-   *   floor(画布高 × percent / 100 ÷ 轨道高)，至少 1 行（只要还有一条轨道就显示）。
    * 画布还没量出来时返回 0，标签只显示百分比。
    */
   private previewRows(percent: number): number {
-    if (this.canvasHeight <= 0 || this.trackHeight <= 0) {
+    if (this.canvasHeight <= 0 || this.trackHeight <= 0 || this.trackFont <= 0) {
       return 0
     }
-    return Math.max(1, Math.floor(this.canvasHeight * (percent / 100) / this.trackHeight))
+    return this.config.trackRowsForHeight(this.canvasHeight, this.trackHeight, this.trackFont, percent / 100)
   }
 
   private areaLabel(): string {
@@ -181,7 +181,7 @@ export struct ReferenceDanmakuSettings {
             this.config.displayArea = this.areaPercent / 100; this.changed()
           } })
           // 行划分口径（用户问过"间距是怎么划分的"）：区域只决定用几行，不改变单行高度
-          Text('行数 = 画面高 × 显示区域 ÷ 行高，不足一行按一行显示；行高随字号与横屏放大变化')
+          Text('按显示区域和字号排布完整弹幕，至少显示一行；行高随字号与横屏放大变化')
             .fontSize(11).fontColor(this.dark ? '#8A8D94' : '#9296A0').width('100%')
             .padding({ left: 16, right: 16, bottom: 10 })
           this.divider()

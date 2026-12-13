@@ -413,20 +413,21 @@ export class DanmakuController {
     if (!(width > 0) || !(height > 0)) {
       return
     }
-    if (Math.abs(width - this.canvasWidth) < 0.5 && Math.abs(height - this.canvasHeight) < 0.5) {
-      return
-    }
+    if (width === this.canvasWidth && height === this.canvasHeight) return
+    const heightChanged = height !== this.canvasHeight
     this.canvasWidth = width
     this.canvasHeight = height
     this.trackManager.setFullscreen(fullscreen)
     this.renderer.setSize(width, height)
     const previousRows = this.trackManager.trackRows
+    const previousFont = this.trackManager.currentFontSize
     const rows = this.trackManager.updateGeometry(width, this.geometryHeight(height))
-    if (rows !== previousRows) {
+    if (rows !== previousRows || previousFont !== this.trackManager.currentFontSize) {
       this.reflowVisibleDanmaku()
       this.publishTrackGeometry()
       return
     }
+    if (heightChanged) this.publishTrackGeometry()
     // 宽度变化不动屏上弹幕；但暂停时渲染循环是停的，静止弹幕要按新视口重新居中就得补画一帧
     if (!this.isPlaying) {
       this.renderer.render(this.visibleDanmaku, this.currentTime, 0, this.videoDuration / 1000)
@@ -445,7 +446,7 @@ export class DanmakuController {
    */
   setTrackAreaHeight(height: number): void {
     const next = Math.max(0, height)
-    if (Math.abs(next - this.trackAreaHeight) < 0.5) {
+    if (next === this.trackAreaHeight) {
       return
     }
     this.trackAreaHeight = next
@@ -453,12 +454,11 @@ export class DanmakuController {
       return
     }
     const basis = this.geometryHeight(this.canvasHeight)
-    const area = Math.min(1, Math.max(0.01, this.config.displayArea))
-    const rows = Math.max(1, Math.floor(basis * area / Math.max(1, this.trackManager.currentTrackHeight)))
-    // 行数变了才重排（= 跨过行边界）。拖动面板时高度逐帧变但行数大多不变，
-    // 逐帧 measureText + 重绘一帧纯属浪费；但 AppStorage 的行数口径每次都要跟上。
-    if (rows !== this.trackManager.trackRows) {
-      this.trackManager.updateGeometry(this.canvasWidth, basis)
+    const previousRows = this.trackManager.trackRows
+    const previousFont = this.trackManager.currentFontSize
+    const rows = this.trackManager.updateGeometry(this.canvasWidth, basis)
+    // 只在跨完整行边界或切换横屏字号时重排，拖动时不逐帧量字。
+    if (rows !== previousRows || previousFont !== this.trackManager.currentFontSize) {
       this.reflowVisibleDanmaku()
       logInfo(`[DanmakuController] 轨道可用高度: ${basis} (画布 ${this.canvasHeight}), 行数${this.trackManager.trackRows}`)
     }
@@ -482,11 +482,12 @@ export class DanmakuController {
   /**
    * 把当前几何同步给设置面板：面板据此显示「10% · 1行」并实时预览拖动后的行数，
    * 避免"区域缩到 10% 为什么只有一行"这种只能靠猜的疑问。
-   *   行数 = floor(画布高 × 区域 ÷ 轨道高)（至少 1 行）
+   *   面板按相同字号和可见高度计算完整行数。
    */
   private publishTrackGeometry(): void {
     AppStorage.setOrCreate<number>('danmakuTrackRows', this.trackManager.trackRows)
     AppStorage.setOrCreate<number>('danmakuTrackHeight', this.trackManager.currentTrackHeight)
+    AppStorage.setOrCreate<number>('danmakuTrackFont', this.trackManager.currentFontSize)
     // ⚠️ 这里必须发**轨道用高**而不是画布高：面板的「N%·M行」是按这个高度换算的，
     //    发画布高会让"面板上推后明明只有 7 行、面板还显示 11 行"。
     AppStorage.setOrCreate<number>('danmakuCanvasHeight', this.geometryHeight(this.canvasHeight))

@@ -112,9 +112,9 @@ const playerFile = path.join(root, 'pages/VideoPlayerPage.ts');
 const playerText = fs.readFileSync(playerFile, 'utf8');
 const ast = ts.createSourceFile(playerFile, playerText, ts.ScriptTarget.Latest, true);
 const player = ast.statements.find(n => ts.isClassDeclaration(n) && n.name.text === 'VideoPlayerPage');
-const methods = ['applyPlaybackWindowSize', 'applyOrientationState'].map(name =>
+const methods = ['onPlaybackWindowViewport', 'applyPlaybackWindowSize', 'applyOrientationState'].map(name =>
   player.members.find(n => ts.isMethodDeclaration(n) && n.name.getText(ast) === name).getText(ast));
-const playerContext = { exports: {}, setTimeout: () => 0 };
+const playerContext = { exports: {}, setTimeout: () => 0, clearTimeout() {} };
 vm.runInNewContext(ts.transpileModule(`export class Player { ${methods.join('\n')} }`, {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 }
 }).outputText, playerContext);
@@ -126,7 +126,7 @@ for (const feed of [false, true]) {
     commitFullscreenRotationLayout() {}, updateIsLandscapeVertical() {}, manageSB() {},
     updateVideoSize() { resizes++; }, updateLSVSize() {}, recalcSmartGripPosition() {}
   });
-  const { viewport } = subject((w, h) => p.applyPlaybackWindowSize(w, h));
+  const { viewport } = subject((w, h) => p.onPlaybackWindowViewport(w, h));
   const win = nativeWindow();
   viewport.bind(win);
   for (const [w, h] of [[2232, 1320], [1320, 2232], [2232, 1320]]) {
@@ -139,6 +139,18 @@ for (const feed of [false, true]) {
   const beforeDuplicate = resizes;
   p.applyPlaybackWindowSize(p.cw, p.ch);
   assert.equal(resizes, beforeDuplicate, 'duplicate layout callbacks do not rebuild player geometry');
+  let releases = 0;
+  Object.assign(p, { fullscreenRotationTransition: true, fullscreenRotationEntering: true,
+    fullscreenRotationTarget: false, commitFullscreenRotationLayout() { releases++; } });
+  win.rotate(2200, 1320);
+  assert.equal(p.cw, 744, 'old-direction resize ignored while rotating');
+  win.rotate(1320, 2232);
+  assert.deepEqual([p.cw, p.ch, p.isLs, releases], [440, 744, false, 1],
+    'entry commits in the target viewport callback');
+  p.fullscreenRotationEntering = false;
+  p.fullscreenRotationTarget = true;
+  win.rotate(2232, 1320);
+  assert.deepEqual([p.cw, p.ch, p.isLs, releases], [744, 440, true, 2], 'exit still commits immediately');
   viewport.unbind();
 }
 
@@ -167,7 +179,7 @@ assert.doesNotMatch(home, /matchMediaSync\('\(orientation: landscape\)'\)/,
   'the recommendation layout must not keep a second direction subscription');
 assert.doesNotMatch(playerSource, /setTimeout\(\(\) => this\.applyPlaybackWindowSize/,
   'ordinary rotation must not wait for a post-layout timer');
-assert.match(playerSource, /private onPlaybackWindowViewport\(w: number, h: number\): void \{\s*if \(this\.fullscreenRotationTransition\) return;/,
-  'the general listener cannot bypass the fullscreen transition timing gate');
+assert.match(playerSource, /\(width: number, height: number\) => this\.onPlaybackWindowViewport\(width, height\)/,
+  'the player must use the tested viewport callback');
 assert.equal(timers.size, 0);
 console.log('PASS window viewport: native synchronous commit, stale layout, reversal, lifecycle, ordinary/feed player and shared wiring');

@@ -976,6 +976,7 @@ export struct VideoPlayerPage {
   private fsLerpDir: number = 0
   // ⭐ 旋转进行中标志：旋转期间跳过评论头像预解码；退出全屏插值等待旋转完成
   @State @Watch('onTransitionFlip') rotationInProgress: boolean = false
+  private rotationEndTimer: number = -1
   @State gh: boolean = false; @State ght: string = ''
   @State ghp: number = -1
   @State ghtType: string = ''
@@ -6385,6 +6386,8 @@ export struct VideoPlayerPage {
     this.referenceSetSleep(0);
     PlaybackStartup.finish(this.playbackProfile, 'exit');
     this.referenceAlive = false;
+    if (this.rotationEndTimer >= 0) clearTimeout(this.rotationEndTimer);
+    this.rotationEndTimer = -1;
     this.playbackStartupSlot_.cancel();
     this.referenceCancelFeedTap();
     this.playerPageVisible = false;
@@ -9398,7 +9401,22 @@ export struct VideoPlayerPage {
     this.referencePanelOffset = source.panelOffset;
   }
 
-  /** Commit at the destination layout callback, so no intermediate portrait fullscreen/feed is rendered. */
+  // WindowViewport 可能已经去重了这组尺寸。方向请求完成和等待结束时直接核对窗口，
+  // 避免只收到一次通知或没有后续布局回调时，页面一直拿着旋转前的尺寸。
+  private syncFullscreenWindowRect(acceptOther: boolean): void {
+    if (!this.referenceAlive || !this.mw) return;
+    try {
+      const rect = this.mw.getWindowProperties().windowRect;
+      const ui = this.getUIContext();
+      const w = ui.px2vp(rect.width);
+      const h = ui.px2vp(rect.height);
+      if (acceptOther || (w > h) === this.fullscreenRotationTarget) this.applyPlaybackWindowSize(w, h);
+    } catch (_) {
+      // 无法读取时仍以最后一次有效的 windowSizeChange 为准。
+    }
+  }
+
+  /** 目标尺寸到达时解除快照冻结，让画面随系统窗口一起旋转缩放。 */
   private commitFullscreenRotationLayout(): void {
     if (!this.referenceAlive || !this.fullscreenRotationTransition || this.fullscreenRotationTarget !== this.isLs ||
       (this.cw > this.ch) !== this.fullscreenRotationTarget) return;
@@ -9412,7 +9430,7 @@ export struct VideoPlayerPage {
     if (!this.fs) this.initOverlayRectSync();
   }
 
-  /** 系统负责旋转，窗口到达竖屏尺寸时直接提交最终分栏布局。 */
+  /** 系统负责旋转，窗口到达目标尺寸时直接提交全屏或分栏布局。 */
   private async rotateReferenceFullscreen(entering: boolean, target: boolean): Promise<void> {
     this.fullscreenRotationTransition = true;
     this.fullscreenRotationEntering = entering;
@@ -9444,21 +9462,38 @@ export struct VideoPlayerPage {
       }
       const current = (): boolean => this.referenceAlive && this.fullscreenRotationTransition &&
         this.fullscreenRotationTarget === target;
-      // 进入侧必须等系统旋转动画收尾（rotationInProgress 由窗口方向翻转置位、450ms 后清除）。
-      // 之前为缩短退出延迟去掉了这个门控，结果进入全屏会在旋转中途提交全屏布局，
-      // 画面先冻在竖屏槽里、再突然跳成满屏 —— 观感是"进入也有异常动画"。
-      // 退出侧继续保持快速提交（用户已确认退出时序）。
-      const ready = await this.playbackWindow_.waitForStableViewport(
-        () => this.cw > 0 && this.ch > 0 && (this.cw > this.ch) === target &&
-          this.isLs === target && (!entering || !this.rotationInProgress), current);
+      // 进入时只延后转场收尾。画面尺寸在 applyOrientationState 中同步提交，
+      // 若等 rotationInProgress 清除后才解除快照，旋转结束时画面仍是竖屏大小。
       if (!current()) return;
-      if (ready) {
+      const atTarget = (): boolean => this.cw > 0 && this.ch > 0 && (this.cw > this.ch) === target &&
+        this.isLs === target;
+      const settled = (): boolean => atTarget() && (!entering || !this.rotationInProgress);
+      this.syncFullscreenWindowRect(false);
+      let ready = await this.playbackWindow_.waitForStableViewport(settled, current);
+      if (!current()) return;
+      this.syncFullscreenWindowRect(true);
+      // 转向刚好落在超时边缘，或窗口只更新了属性、未送达通知：补走同一稳定门控。
+      if (!ready && atTarget()) {
+        ready = await this.playbackWindow_.waitForStableViewport(settled, current);
+        if (!current()) return;
+        this.syncFullscreenWindowRect(true);
+      }
+      if (ready && settled()) {
         this.commitFullscreenRotationLayout();
       } else {
         logWarn('[FSDBG] viewport rotation timed out; retain current orientation and restore source layout');
+        if (entering) {
+          await this.restoreOrientationOnly(false);
+          if (!current()) return;
+          this.syncFullscreenWindowRect(true);
+        }
         this.restoreFullscreenSource();
         this.fs = false;
         this.fsPanProgress = 0;
+        this.fsEntering = false;
+        this.updateIsLandscapeVertical();
+        this.updateVideoSize();
+        this.initOverlayRectSync();
       }
       if (portraitReturnWindow) {
         // 横屏模式退出会触发窗口重排，等系统旋转稳定后再提交。
@@ -9474,6 +9509,10 @@ export struct VideoPlayerPage {
       this.fsLerpDir = 0;
       this.isAnimatingToFS = false;
       portraitDetailWindow?.off('windowSizeChange', onPortraitSize);
+      // 直读窗口补齐尺寸后也对齐监听端缓存，避免下一次反向旋转被视为重复。
+      if (this.referenceAlive && this.playerPageVisible) {
+        try { this.playerViewport.refresh(); } catch (_) {}
+      }
       if (portraitReturnWindow) this.manageSB(true);
       logInfo(`[FSDBG] native rotation end fs=${this.fs} feed=${this.referenceFeed} progress=${this.referenceFeedProgress} viewport=${this.cw}x${this.ch}`);
     }
@@ -10151,15 +10190,16 @@ export struct VideoPlayerPage {
     this.playerViewport.updateFromLayout(Number(n.width), Number(n.height));
   }
 
-  /** Ordinary rotation commits immediately; fullscreen keeps its explicit timing gate. */
+  /** 旋转期间只接收目标方向的窗口尺寸。 */
   private onPlaybackWindowViewport(w: number, h: number): void {
-    if (this.fullscreenRotationTransition) return;
+    // 旋转途中接收目标方向的真实尺寸，但不让迟到的旧方向把页面拉回去。
+    if (this.fullscreenRotationTransition && (w > h) !== this.fullscreenRotationTarget) return;
     this.applyPlaybackWindowSize(w, h);
   }
 
   private applyPlaybackWindowSize(w: number, h: number): void {
-    if (!this.referenceAlive || w <= 0 || h <= 0 ||
-      (Math.abs(w - this.cw) < 0.5 && Math.abs(h - this.ch) < 0.5)) return;
+    if (!this.referenceAlive || !Number.isFinite(w) || !Number.isFinite(h) || w <= 0 || h <= 0 ||
+      ((w > h) === this.isLs && Math.abs(w - this.cw) < 0.5 && Math.abs(h - this.ch) < 0.5)) return;
     const was = this.isLs;
     this.cw = w;
     this.ch = h;
@@ -10170,7 +10210,11 @@ export struct VideoPlayerPage {
     // 方向翻转期间暂停评论头像预解码，等待系统旋转收尾。
     if ((w > h) !== was) {
       this.rotationInProgress = true;
-      setTimeout(() => { this.rotationInProgress = false; }, 450);
+      if (this.rotationEndTimer >= 0) clearTimeout(this.rotationEndTimer);
+      this.rotationEndTimer = setTimeout(() => {
+        this.rotationEndTimer = -1;
+        this.rotationInProgress = false;
+      }, 450);
     }
     this.applyOrientationState(w, h, was);
   }
@@ -10178,7 +10222,7 @@ export struct VideoPlayerPage {
   /** 根据新的窗口尺寸更新方向相关布局状态（isLs → build 分支切换） */
   private applyOrientationState(w: number, h: number, was: boolean): void {
     this.isLs = w > h;
-    this.commitFullscreenRotationLayout();
+    if (this.fullscreenRotationTransition) this.commitFullscreenRotationLayout();
     this.updateIsLandscapeVertical();
     // ⭐ force：旋转后重新管理状态栏（全屏 fs=true 时非 force 的 manageSB 直接 return，
     //   旋转会重置系统状态栏显示——force 确保全屏/横屏旋转后仍隐藏状态栏）

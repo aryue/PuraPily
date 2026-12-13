@@ -33,29 +33,30 @@ const controller = Object.fromEntries(['setSurfaceSize', 'applyDisplaySettings',
 const p = Object.assign(new context.Probe(), {
   config: Object.assign(new model.DanmakuConfig(), { displayArea: .1, fontSize: 16 }), surfaceArea: 1, canvasWidth: 440, canvasHeight: 387,
   surfaceWidth: 440, surfaceHeight: 387, trackAreaHeight: 387, controller,
-  canvasContext: { width: 440, height: 38.7 }, canvasReady: true,
+  canvasContext: { width: 440, height: 47 }, canvasReady: true,
   initialized: true, lastCid: 42, cid: 42, isPlaying: false, isFullscreen: false,
   dmSettingVersion: 1, autoInitialize() { throw new Error('Unexpected download'); }
 });
 const near = (a, b) => assert.ok(Math.abs(a - b) < .00001, `${a} != ${b}`);
 p.syncSurfaceArea();
-near(p.boxHeight(), 38.7);
+// 16vp × 1.2 → 19vp，最大字号18vp，完整首行高度 ceil(4+15.2+4.5+4)=28vp。
+near(p.boxHeight(), 47); // 两行：显示区域38.7vp不足以容下第二行下沿。
 p.onCanvasReady();
-near(calls.find(c => c[0] === 'setSurfaceSize')[2], 38.7);
+near(calls.find(c => c[0] === 'setSurfaceSize')[2], 47);
 assert.ok(calls.some(c => c[0] === 'applyDisplaySettings' && c[2] === 387), 'Tracks retain the 100% geometry basis');
 assert.ok(!calls.some(c => c[0] === 'setCanvasSize'), 'Surface recreation preserves occupied tracks');
 calls.length = 0;
 p.config.displayArea = .5;
 p.onSettingVersionChange();
-near(p.boxHeight(), 193.5);
-near(calls.find(c => c[0] === 'setSurfaceSize')[2], 193.5);
+near(p.boxHeight(), 199);
+near(calls.find(c => c[0] === 'setSurfaceSize')[2], 199);
 assert.equal(calls.find(c => c[0] === 'applyDisplaySettings')[2], 387);
-p.canvasContext.height = 193.5;
+p.canvasContext.height = 199;
 p.onCanvasReady();
 assert.ok(!calls.some(c => c[0] === 'setCanvasSize'));
 p.trackAreaHeight = 240;
 p.onTrackAreaChange();
-near(p.boxHeight(), 193.5, 'Dragging the panel does not recreate the Canvas');
+near(p.boxHeight(), 199, 'Dragging the panel does not recreate the Canvas');
 assert.ok(calls.some(c => c[0] === 'setTrackAreaHeight' && c[1] === 240));
 p.config.displayArea = 1;
 p.onSettingVersionChange();
@@ -74,7 +75,7 @@ p.surfaceHeight = 387;
 p.config.fontSize = 48; // 170% of the default 28vp
 p.onSettingVersionChange();
 const tracks = new DanmakuTrackManager(p.config);
-function assertFirstRowFits() {
+function assertRowsFit() {
   const basis = p.trackAreaHeight > 0 ? Math.min(p.canvasHeight, p.trackAreaHeight) : p.canvasHeight;
   tracks.setFullscreen(p.isFullscreen);
   tracks.updateGeometry(p.canvasWidth, basis);
@@ -82,24 +83,25 @@ function assertFirstRowFits() {
   item.rawFontSize = 64; // largest normalized source font
   tracks.normalizeFontSize(item);
   for (const type of ['scroll', 'top', 'bottom']) {
-    const baseline = tracks.trackBaselineY(0, type);
+    const baseline = tracks.trackBaselineY(type === 'bottom' ? 0 : tracks.trackRows - 1, type);
     const bottom = baseline + item.fontSize * .25 + Math.max(4, p.config.borderWidth / 2);
-    assert.ok(p.surfaceH() >= bottom, `${type}: Canvas ${p.surfaceH()} clips text/frame bottom ${bottom}`);
+    const visible = Math.min(basis, p.surfaceH());
+    assert.ok(visible >= bottom, `${type}: visible height ${visible} clips text/frame bottom ${bottom}`);
   }
 }
-assertFirstRowFits();
+assertRowsFit();
 assert.ok(p.boxHeight() > 50.4, '38.7vp cannot contain the 50.4vp first baseline');
 near(calls.filter(c => c[0] === 'setSurfaceSize').at(-1)[2], p.boxHeight());
 for (const fullscreen of [false, true]) {
   p.isFullscreen = fullscreen;
   p.onFullscreenChange();
-  assertFirstRowFits();
+  assertRowsFit();
   for (const fontSize of [16, 28, 48]) {
     for (const lineHeight of [1.1, 1.2, 1.6]) {
       for (const varyFontSize of [false, true]) {
         Object.assign(p.config, { fontSize, lineHeight, varyFontSize });
         p.onSettingVersionChange();
-        assertFirstRowFits();
+        assertRowsFit();
       }
     }
   }
@@ -110,5 +112,44 @@ p.onTrackAreaChange();
 near(p.surfaceH(), beforeDrag);
 p.canvasWidth = 320;
 p.onCanvasSizeChange();
-assertFirstRowFits();
-console.log('PASS: Canvas area, setting changes, paused redraw, track preservation and drag stability');
+assertRowsFit();
+// #27：第三行基线54.4vp，旧画布在54vp就截断。补足下沿不应把三行直接砍成两行。
+p.isFullscreen = false;
+Object.assign(p.config, { displayArea: .25, fontSize: 28 * .55, lineHeight: 1.2, varyFontSize: true });
+Object.assign(p, { canvasWidth: 384, canvasHeight: 216, surfaceHeight: 216, trackAreaHeight: 216 });
+p.onSettingVersionChange();
+assertRowsFit();
+assert.equal(tracks.trackRows, 3);
+near(tracks.trackBaselineY(2, 'scroll'), 54.4);
+near(p.surfaceH(), 63);
+p.config.displayArea = .5;
+p.onSettingVersionChange();
+assertRowsFit();
+assert.equal(tracks.trackRows, 6);
+near(p.surfaceH(), 117);
+p.config.displayArea = 1;
+p.onSettingVersionChange();
+assertRowsFit();
+assert.equal(tracks.trackRows, 11, 'twelve nominal rows would be clipped by the parent');
+near(p.surfaceH(), 216);
+for (const area of [.1, .25, .5, .75, .9, 1]) {
+  for (const fs of [false, true]) {
+    p.isFullscreen = fs;
+    for (const size of [15.4, 16, 28, 40, 47.6]) {
+      Object.assign(p.config, { displayArea: area, fontSize: size });
+      p.onSettingVersionChange();
+      const stable = p.surfaceH();
+      for (const height of [216, 207.9, 202, 170, 145]) {
+        p.trackAreaHeight = height;
+        p.onTrackAreaChange();
+        for (const width of [120, 384]) {
+          p.canvasWidth = width;
+          p.onCanvasSizeChange();
+          assertRowsFit();
+          near(p.surfaceH(), stable);
+        }
+      }
+    }
+  }
+}
+console.log('PASS: Canvas area, last-row bounds, paused redraw, track preservation and drag stability');

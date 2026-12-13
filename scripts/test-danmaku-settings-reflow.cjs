@@ -154,9 +154,11 @@ config.fontSize = 40;
 track0.track = 0;
 track3.track = 3;
 controller.visibleDanmaku = [track0, track3];
-controller.applyDisplaySettings(320, 291);   // 行高 48，行数 floor(291/48) = 6
+controller.applyDisplaySettings(320, 291);   // 第六行完整下沿 298vp，父容器无法容纳。
 
-assert.equal(tm.trackRows, 6);
+assert.equal(tm.trackRows, 5, '100% 时只排完整行，不能让父容器裁掉末行');
+assert.equal(storage.get('danmakuTrackFont'), 40);
+assert.equal(storage.get('danmakuTrackRows'), 5);
 assert.equal(tm.currentTrackHeight, 48);
 assert.equal(track0.fontSize, 40, '屏上已有弹幕也要立刻换成新字号');
 assert.equal(track0.width, 2 * 40, '宽度按新字号重测');
@@ -236,8 +238,13 @@ assert.equal(bottom.y, 4 + bottomRow * 48 + 48 * 0.8, '底部弹幕贴显示区�
 
   // 拖动过程中高度逐帧变但没跨行边界 → 不得重排/重绘（否则每帧 measureText + 一次重绘）
   const before = painted.length;
-  ctl.setTrackAreaHeight(240);
+  ctl.setTrackAreaHeight(247);
   assert.equal(painted.length, before, '行数没变时不得重排重绘');
+  ctl.setTrackAreaHeight(246.9);
+  assert.equal(t3.trackRows, 6, '第七行完整下沿为247vp，跨过边界应立即收敛');
+  assert.equal(storage.get('danmakuTrackRows'), 6);
+  assert.equal(storage.get('danmakuCanvasHeight'), 246.9);
+  assert.equal(painted.length, before + 1, '跨完整行边界时重排一次');
 
   ctl.setTrackAreaHeight(0);                    // 复位（面板回弹）
   assert.equal(t3.trackRows, 11, '复位后回到整块画布行数');
@@ -258,7 +265,16 @@ assert.ok(/trackBaselineY\(/.test(trackSrc), 'TrackManager 要公开基线换算
 assert.ok(/labelWidth: 76/.test(panelSrc), '面板要能给"10% · 1行"留出宽度');
 assert.ok(/danmakuTrackHeight/.test(panelSrc), '面板按真实行高预览行数');
 
-console.log('PASS: danmaku display settings reflow on-screen items (rows = floor(H×area/trackHeight), 10% = 1 row on 291vp canvas)');
+const previewStart = panelSrc.indexOf('  private previewRows(');
+const previewEnd = panelSrc.indexOf('  private areaLabel(', previewStart);
+const panel = { exports: {} };
+vm.runInNewContext(ts.transpileModule(`export class Panel { ${panelSrc.slice(previewStart, previewEnd)} }`, {
+  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 }
+}).outputText, panel);
+const preview = Object.assign(new panel.exports.Panel(), { config, canvasHeight: 291, trackHeight: 48, trackFont: 40 });
+assert.equal(preview.previewRows(100), tm.trackRows, 'preview agrees with the actual last visible row');
+assert.equal(preview.previewRows(50), 3);
+console.log('PASS: display settings reflow and preview share complete row bounds');
 
 function verifySettingsSchedule() {
   let nextTimer = 0, flushed = 0;

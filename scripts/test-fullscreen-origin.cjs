@@ -18,7 +18,7 @@ const methods = [
   between('  private manageSB(', '  async initW()'),
   between('  private async restoreOrientationOnly(', '  private restoreFullscreenSource():'),
   between('  private restoreFullscreenSource():', '  // ⭐ 带动画进入全屏'),
-  between('  private applyPlaybackWindowSize(', '  /** 根据新的窗口尺寸'),
+  between('  private onPlaybackWindowViewport(', '  private resetFullscreenVideo('),
   between('  private referenceSetFeed(value:', '  private referenceStopFeedMotion()'),
   between('  private portraitPlateByArea():', '  /**\n   * ⭐ 全屏相关的圆角')
 ].join('\n');
@@ -28,7 +28,10 @@ const context = { exports: {}, window: { Orientation: { AUTO_ROTATION: 0, PORTRA
 const windowControls = fs.readFileSync(path.resolve(__dirname, '../entry/src/main/ets/services/PlaybackWindow.ets'), 'utf8')
   .replace(/^import .*$/gm, '');
 const viewport = fs.readFileSync(path.resolve(__dirname, '../entry/src/main/ets/utils/PlaybackViewport.ets'), 'utf8');
+const windowViewport = fs.readFileSync(path.resolve(__dirname, '../entry/src/main/ets/utils/WindowViewport.ets'), 'utf8')
+  .replace(/^import .*$/gm, '');
 vm.runInNewContext(ts.transpileModule(`${windowControls}
+${windowViewport}
 ${viewport}
 export class Page {
   playbackWindow_ = new PlaybackWindow();
@@ -43,7 +46,12 @@ async function test(feed) {
   const orientations = [];
   const windowEvents = [];
   p.playbackWindow_.applyBars = () => { windowEvents.push('bars'); };
-  let sizeListener;
+  const listeners = new Set();
+  let rect = { width: 1320, height: 2232 };
+  const notify = (width, height) => {
+    rect = { width, height };
+    for (const callback of listeners) callback(rect);
+  };
   Object.assign(p, { referenceAlive: true, playerPageVisible: true, referenceLayout: true, referenceFeed: feed, referenceFeedProgress: feed ? 1 : 0,
     referenceFeedComments: false, referenceInfoHidden: true, referencePanelOffset: -23,
     isLs: false, isLandscapeVertical: false, cw: 440, ch: 744, ar: 16 / 9,
@@ -53,20 +61,40 @@ async function test(feed) {
     fullscreenDeviceOrientation: { start() {}, stop() {} },
     mw: { getPreferredOrientation: () => 42, disableLandscapeMultiWindow: async () => { windowEvents.push('leave landscape'); },
       setPreferredOrientation: async orientation => { orientations.push(orientation); },
-      on: (event, callback) => { assert.equal(event, 'windowSizeChange'); sizeListener = callback; },
-      off: (event, callback) => { assert.equal(event, 'windowSizeChange'); assert.equal(callback, sizeListener); sizeListener = undefined; } },
-    getUIContext: () => ({ px2vp: px => px / 3 }),
-    applyOrientationState(w, h) { this.isLs = w > h; this.commitFullscreenRotationLayout(); },
+      getWindowProperties: () => ({ windowRect: rect }),
+      on: (event, callback) => { assert.equal(event, 'windowSizeChange'); listeners.add(callback); },
+      off: (event, callback) => { assert.equal(event, 'windowSizeChange'); assert.ok(listeners.delete(callback)); } },
+    getUIContext: () => ({ px2vp: px => px / 3, animateToImmediately: (_, apply) => apply() }),
+    updateLSVSize() {}, recalcSmartGripPosition() {},
     referenceAreaTop: () => 39, referenceAreaHeight: () => 247.5,
-    updateIsLandscapeVertical() {}, updateVideoSize() {}, initOverlayRectSync() {}, resetFullscreenVideo() {},
+    updateIsLandscapeVertical() {},
+    updateVideoSize() {
+      this.videoDisplayWidth = Math.min(this.cw, this.ch * this.ar);
+      this.videoDisplayHeight = this.videoDisplayWidth / this.ar;
+    },
+    initOverlayRectSync() {}, resetFullscreenVideo() {},
     loadReferenceIntroExtras() {}
   });
+  p.playerViewport = new context.exports.WindowViewport(p.getUIContext, (w, h) => p.onPlaybackWindowViewport(w, h));
+  p.playerViewport.bind(p.mw);
   p.snapshotPreFsBranch();
+  function assertLandscapeFrame() {
+    assert.equal(p.rotationInProgress, true);
+    assert.equal(p.fullscreenRotationTransition, true, 'keep the rotation guard during handoff');
+    assert.equal(p.fsEntering, false, 'release the snapshot with the target viewport');
+    assert.deepEqual([p.ovRectW(), p.ovRectH()], [744, 440]);
+    assert.deepEqual([p.ovVideoW(), p.ovVideoH()], [744, 418.5], 'resize the surface in the same callback');
+  }
   p.prepareFullscreenEnvironment = async () => {
     // A resolved orientation API must not be mistaken for a resolved viewport change.
     setTimeout(() => {
-      p.cw = 744; p.ch = 440; p.isLs = true;
-      p.commitFullscreenRotationLayout();
+      if (feed) p.playerViewport.updateFromLayout(744, 440);
+      notify(2232, 1320);
+      assert.deepEqual([p.cw, p.ch, p.isLs], [744, 440, true], 'one native event updates the actual viewport');
+      assertLandscapeFrame();
+      if (!feed) p.playerViewport.updateFromLayout(440, 744); // late old layout
+      p.onPlaybackWindowViewport(440, 744);
+      assert.equal(p.isLs, true, 'an old-direction event cannot undo target geometry');
     }, 40);
   };
   const entering = p.rotateReferenceFullscreen(true, true);
@@ -79,6 +107,8 @@ async function test(feed) {
   p.referenceSetFeed(!feed);
   assert.equal(p.referenceFeed, feed);
   await entering;
+  assert.equal(p.rotationInProgress, false, 'finish the transition only after rotation settles');
+  assert.deepEqual([p.cw, p.ch, p.isLs], [744, 440, true]);
   assert.equal(p.fs, true); assert.equal(p.fsEntering, false);
   assert.equal(p.referenceFeed, feed); assert.equal(p.fsLerpDir, 0);
 
@@ -89,17 +119,16 @@ async function test(feed) {
     orientations.push(orientation);
     windowEvents.push('request portrait');
     setTimeout(() => {
-      assert.equal(typeof sizeListener, feed ? 'undefined' : 'function');
-      if (sizeListener) {
-        sizeListener({ width: 2232, height: 1320 });
-        assert.equal(p.fs, true, 'ignore landscape window sizes while returning to portrait');
-        sizeListener({ width: 1320, height: 2232 });
-        assert.equal(p.fs, false, 'hand off when the window reports its portrait size');
+      assert.equal(listeners.size, feed ? 1 : 2);
+      notify(2232, 1320);
+      assert.equal(p.fs, true, 'ignore landscape window sizes while returning to portrait');
+      notify(1320, 2232);
+      assert.equal(p.fs, false, 'hand off when the window reports its portrait size');
+      if (!feed) {
         assert.equal(p.ovRectY(), 39, 'land directly below the status bar');
         assert.equal(p.ovRectW(), 440);
         assert.equal(p.ovRectH(), 247.5, 'land at the destination playback size');
       }
-      if (!sizeListener) p.applyPlaybackWindowSize(440, 744);
       windowEvents.push('portrait layout');
       p.manageSB(true);
       assert.deepEqual(windowEvents, ['request portrait', 'portrait layout'], 'window mode and bars stay fixed while rotation is active');
@@ -115,9 +144,38 @@ async function test(feed) {
   assert.equal(p.referenceFeedProgress, feed ? 1 : 0);
   assert.equal(p.referencePanelOffset, -23); assert.equal(p.referenceInfoHidden, true);
   assert.equal(p.fsPanProgress, 0); assert.equal(p.isAnimatingToFS, false);
-  assert.equal(sizeListener, undefined, 'remove the listener after the rotation');
+  assert.equal(listeners.size, 1, 'remove only the dedicated listener after the rotation');
   assert.deepEqual(orientations, [42], 'restore the original policy in one request');
   assert.deepEqual(windowEvents, ['request portrait', 'portrait layout', 'leave landscape', 'bars']);
+
+  // No native event. The real window moved by the deadline; do not roll back to stale portrait.
+  let waits = 0;
+  const stable = p.playbackWindow_.waitForStableViewport.bind(p.playbackWindow_);
+  p.prepareFullscreenEnvironment = async () => {};
+  p.playbackWindow_.waitForStableViewport = async (settled, current) => {
+    if (++waits === 1) {
+      assert.equal(settled(), false);
+      rect = { width: 2232, height: 1320 };
+      return false;
+    }
+    assertLandscapeFrame();
+    return stable(settled, current);
+  };
+  await p.rotateReferenceFullscreen(true, true);
+  assert.equal(waits, 2);
+  assert.deepEqual([p.fs, p.cw, p.ch, p.isLs], [true, 744, 440, true]);
+  notify(1320, 2232);
+  assert.equal(p.isLs, false, 'the reverse orientation must not get lost to viewport deduplication');
+
+  // A real timeout must restore the source and the window policy, not leave a frozen surface.
+  p.fs = false;
+  p.mw.setPreferredOrientation = async orientation => { orientations.push(orientation); };
+  p.playbackWindow_.waitForStableViewport = async () => false;
+  await p.rotateReferenceFullscreen(true, true);
+  assert.deepEqual([p.fs, p.fsEntering, p.isAnimatingToFS, p.fsPanProgress, p.cw, p.ch], [false, false, false, 0, 440, 744]);
+  assert.deepEqual(orientations, [42, 42]);
+  p.playerViewport.unbind();
+  assert.equal(listeners.size, 0);
 }
 (async () => {
   const { fullscreenEntryProgress, fullscreenViewportExtent, fullscreenSurfaceExtent, fullscreenCornerRadius } = context.exports;
