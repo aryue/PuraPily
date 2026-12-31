@@ -105,6 +105,7 @@ export struct CommentInputBar {
   @State expanded: boolean = false;
   /** 发送中 */
   @State isSending: boolean = false;
+  @State private isPickingImage: boolean = false;
   /** 输入内容是否非空（控制占位与发布按钮） */
   @State hasContent: boolean = false;
   @StorageLink('isDarkMode') isDarkMode: boolean = false;
@@ -218,7 +219,7 @@ export struct CommentInputBar {
       promptAction.showToast({ message: '输入内容不能为空' });
       return;
     }
-    if (this.isSending) {
+    if (this.isSending || this.isPickingImage) {
       return;
     }
     this.isSending = true;
@@ -360,13 +361,15 @@ export struct CommentInputBar {
    * 选择图片加入草稿（选图 → 拷贝到沙箱 → 魔数探测格式；上传在父页发送时进行）
    */
   private async pickImage(): Promise<void> {
-    if (this.isSending) {
+    if (this.isSending || this.isPickingImage) {
       return;
     }
     if (this.pictureDrafts.length >= 9) {
       promptAction.showToast({ message: '最多选择9张图片' });
       return;
     }
+    this.isPickingImage = true;
+    let pendingPath: string = '';
     try {
       const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
       const photoSelectOptions = new photoAccessHelper.PhotoSelectOptions();
@@ -374,23 +377,22 @@ export struct CommentInputBar {
       photoSelectOptions.maxSelectNumber = 1;
       const photoViewPicker = new photoAccessHelper.PhotoViewPicker();
       const photoSelectResult = await photoViewPicker.select(photoSelectOptions);
-      if (photoSelectResult.photoUris.length === 0) {
+      if (!this.editorMounted || photoSelectResult.photoUris.length === 0) {
         return; // 用户取消
       }
       const sourceUri = photoSelectResult.photoUris[0];
       // ⚠️ 相册 URI 是媒体库临时授权路径，上传必须先用 fileIo 拷贝到沙箱
       const destUri = `${context.filesDir}/comment_img_${Date.now()}`;
-      const srcFile = fileIo.openSync(sourceUri, fileIo.OpenMode.READ_ONLY);
-      const destFile = fileIo.openSync(destUri, fileIo.OpenMode.CREATE | fileIo.OpenMode.READ_WRITE);
-      const buffer = new ArrayBuffer(4096);
-      let readLen = 0;
-      while ((readLen = fileIo.readSync(srcFile.fd, buffer)) > 0) {
-        fileIo.writeSync(destFile.fd, buffer.slice(0, readLen));
+      const srcFile: fileIo.File = await fileIo.open(sourceUri, fileIo.OpenMode.READ_ONLY);
+      try {
+        pendingPath = destUri;
+        await fileIo.copyFile(srcFile.fd, destUri);
+      } finally {
+        await fileIo.close(srcFile);
       }
-      fileIo.closeSync(srcFile.fd);
-      fileIo.closeSync(destFile.fd);
       // 读取文件头判断格式（B站图床仅支持 jpg/png/gif）
-      const extMime = this.detectImageType(destUri);
+      const extMime: ImageTypeInfo | null = await this.detectImageType(destUri);
+      if (!this.editorMounted) return;
       if (!extMime) {
         promptAction.showToast({ message: '仅支持 jpg/png/gif 图片' });
         return;
@@ -402,9 +404,17 @@ export struct CommentInputBar {
       const arr = this.pictureDrafts.slice();
       arr.push(draft);
       this.pictureDrafts = arr;
+      pendingPath = '';
     } catch (err) {
       logError(`[CommentInputBar] 选择图片失败: ${errMsg(err)}`);
-      promptAction.showToast({ message: '选择图片失败' });
+      if (this.editorMounted) promptAction.showToast({ message: '选择图片失败' });
+    } finally {
+      if (pendingPath) {
+        try {
+          await fileIo.unlink(pendingPath);
+        } catch (_) {}
+      }
+      if (this.editorMounted) this.isPickingImage = false;
     }
   }
 
@@ -419,12 +429,15 @@ export struct CommentInputBar {
    * 探测图片格式（读文件头魔数，仅支持 jpg/png/gif）
    * @returns 格式信息；不支持返回 null
    */
-  private detectImageType(filePath: string): ImageTypeInfo | null {
+  private async detectImageType(filePath: string): Promise<ImageTypeInfo | null> {
     try {
-      const probe = fileIo.openSync(filePath, fileIo.OpenMode.READ_ONLY);
-      const head = new ArrayBuffer(8);
-      fileIo.readSync(probe.fd, head);
-      fileIo.closeSync(probe.fd);
+      const head: ArrayBuffer = new ArrayBuffer(8);
+      const probe: fileIo.File = await fileIo.open(filePath, fileIo.OpenMode.READ_ONLY);
+      try {
+        await fileIo.read(probe.fd, head);
+      } finally {
+        await fileIo.close(probe);
+      }
       const bytes = new Uint8Array(head);
       // JPEG: FF D8 FF；PNG: 89 50 4E 47；GIF: 47 49 46 38
       if (bytes[0] === 0xFF && bytes[1] === 0xD8 && bytes[2] === 0xFF) {
@@ -562,7 +575,7 @@ export struct CommentInputBar {
           .id('comment-publish').accessibilityText(this.isSending ? '发布中' : '发布')
           .backgroundColor('#FB7299').borderRadius(18)
           .opacity((this.hasContent || this.pictureDrafts.length > 0) ? 1 : 0.4)
-          .enabled(!this.isSending && (this.hasContent || this.pictureDrafts.length > 0))
+          .enabled(!this.isSending && !this.isPickingImage && (this.hasContent || this.pictureDrafts.length > 0))
           .onClick(() => { this.sendMessage(); })
       }.width('100%').height(48)
       if (this.quickEmotes().length > 0) {
